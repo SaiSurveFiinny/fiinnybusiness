@@ -8,7 +8,7 @@ import {
 } from "./carriers";
 import {
   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, applyEvent, bookForOrder, cancelForOrder, loadConfig,
-  orderIdForAwb, priceReassignmentOffers, releaseStuckBooking, requestPickupFor,
+  orderIdForAwb, priceReassignmentOffers, releaseStuckBooking, requestPickupFor, setSellerDelivery,
 } from "./engine";
 import { delhiveryStage, shiprocketStage, webhookCarrier, type Stage } from "./pure";
 
@@ -46,7 +46,11 @@ export const shipOrderOnChange = onDocumentUpdated(
     }
 
     if (after.status === "accepted" && before.status !== "accepted") {
-      await bookForOrder(orderId);
+      if (after.deliveryMethod === "manual") {
+        await setSellerDelivery(orderId);
+      } else {
+        await bookForOrder(orderId);
+      }
     }
 
     // The one thing a seller may ask for (firestore.rules allows only this field).

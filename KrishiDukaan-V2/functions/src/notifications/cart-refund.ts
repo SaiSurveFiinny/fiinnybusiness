@@ -70,6 +70,92 @@ export const remindAbandonedCarts = onSchedule(
   },
 );
 
+/**
+ * Fires the moment a Razorpay refund is successfully created — i.e. when
+ * payment.refundId transitions from absent to present on an order doc.
+ *
+ * This is the right trigger point because:
+ *   - refundOrder() writes refundId only after Razorpay confirms the refund
+ *   - It fires for every refund path (admin, seller rejection, cancel, reassignment)
+ *   - The trigger checks for a full or partial refund amount from payment.refundedAmount
+ *
+ * Idempotency: writes to waNotifications/refund_initiated_{refundId} using
+ * Firestore .create() so concurrent executions and trigger re-deliveries
+ * cannot produce duplicate messages.
+ */
+export const notifyCustomerRefundInitiated = onDocumentUpdated(
+  { document: "orders/{orderId}", region: "asia-south1" },
+  async (event) => {
+    const before = event.data?.before.data();
+    const after = event.data?.after.data();
+
+    // Only fire when refundId is freshly written (not on subsequent updates).
+    if (!after || !!before?.payment?.refundId || !after.payment?.refundId) return;
+
+    const refundId = String(after.payment.refundId);
+    const phone = firstPhone(after.customerPhone, after.customerId);
+    if (!phone) {
+      logger.warn("[notifyCustomerRefundInitiated] no customer phone", { orderId: event.params.orderId });
+      return;
+    }
+
+    // Build product summary from the items array (handles both web and mobile schemas).
+    const items = Array.isArray(after.items) ? after.items as Array<Record<string, unknown>> : [];
+    const firstName = String(items[0]?.name ?? items[0]?.productName ?? "");
+    const productSummary = items.length > 1
+      ? `${firstName} +${items.length - 1} more`
+      : firstName || event.params.orderId;
+
+    // Refund amount as an integer rupee string — ₹ is baked into the template text.
+    const refundAmount = String(Math.round(Number(after.payment?.refundedAmount ?? 0)));
+    const customerName = String(after.customerName ?? "");
+    const orderId = event.params.orderId;
+
+    // Stable document ID keyed to the refund — concurrent executions that both
+    // attempt .create() will get ALREADY_EXISTS on the second; only one wins.
+    const waDocId = `refund_initiated_${refundId}`;
+    const waRef = db().collection("waNotifications").doc(waDocId);
+
+    try {
+      await waRef.create({
+        phone,
+        message: `Refund of ₹${refundAmount} initiated for order ${orderId}`,
+        template: "order_refund_initiated",
+        payload: { customerName, productSummary, refundAmount },
+        source: { event: "refund_initiated", entityType: "order", entityId: orderId },
+        status: "pending",
+        type: "order",
+        metaMessageId: null,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        sentAt: null,
+        deliveredAt: null,
+        readAt: null,
+        failedAt: null,
+        retryCount: 0,
+        maxRetries: 3,
+        lastError: null,
+      });
+      logger.info("[notifyCustomerRefundInitiated] queued", { orderId, refundId, waDocId });
+    } catch (err) {
+      const isAlreadyExists =
+        (err as { code?: number | string }).code === 6 ||
+        (err as { code?: number | string }).code === "already-exists";
+      if (isAlreadyExists) {
+        logger.info("[notifyCustomerRefundInitiated] duplicate skipped", { waDocId });
+        return;
+      }
+      // Queue failure must not propagate — the refund already happened and
+      // reversing it here is not an option. Log and return.
+      logger.error("[notifyCustomerRefundInitiated] failed to queue WA notification", {
+        orderId,
+        refundId: "[redacted]",
+        waDocId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+);
+
 /** Razorpay's processed state means it sent the refund onward; the customer's
  * bank can still take time to credit it. Order updates come from refundOrder,
  * Razorpay webhooks and the customer's refund-status refresh. */

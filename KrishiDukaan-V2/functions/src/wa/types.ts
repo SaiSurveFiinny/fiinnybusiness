@@ -39,6 +39,25 @@ export type WaTemplate =
   //  button 0 = copy_code (coupon FIRST90), button 1 = static URL (no param).
   | "yearly_offer_past_subscribers"
   | "first_offer_never_subscribed"
+  // ─── Order / payment lifecycle ────────────────────────────────────────────
+  //  Hindi Utility template. Sent to the customer when a refund is successfully
+  //  created by Razorpay (order rejected, cancelled, or admin refund).
+  //  Body: {{1}} = customerName, {{2}} = productSummary, {{3}} = refundAmount
+  //  Footer: KrishiDukan. Meta template ID: 1176601714704901.
+  | "order_refund_initiated"
+  //  Hindi Utility template. Sent to the ORIGINAL SELLER when an admin reroutes
+  //  their order to another seller (admin-order-reassignment.ts).
+  //  Body: {{1}} = sellerName, {{2}} = productSummary, {{3}} = orderDate, {{4}} = reason
+  //  Button: static URL "https://krishidukan.com/dashboard/orders" (no component).
+  //  Meta template ID: 1496868432573366.
+  | "order_rerouted_notice"
+  // ─── Marketing campaigns ──────────────────────────────────────────────────
+  //  Hindi Marketing template. Sent to customers whose cart has been idle for
+  //  10+ days (weekly Saturday campaign, also admin-triggerable).
+  //  Body: {{1}} = customerName, {{2}} = productName, {{3}} = daysInCart (integer)
+  //  Button: static URL "https://krishidukan.com/cart" (no component).
+  //  Meta template ID: 1909065773470492.
+  | "cart_reminder"
   | "generic";
 
 /** Dynamic values substituted into the template at render time (for audit/debug). */

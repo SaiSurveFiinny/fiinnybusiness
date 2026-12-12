@@ -558,6 +558,11 @@ export type OrderDoc = {
   /** Invoice metadata written once after the PDF is uploaded to Firebase Storage */
   invoice?: InvoiceMetadata;
   deliveryMode: "delivery";
+  /**
+   * How the seller chose to deliver when accepting the order. Absent on orders
+   * accepted before this field was added — treat those as courier orders.
+   */
+  deliveryMethod?: "manual" | "shiprocket";
   status: OrderStatus;
   /**
    * A retailer manually created this order (dashboard "Create order manually").
