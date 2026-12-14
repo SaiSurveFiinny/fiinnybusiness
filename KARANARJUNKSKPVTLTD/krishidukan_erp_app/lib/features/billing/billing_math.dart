@@ -9,6 +9,7 @@
 import 'dart:math' as math;
 
 import '../../core/parse.dart';
+import '../analytics/models.dart' show Bill, isLiveBill, isB2bOrder;
 
 /// JavaScript's Math.round (half rounds toward +∞). Dart's round() goes away
 /// from zero, which differs for negative halves — B2B round-off must match
@@ -377,18 +378,12 @@ StockPlan planStockDeduction({
 /// (grand, paid, outstanding) for a non-B2B bill.
 ({double grand, double paid, double outstanding}) khataBillBalance(
     Map<String, dynamic> e) {
-  final grandBase =
-      dbl(e['grandTotal'] ?? e['netAmount'] ?? e['totalAmount'] ?? e['amount']);
-  final grand = math.max(0.0, grandBase - dbl(e['returnTotal']));
-  final rawPaid = e['amountPaid'] ?? e['paidAmount'];
-  final paid = rawPaid != null
-      ? dbl(rawPaid)
-      : (str(e['paymentStatus']).toLowerCase() == 'paid' ? grand : 0.0);
-  return (grand: grand, paid: paid, outstanding: math.max(0.0, grand - paid));
+  final bill = Bill.fromSalesOrder('', e);
+  final grand = math.max(0.0, bill.amount - bill.returnedAmount);
+  return (grand: grand, paid: math.min(grand, bill.amountPaid), outstanding: bill.outstanding);
 }
 
-bool isVoidBill(Map<String, dynamic> e) =>
-    e['deleted'] == true || str(e['status']).toLowerCase() == 'cancelled';
+bool isVoidBill(Map<String, dynamic> e) => !isLiveBill(e);
 
 /// Customer identity used by the Khata: name when the customer has one, else
 /// the last 10 phone digits.
@@ -420,7 +415,7 @@ class KhataBill {
 
   /// Entered through "Add Udhari" (source: 'khata') rather than billed.
   final bool isManual;
-  double get outstanding => math.max(0, total - paid);
+  double get outstanding => math.max(0, (total * 100).round() - (paid * 100).round()) / 100;
 }
 
 /// One customer row in Digital Khata.
@@ -451,30 +446,17 @@ String khataKeyOf(Map<String, dynamic> e) {
 }
 
 /// Rolls salesOrders up into Digital Khata's customer table: non-B2B,
-/// non-deleted, non-cancelled bills; totals use `||` fallbacks (a 0 grand
-/// total falls through) exactly like the web page; newest activity first.
+/// non-deleted, non-cancelled bills with the same balance as analytics.
 List<KhataCustomer> groupKhata(
     Iterable<({String id, Map<String, dynamic> data})> docs, DateTime? Function(dynamic) toDate) {
   final map = <String, KhataCustomer>{};
   for (final d in docs) {
     final e = d.data;
-    if (str(e['invoiceType']) == 'B2B_GST' || e['deleted'] == true) continue;
-    if (str(e['status']).toLowerCase() == 'cancelled') continue;
-    double firstNonZero(List<dynamic> vs) {
-      for (final v in vs) {
-        final x = dbl(v);
-        if (x != 0) return x;
-      }
-      return 0;
-    }
-
-    final totalBase = firstNonZero([e['grandTotal'], e['netAmount'], e['totalAmount'], e['amount']]);
-    final total = math.max(0.0, totalBase - dbl(e['returnTotal']));
-    final rawPaid = e['amountPaid'] ?? e['paidAmount'];
-    final paid = rawPaid != null
-        ? dbl(rawPaid)
-        : (str(e['paymentStatus']).toLowerCase() == 'paid' ? total : 0.0);
-    final ts = toDate(e['createdAt']) ?? DateTime(2000);
+    if (isB2bOrder(e) || isVoidBill(e)) continue;
+    final balance = khataBillBalance(e);
+    final total = balance.grand;
+    final paid = balance.paid;
+    final ts = toDate(e['createdAt']) ?? toDate(e['invoiceDate']) ?? DateTime(2000);
     final updated = toDate(e['updatedAt']) ?? ts;
     final key = khataKeyOf(e);
     final c = map.putIfAbsent(key, () => KhataCustomer(key)..lastActivity = updated);

@@ -14,7 +14,8 @@
  *   - paymentStatus                        — 'Paid' | 'Partial' | 'Pending'
  */
 
-import { classifySale, type SaleChannel } from './stockReport';
+import { erpRecordDate } from './dateRanges';
+import { type SaleChannel } from './stockReport';
 
 export type { SaleChannel };
 
@@ -23,8 +24,8 @@ export type { SaleChannel };
 export type PaymentType = 'cash' | 'credit' | 'partial';
 
 export const PAYMENT_TYPE_LABEL: Record<PaymentType, string> = {
-    cash:    'Cash',
-    credit:  'Credit',
+    cash:    'Paid',
+    credit:  'Pending',
     partial: 'Partial',
 };
 
@@ -32,7 +33,10 @@ export const PAYMENT_TYPE_LABEL: Record<PaymentType, string> = {
 export interface RawSalesOrder {
     orderNumber?: string;
     invoiceDate?: string;
+    invoiceType?: string;
+    createdAt?: unknown;
     status?: string;
+    deleted?: boolean;
 
     // Customer / party (POS uses retailerName+address; B2B uses buyerName+buyerAddress).
     retailerName?: string;
@@ -69,6 +73,7 @@ export interface SalesBillRow {
     amountPaid: number;
     outstanding: number;         // credit / outstanding remaining on the bill
     paymentType: PaymentType;
+    paymentMode?: string;
 }
 
 const num = (v: unknown): number => {
@@ -89,9 +94,36 @@ export function resolveBillAmount(o: RawSalesOrder): number {
  * absent, fall back to the paymentStatus flag (Paid ⇒ fully paid, else 0).
  */
 export function resolveAmountPaid(o: RawSalesOrder, billAmount: number): number {
-    const raw = o.amountPaid ?? o.paidAmount;
+    const raw = has(o.amountPaid) ? o.amountPaid : o.paidAmount;
     if (has(raw)) return Math.max(0, num(raw));
-    return String(o.paymentStatus || '').toLowerCase() === 'paid' ? billAmount : 0;
+    if (String(o.paymentStatus || o.status || '').trim().toLowerCase() === 'paid') return billAmount;
+    const credit = num(o.creditAmount);
+    return credit > 0 ? Math.max(0, billAmount - credit) : 0;
+}
+
+export const isLiveSalesOrder = (order: { status?: string; deleted?: boolean }): boolean =>
+    order.deleted !== true && String(order.status ?? '').trim().toLowerCase() !== 'cancelled';
+
+export function salesReportDate(order: RawSalesOrder): string | null {
+    return erpRecordDate(order.invoiceDate) ?? erpRecordDate(order.createdAt);
+}
+
+export function salesReportChannel(order: RawSalesOrder): SaleChannel {
+    if (order.invoiceType === 'B2B_GST') return 'sale_b2b';
+    const number = String(order.orderNumber ?? '').trim();
+    return /^(B2B[-/]|[A-Z][A-Z0-9]*\/\d{2}-\d{2}\/\d+$)/i.test(number) ? 'sale_b2b' : 'sale_pos';
+}
+
+export function resolveOnlineAmount(order: { grandTotal?: unknown; finalTotal?: unknown; amount?: unknown }): number {
+    return num(order.amount ?? order.grandTotal ?? order.finalTotal);
+}
+
+export function salesAmountAfterReturns(order: RawSalesOrder, gross = resolveBillAmount(order)): number {
+    return Math.max(0, gross - Math.max(0, num(order.returnTotal)));
+}
+
+export function resolveBillOutstanding(netBill: number, paid: number): number {
+    return Math.max(0, Math.round(netBill * 100) - Math.round(paid * 100)) / 100;
 }
 
 /**
@@ -102,8 +134,7 @@ export function resolveAmountPaid(o: RawSalesOrder, billAmount: number): number 
  *   - some of each         → Partial
  */
 export function classifyPayment(billAmount: number, amountPaid: number): PaymentType {
-    const outstanding = billAmount - amountPaid;
-    if (outstanding <= 0.005) return 'cash';
+    if (resolveBillOutstanding(billAmount, amountPaid) === 0) return 'cash';
     if (amountPaid <= 0.005) return 'credit';
     return 'partial';
 }
@@ -119,19 +150,20 @@ export function resolveAddress(o: RawSalesOrder): string {
 
 /**
  * Map one salesOrders document to a report row. Returns null for cancelled
- * orders or documents missing an invoice date (nothing to place on the report).
+ * or deleted orders, and documents with no valid business date.
  */
 export function resolveSalesBill(orderId: string, o: RawSalesOrder): SalesBillRow | null {
-    if (String(o.status || '').toLowerCase() === 'cancelled') return null;
-    const date = o.invoiceDate || '';
+    if (!isLiveSalesOrder(o)) return null;
+    const date = salesReportDate(o);
     if (!date) return null;
 
-    const billNumber = (o.orderNumber || '').trim() || orderId.slice(-8).toUpperCase();
-    const channel = classifySale(o.orderNumber || '');
+    const billNumber = String(o.orderNumber ?? '').trim() || orderId.slice(-8).toUpperCase();
+    const channel = salesReportChannel(o);
     const billAmount = resolveBillAmount(o);
-    const amountPaid = Math.min(billAmount, resolveAmountPaid(o, billAmount));
-    const outstanding = Math.max(0, billAmount - amountPaid);
-    const paymentType = classifyPayment(billAmount, amountPaid);
+    const amountPaid = Math.min(Math.max(0, billAmount), resolveAmountPaid(o, billAmount));
+    const netBill = salesAmountAfterReturns(o, billAmount);
+    const outstanding = resolveBillOutstanding(netBill, amountPaid);
+    const paymentType = classifyPayment(netBill, amountPaid);
 
     return {
         orderId,
@@ -144,5 +176,6 @@ export function resolveSalesBill(orderId: string, o: RawSalesOrder): SalesBillRo
         amountPaid,
         outstanding,
         paymentType,
+        paymentMode: o.paymentMethod || o.modeOfPayment,
     };
 }

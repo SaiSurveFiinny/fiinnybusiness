@@ -93,7 +93,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     _pin.text = c.pin;
     _taluka = c.taluka;
     _district = c.district;
-    _refreshOutstanding();
   }
 
   void _clearBuyer() {
@@ -126,20 +125,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     final matches = all.where((c) => samePhone(c.phone, key)).toList();
     if (matches.length == 1) {
       setState(() => _applyCustomer(matches.single));
-    }
-  }
-
-  Future<void> _refreshOutstanding() async {
-    final repo = ref.read(billingRepositoryProvider);
-    if (repo == null) return;
-    setState(() => _outstandingLoading = true);
-    try {
-      final v = await repo.khataOutstanding(_name.text, _phone.text);
-      if (mounted) setState(() => _outstanding = v);
-    } catch (_) {
-      if (mounted) setState(() => _outstanding = 0);
-    } finally {
-      if (mounted) setState(() => _outstandingLoading = false);
     }
   }
 
@@ -287,6 +272,10 @@ class _PosScreenState extends ConsumerState<PosScreen> {
       if (go != true || !mounted) return;
     }
 
+    if (_retailerId != null && !ref.read(customerLedgerProvider(_retailerId!)).hasValue) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Customer balance unavailable. Please retry.')));
+      return;
+    }
     final result = await showModalBottomSheet<SaleResult>(
       context: context,
       isScrollControlled: true,
@@ -349,6 +338,9 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   @override
   Widget build(BuildContext context) {
     final t = _totals;
+    final ledger = _retailerId == null ? null : ref.watch(customerLedgerProvider(_retailerId!));
+    _outstandingLoading = ledger?.isLoading ?? false;
+    _outstanding = ledger?.valueOrNull?.outstanding ?? 0;
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
@@ -478,7 +470,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                 labelText: 'Name (blank = Walk-in Customer)', isDense: true),
             onEditingComplete: () {
               FocusScope.of(context).nextFocus();
-              if (_retailerId == null && _name.text.trim().isNotEmpty) _refreshOutstanding();
             },
           ),
           const SizedBox(height: 10),

@@ -1,7 +1,9 @@
+import { billBalance } from '../utils/customerLedger';
+import { resolveBillAmount, salesReportDate, salesReportChannel, isLiveSalesOrder } from '../utils/salesReport';
 import { useState, useEffect, useMemo } from 'react';
 import { ShoppingCart, FileText, Loader2, Search, ExternalLink, RotateCcw, Download, SlidersHorizontal, Tag } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { query, onSnapshot, orderBy } from 'firebase/firestore';
+import { onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection } from '../utils/tenantPath';
@@ -15,14 +17,14 @@ import { salesInvoiceIso } from '../utils/billFigures';
 import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
 import { logAudit } from '../utils/auditLog';
-import { b2bReturnedAmount } from '../utils/retailerFinancials';
 import B2BReturnModal from '../components/B2BReturnModal';
 
 type TypeFilter = 'all' | 'pos' | 'b2b';
-const isB2BRow = (o: { invoiceType?: string; orderNumber?: string }) => o.invoiceType === 'B2B_GST' || (o.orderNumber || '').startsWith('SO-');
+const isB2BRow = (o: { invoiceType?: string; orderNumber?: string }) => salesReportChannel(o) === 'sale_b2b' || String(o.orderNumber ?? '').startsWith('SO-');
 const customerOf = (o: { retailerName?: string }) => (o.retailerName || '').trim() || 'Walk-in Customer';
 
 interface SalesOrder {
+    amount?: number;
     id: string;
     orderNumber: string;
     billNumber?: string;
@@ -76,23 +78,12 @@ function isB2C(o: SalesOrder): boolean {
 
 /** Read amount from any known field name */
 function getAmount(order: SalesOrder): number {
-    return Number(order.grandTotal || order.netAmount || order.totalAmount || order.subtotal || 0);
+    return resolveBillAmount({ ...order, amount: order.amount ?? order.subtotal });
 }
 
-// Same formula as DigitalKhataPage's authoritative per-bill status calculation —
-// reused here rather than re-derived, so Order History never disagrees with the
-// Invoices view for the same salesOrders document.
 function getPaymentStatus(order: SalesOrder): 'paid' | 'partial' | 'pending' {
-    // B2B GST invoices are netted by their Sales Returns (credit notes), the
-    // same way the retailer profile computes their dues. 0 for POS bills, so
-    // their status is unchanged.
-    const total = Math.max(0, getAmount(order) - b2bReturnedAmount(order));
-    const rawPaid = order.amountPaid ?? order.paidAmount;
-    const paid = rawPaid !== undefined && rawPaid !== null
-        ? Number(rawPaid) || 0
-        : (String(order.paymentStatus || '').toLowerCase() === 'paid' ? total : 0);
-    const outstanding = Math.max(0, total - paid);
-    return outstanding <= 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
+    const { paymentStatus } = billBalance({ ...order, grandTotal: getAmount(order) });
+    return paymentStatus === 'Paid' ? 'paid' : paymentStatus === 'Partial' ? 'partial' : 'pending';
 }
 
 // `fullWidth` is set when this page is embedded as a POS sub-tab, where it
@@ -121,12 +112,13 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
 
     useEffect(() => {
         if (!tenantId) return;
-        const q = query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('createdAt', 'desc'));
+        const q = getTenantCollection(db, tenantId, 'salesOrders');
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const ordersData = snapshot.docs
                 .map(doc => ({ id: doc.id, ...doc.data() }))
                 .filter((o: any) => !o.deleted) as SalesOrder[];
-            setOrders(ordersData);
+            setOrders(ordersData.sort((a,b) => (salesReportDate(b) ?? '').localeCompare(salesReportDate(a) ?? '')
+                || (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)));
             setLoading(false);
         });
         return () => unsubscribe();
@@ -181,7 +173,7 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
 
     // Period + customer + type, before payment — so the Payment buttons can show counts.
     const inScope = useMemo(() => orders.filter(o =>
-        inPeriod(salesInvoiceIso(o), billFilters) &&
+        isLiveSalesOrder(o) && inPeriod(salesReportDate(o), billFilters) &&
         matchesParty(customerOf(o), billFilters) &&
         (typeFilter === 'all' || (typeFilter === 'b2b' ? isB2BRow(o) : !isB2BRow(o))),
     ), [orders, billFilters, typeFilter]);
@@ -193,7 +185,7 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
 
     const filteredOrders = inScope.filter(o =>
         (payFilter === 'all' || (payFilter === 'paid') === (getPaymentStatus(o) === 'paid')) &&
-        (o.orderNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (!searchTerm || String(o.orderNumber ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
         o.retailerName?.toLowerCase().includes(searchTerm.toLowerCase()))
     );
     const filteredTotal = filteredOrders.reduce((s, o) => s + getAmount(o), 0);

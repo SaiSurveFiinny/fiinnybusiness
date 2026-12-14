@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:krishidukan_erp/core/parse.dart';
 import 'package:krishidukan_erp/core/roles.dart';
 import 'package:krishidukan_erp/features/billing/billing_math.dart';
+import 'package:krishidukan_erp/features/customers/customer.dart';
 
 void main() {
   group('numbering (web parity)', () {
@@ -221,8 +222,8 @@ void main() {
         (id: 'd1', data: {'retailerName': 'Ramesh Patil', 'deleted': true, 'grandTotal': 9999}),
         // phone-only entry keyed by last 10 digits; manual udhari flagged
         (id: 'p1', data: {'phoneNumber': '+91 91234 56780', 'grandTotal': 200, 'amountPaid': 0, 'source': 'khata', 'createdAt': DateTime(2026, 10, 9)}),
-        // a return nets the bill down; grandTotal 0 falls through to netAmount
-        (id: 'r1', data: {'retailerName': 'Suresh', 'grandTotal': 0, 'netAmount': 1000, 'returnTotal': 400, 'amountPaid': 100, 'createdAt': DateTime(2026, 9, 1)}),
+        // a return nets the bill down on a legacy netAmount bill
+        (id: 'r1', data: {'retailerName': 'Suresh', 'netAmount': 1000, 'returnTotal': 400, 'amountPaid': 100, 'createdAt': DateTime(2026, 9, 1)}),
       ], d);
 
       final ramesh = rows.firstWhere((c) => c.key == 'n:ramesh patil');
@@ -244,6 +245,26 @@ void main() {
 
       expect(rows.first.key, 'p:9123456780'); // most recent activity first
     });
+  });
+
+  test('POS identity respects links, rejects ambiguous names and preserves prior contacts', () {
+    final index = CustomerIndex(const [
+      Customer(id: 'a', name: 'Sam', phone: '9876543210', channel: 'pos',
+          previousContacts: [(name: 'Previous', phone: '9876543212')]),
+      Customer(id: 'b', name: 'Sam', phone: '9876543211', channel: 'pos'),
+    ]);
+    expect(index.owner({'retailerName': 'Sam'}), isNull);
+    expect(index.owner({'phoneNumber': '+91 98765 43210'}), 'a');
+    expect(index.owner({'retailerId': 'b', 'phoneNumber': '9876543210'}), 'b');
+    expect(index.owner({'retailerName': 'Previous'}), 'a');
+    expect(index.owner({'phoneNumber': '9876543212'}), 'a');
+  });
+
+  test('Khata applies credit and returns like analytics and respects explicit zero', () {
+    expect(khataBillBalance({'grandTotal': 100, 'creditAmount': 30, 'returnTotal': 10}),
+        (grand: 90.0, paid: 70.0, outstanding: 20.0));
+    expect(khataBillBalance({'grandTotal': 0, 'netAmount': 1000}).grand, 0);
+    expect(khataBillBalance({'grandTotal': 100, 'returnTotal': 20, 'paidAmount': 80, 'paymentStatus': 'Pending'}).outstanding, 0);
   });
 
   group('parsing + validation', () {

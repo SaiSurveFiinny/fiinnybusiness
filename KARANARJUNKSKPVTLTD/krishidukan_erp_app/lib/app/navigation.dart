@@ -39,8 +39,8 @@ const tabMeta = <AppTab, TabMeta>{
       Icons.point_of_sale_rounded, 'Sell', 'Sell'),
   AppTab.customers: TabMeta(Icons.people_alt_outlined, Icons.people_alt_rounded,
       'Customers', 'Customers'),
-  AppTab.stock: TabMeta(Icons.inventory_2_outlined, Icons.inventory_2_rounded,
-      'Stock', 'Stock'),
+  AppTab.stock: TabMeta(
+      Icons.inventory_2_outlined, Icons.inventory_2_rounded, 'Stock', 'Stock'),
 };
 
 /// Every screen this role + plan may open, in drawer order.
@@ -97,19 +97,21 @@ final currentTabProvider = StateProvider<AppTab>((ref) {
 
 /// Payment-status filter on the Bills tab. "Unpaid" spans both pending and
 /// partly-paid bills — that's what an owner means by "who still owes me".
-enum BillStatusFilter { all, unpaid, paid }
+enum BillStatusFilter { all, unpaid, paid, received }
 
 extension BillStatusFilterX on BillStatusFilter {
   String get label => switch (this) {
         BillStatusFilter.all => 'All',
         BillStatusFilter.unpaid => 'Unpaid',
         BillStatusFilter.paid => 'Paid',
+        BillStatusFilter.received => 'Received',
       };
 
   bool matches(Bill b) => switch (this) {
         BillStatusFilter.all => true,
         BillStatusFilter.unpaid => b.paymentState != PaymentState.paid,
         BillStatusFilter.paid => b.paymentState == PaymentState.paid,
+        BillStatusFilter.received => b.amountPaid > 0,
       };
 }
 

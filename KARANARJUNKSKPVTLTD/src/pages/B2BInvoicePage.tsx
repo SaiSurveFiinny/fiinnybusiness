@@ -1,3 +1,5 @@
+import { erpDateKey } from '../utils/dateRanges';
+import { salesReportDate } from '../utils/salesReport';
 import { useState, useEffect, useRef } from 'react';
 import { Save, Loader2, Printer, Plus, Trash2, UserPlus, ArrowLeft, Truck, Lock, LockOpen } from 'lucide-react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
@@ -164,7 +166,7 @@ export default function B2BInvoicePage() {
     // Track which products already had batch info auto-filled to avoid re-fetching
     const autoFilledBatchesRef = useRef<Set<string>>(new Set());
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = erpDateKey();
 
     const [transporters, setTransporters] = useState<{ id: string; name: string; mobile?: string; contactPerson?: string }[]>([]);
 
@@ -288,7 +290,7 @@ export default function B2BInvoicePage() {
             setHeader(prev => ({
                 ...prev,
                 invoiceNo: d.orderNumber || prev.invoiceNo,
-                invoiceDate: d.invoiceDate || prev.invoiceDate,
+                invoiceDate: salesReportDate(d) || prev.invoiceDate,
                 modeOfPayment: d.modeOfPayment || prev.modeOfPayment,
                 salesmanName: d.salesmanName || prev.salesmanName,
                 salesmanId: d.salesmanId || prev.salesmanId,
