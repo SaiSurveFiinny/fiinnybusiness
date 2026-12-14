@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Package, Plus, Edit2, Trash2, Loader2, Save, X, Download,
-  FileSpreadsheet, FileDown, AlertTriangle,
+  FileSpreadsheet, FileDown, AlertTriangle, ChevronDown, FileText, FileType,
 } from 'lucide-react';
 import { query, onSnapshot, addDoc, updateDoc, serverTimestamp, getDocs, where } from 'firebase/firestore';
 import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
@@ -16,10 +16,14 @@ import { logAudit } from '../utils/auditLog';
 import { AGRI_CATEGORIES } from '../utils/constants';
 import Papa from 'papaparse';
 import {
-  type NumFilter, EMPTY_NUM, matchNum, isNumActive,
+  type NumFilter, EMPTY_NUM, matchNum, isNumActive, NUM_OPS,
   HDR_COL_STYLE, SortLabel, ColumnTextFilter, ColumnNumFilter, ColumnSelectFilter,
 } from '../components/tableFilters';
 import { useColumnLayout } from '../hooks/useColumnLayout';
+import { useToast } from '../contexts/ToastContext';
+import {
+  downloadProductMaster, type ProductExportColumn, type ProductExportRow,
+} from '../utils/productMasterExport';
 
 // ── Interfaces ────────────────────────────────────────────────────────────────
 
@@ -198,6 +202,30 @@ const PM_ALIGN: Record<PMColKey, 'left' | 'right'> = {
   actions: 'left',
 };
 
+// ── PDF / Excel / CSV export ──────────────────────────────────────────────────
+type PMExportFormat = 'pdf' | 'excel' | 'csv';
+
+const PM_EXPORT_OPTIONS: { format: PMExportFormat; label: string; Icon: typeof FileText }[] = [
+  { format: 'pdf',   label: 'Export PDF',   Icon: FileText },
+  { format: 'excel', label: 'Export Excel', Icon: FileSpreadsheet },
+  { format: 'csv',   label: 'Export CSV',   Icon: FileType },
+];
+
+// Table column → PDF/Excel column(s). Photo and Actions aren't data; the SKU and
+// HSN lines printed under the product name get their own columns.
+const PM_EXPORT_COLS: Record<PMColKey, ProductExportColumn[]> = {
+  sr: ['sr'], photo: [], name: ['name', 'sku', 'hsnCode'], category: ['category'],
+  mfg: ['mfg'], batchNumber: ['batchNumber'], size: ['size'], unit: ['unit'],
+  gst: ['gst'], mrp: ['mrp'], purchase: ['purchase'], retail: ['retail'],
+  sales: ['sales'], stock: ['stock'], actions: [],
+};
+
+const SORT_LABELS: Record<SortCol, string> = {
+  batchNumber: 'Batch No.', name: 'Product Name', type: 'Category', mfgCompany: 'Manufacturer',
+  unitSize: 'Size', unitMeasure: 'Unit', gstPct: 'GST %', mrp: 'MRP', purchase: 'Purch Rate',
+  retail: 'Retail Price', sales: 'Sales Rate', stock: 'Stock',
+};
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function RateSheetPage() {
@@ -221,6 +249,11 @@ export default function RateSheetPage() {
   const [confirmModalDiscard, setConfirmModalDiscard] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const { showToast } = useToast();
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const exportingRef = useRef(false); // blocks a second click before React re-renders
+  const exportMenuRef = useRef<HTMLDivElement>(null);
 
   const canManage = userRole === 'admin' || userRole === 'analyst';
 
@@ -815,6 +848,98 @@ export default function RateSheetPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [products, batchSummaries, searchTerm, fBatch, fCategory, fMfg, fUnit, fSize, fGst, fMrp, fPurch, fRetail, fSales, fStock, sortCol, sortDir]);
 
+  // ── PDF / Excel / CSV export ────────────────────────────────────────────────
+  // Every format reads `visibleProducts` — the exact filtered + sorted list the
+  // table renders — so exports always match the screen. No filtering here.
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setExportMenuOpen(false); };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  const warnNothingToExport = () => showToast(
+    products.length === 0
+      ? 'There are no products to export yet.'
+      : 'No products match the active filters, so there is nothing to export.',
+    'warning',
+  );
+
+  /** Active filters and search, worded for the PDF heading (describes state only). */
+  const describeActiveFilters = (): string[] => {
+    const parts: string[] = [];
+    const s = searchTerm.trim();
+    if (s) parts.push(`Product search "${s}"`);
+    if (fCategory) parts.push(`Category = ${fCategory}`);
+    const m = fMfg.trim();
+    if (m) parts.push(`Manufacturer contains "${m}"`);
+    const b = fBatch.trim();
+    if (b) parts.push(`Batch No. contains "${b}"`);
+    if (fUnit) parts.push(`Unit = ${fUnit}`);
+    const nums: [string, NumFilter][] = [
+      ['Size', fSize], ['GST %', fGst], ['MRP', fMrp], ['Purch Rate', fPurch],
+      ['Retail Price', fRetail], ['Sales Rate', fSales], ['Stock', fStock],
+    ];
+    for (const [label, f] of nums) {
+      if (isNumActive(f)) parts.push(`${label} ${NUM_OPS.find(o => o.key === f.op)?.label ?? '='} ${parseFloat(f.value)}`);
+    }
+    return parts;
+  };
+
+  const runExport = async (format: PMExportFormat) => {
+    setExportMenuOpen(false);
+    if (exportingRef.current) return;
+    if (visibleProducts.length === 0) { warnNothingToExport(); return; }
+    if (format === 'csv') { handleExport(); return; } // unchanged CSV (Upload CSV format)
+
+    exportingRef.current = true;
+    setExporting(true);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0)); // let the spinner paint
+      const rows: ProductExportRow[] = visibleProducts.map(p => {
+        // Same values the table cells show (see renderBodyTd).
+        const stock = rowStock(p);
+        return {
+          name: p.name,
+          sku: p.productNumber || '',
+          hsnCode: p.hsnCode || '',
+          category: p.type || '',
+          manufacturer: p.mfgCompany || '',
+          batchNumber: p.batchNumber || '',
+          unitSize: p.unitSize ?? null,
+          unit: p.unitMeasure || p.baseUnit || '',
+          gstPct: p.gstPct ?? 0,
+          mrp: p.maxRetailPrice || 0,
+          purchaseRate: p.purchasePrice || 0,
+          retailPrice: p.retailerPrice || 0,
+          salesRate: p.sellingPrice || 0,
+          stock,
+          lowStock: stock < LOW_STOCK,
+        };
+      });
+      // Columns in the user's on-screen order; Purch Rate is only in colOrder
+      // for roles that can see it (activeColKeys).
+      const columns = layout.colOrder.flatMap(k => PM_EXPORT_COLS[k]);
+      await downloadProductMaster(format, rows, columns, {
+        filters: describeActiveFilters(),
+        sort: sortCol ? `${SORT_LABELS[sortCol]} (${sortDir === 'asc' ? 'ascending' : 'descending'})` : null,
+      });
+    } catch (e) {
+      console.error('Product Master export failed', e);
+      showToast('Export failed. Please try again.', 'error');
+    } finally {
+      exportingRef.current = false;
+      setExporting(false);
+    }
+  };
+
   const set = (patch: Partial<ReturnType<typeof emptyForm>>) => {
     setFormData(f => ({ ...f, ...patch }));
     setModalDirty(true);
@@ -1044,9 +1169,41 @@ export default function RateSheetPage() {
         </div>
         <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
           {canExportCsv && (
-            <button onClick={handleExport} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
-              <FileDown size={15} /> Export CSV
-            </button>
+            <div ref={exportMenuRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => (visibleProducts.length === 0 ? warnNothingToExport() : setExportMenuOpen(o => !o))}
+                disabled={exporting}
+                className="btn btn-secondary"
+                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}
+                title={anyColumnFilter || searchTerm.trim()
+                  ? `Export the ${visibleProducts.length} product${visibleProducts.length === 1 ? '' : 's'} matching the active filters`
+                  : 'Export all products'}
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+              >
+                {exporting
+                  ? <><Loader2 size={15} className="animate-spin" /> Exporting…</>
+                  : <><FileDown size={15} /> Export <ChevronDown size={14} /></>}
+              </button>
+              {exportMenuOpen && (
+                <div role="menu" style={{ position: 'absolute', left: 0, top: 'calc(100% + 6px)', zIndex: 60, minWidth: '180px', padding: '0.35rem', background: 'var(--surface-solid)', border: '1px solid var(--surface-border)', borderRadius: '10px', boxShadow: '0 12px 34px rgba(0,0,0,0.18)' }}>
+                  {PM_EXPORT_OPTIONS.map(({ format, label, Icon }) => (
+                    <button
+                      key={format}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => runExport(format)}
+                      onMouseOver={e => (e.currentTarget.style.backgroundColor = 'var(--surface-raised)')}
+                      onMouseOut={e => (e.currentTarget.style.backgroundColor = 'transparent')}
+                      style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', width: '100%', padding: '0.55rem 0.7rem', background: 'transparent', border: 'none', borderRadius: '7px', cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', textAlign: 'left', whiteSpace: 'nowrap' }}
+                    >
+                      <Icon size={15} /> {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           {canUploadCsv && (
             <input type="file" accept=".csv" ref={fileInputRef} style={{ display: 'none' }} onChange={handleFileUpload} />

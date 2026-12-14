@@ -803,3 +803,33 @@ select.input-field option {
   .sr-field, .sr-seg-btn, .sr-reset { transition: none; }
   .sr-custom-range, .sr-reset, .sr-search-clear { animation: none; }
 }
+
+/* ── Outstanding Statement summary (components/OutstandingInvoice.tsx) ──
+   Colour carries meaning: due = amber, credit = blue (as on the Sales Returns
+   tab), payment = green, final total = red while owed / green when cleared.
+   The app's usual accents are too faint on the light surface, so each has a
+   darker light-theme value. */
+.os-summary {
+  --os-due: #b45309; --os-credit: #0369a1; --os-payment: #047857;
+  margin-bottom: 1.5rem; overflow: hidden;
+  background: var(--surface-raised); border: 1px solid var(--surface-border); border-radius: 12px;
+}
+.dark-theme .os-summary { --os-due: #f59e0b; --os-credit: #38bdf8; --os-payment: #10b981; }
+
+.os-lines { display: flex; flex-direction: column; gap: 0.6rem; padding: 1rem 1.5rem; }
+.os-line { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.875rem; color: var(--text-secondary); }
+.os-line-detail { display: block; margin-top: 0.1rem; font-size: 0.72rem; color: var(--text-tertiary); }
+.os-amount { white-space: nowrap; font-weight: 700; color: var(--text-primary); }
+.os-line[data-tone="due"] .os-amount { color: var(--os-due); }
+.os-line[data-tone="credit"] .os-amount { color: var(--os-credit); }
+.os-line[data-tone="payment"] .os-amount { color: var(--os-payment); }
+.os-line--balance { padding-top: 0.6rem; border-top: 1px dashed var(--surface-border); font-weight: 600; }
+
+.os-total { padding: 1rem 1.5rem; background: hsla(0, 84%, 60%, 0.08); }
+.os-lines + .os-total { border-top: 1px solid var(--surface-border); }
+.os-total[data-cleared="true"] { background: hsla(142, 60%, 40%, 0.08); }
+.os-total-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.25rem 1rem; }
+.os-total-label { font-size: 1rem; font-weight: 600; color: var(--text-primary); }
+.os-total-amount { font-size: 1.75rem; font-weight: 800; color: var(--danger); }
+.os-total[data-cleared="true"] .os-total-amount { color: var(--success); }
+.os-total-note { margin-top: 0.4rem; font-size: 0.75rem; color: var(--text-secondary); }
