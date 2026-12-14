@@ -1,3 +1,6 @@
+import { useCustomerBooks } from '../hooks/useCustomerBooks';
+import { erpDateKey } from '../utils/dateRanges';
+import { salesReportDate } from '../utils/salesReport';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams, useLocation, Link } from 'react-router-dom';
@@ -21,8 +24,7 @@ import ModuleGate from '../components/ModuleGate';
 import {
     query, onSnapshot, addDoc, doc, writeBatch,
     serverTimestamp, updateDoc,
-    runTransaction, getDoc, getDocs, limit, orderBy, where, collection, increment,
-    type Firestore,
+    runTransaction, getDoc, getDocs, limit, where, collection, increment,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
@@ -80,10 +82,6 @@ interface BillTab {
     id: string;
     cart: CartItem[];
     customer: CustomerState;
-    // Khata balance the tab's current customer carries in — kept per-tab (like
-    // cart/customer) so switching or creating a tab can never leak one
-    // customer's outstanding onto another, blank, tab.
-    customerOutstanding: number;
 }
 
 interface PaymentSplit {
@@ -120,50 +118,6 @@ function getTierMultiplier(points: number, tiers: { name: string; minPoints: num
     const match = sorted.find(t => points >= (t.minPoints || 0));
     const multiplier = match?.multiplier;
     return typeof multiplier === 'number' && multiplier > 0 ? multiplier : 1;
-}
-
-// Live outstanding lookup — mirrors Digital Khata's own calculation exactly
-// (same salesOrders filter, same per-bill total/paid fallback chain, same
-// "match by name first, else phone" identity) so "Previous Outstanding (Dr)"
-// on the invoice can never diverge from the Khata worklist balance. Reads
-// salesOrders directly rather than the cached retailers.outstandingAmount
-// counter, which — unlike this — misses manual Khata entries and Khata-
-// recorded payments (neither writes back to `retailers`).
-async function fetchLiveOutstanding(
-    db: Firestore, tenantId: string, name: string, phone: string,
-): Promise<number> {
-    const nameKey = name.trim().toLowerCase();
-    const phoneDigits = phoneKey(phone);
-    if (!nameKey && !phoneDigits) return 0;
-    try {
-        const snap = await getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('createdAt', 'desc'), limit(500)));
-        let total = 0;
-        for (const d of snap.docs) {
-            const e: any = d.data();
-            if (e.invoiceType === 'B2B_GST' || e.deleted) continue;
-            if (String(e.status || '').toLowerCase() === 'cancelled') continue;
-            const eName = String(e.customerName || e.retailerName || '').trim().toLowerCase();
-            const ePhone = phoneKey(e.customerPhone || e.phoneNumber);
-            // Same identity priority as customerKeyOf in Digital Khata: match by
-            // name when this customer has one, else fall back to phone.
-            const isMatch = nameKey ? eName === nameKey : ePhone.slice(-10) === phoneDigits.slice(-10);
-            if (!isMatch) continue;
-            // Net the bill down by any B2C sales returns booked against it
-            // (additive returnTotal linkage; absent/0 on non-returned bills, so
-            // this is a no-op for them). Never overwrites the original grandTotal.
-            const grandBase = Number(e.grandTotal ?? e.netAmount ?? e.totalAmount ?? e.amount ?? 0);
-            const grand = Math.max(0, grandBase - Number(e.returnTotal || 0));
-            const rawPaid = e.amountPaid ?? e.paidAmount;
-            const paid = rawPaid !== undefined && rawPaid !== null
-                ? Number(rawPaid) || 0
-                : (String(e.paymentStatus || '').toLowerCase() === 'paid' ? grand : 0);
-            total += Math.max(0, grand - paid);
-        }
-        return total;
-    } catch (err) {
-        console.error('Live outstanding lookup failed:', err);
-        return 0;
-    }
 }
 
 // Bill paper formats offered at the top of the billing screen. A5 was added on
@@ -310,17 +264,18 @@ export default function POSPage() {
     // deletion (closeTab never renumbered survivors), producing duplicate
     // labels like "Bill 2" + "Bill 2". Position-derived labels can't drift.
     const [billTabs, setBillTabs] = useState<BillTab[]>([{
-        id: 'tab1', cart: [], customer: defaultCustomer(), customerOutstanding: 0,
+        id: 'tab1', cart: [], customer: defaultCustomer(),
     }]);
     const [activeTabId, setActiveTabId] = useState('tab1');
 
     const activeTab = billTabs.find(t => t.id === activeTabId) ?? billTabs[0];
     const cart = activeTab.cart;
     const customer = activeTab.customer;
-    const customerOutstanding = activeTab.customerOutstanding;
+    const balances = useCustomerBooks(customer.retailerId ? tenantId : null);
+    const customerOutstanding = balances.books.get(customer.retailerId ?? '')?.outstanding ?? 0;
     const billTabLabel = (tabId: string) => `Bill ${Math.max(1, billTabs.findIndex(t => t.id === tabId) + 1)}`;
 
-    const updateActiveTab = useCallback((patch: Partial<Pick<BillTab, 'cart' | 'customer' | 'customerOutstanding'>>) => {
+    const updateActiveTab = useCallback((patch: Partial<Pick<BillTab, 'cart' | 'customer'>>) => {
         setBillTabs(prev => prev.map(t => t.id === activeTabId ? { ...t, ...patch } : t));
     }, [activeTabId]);
 
@@ -333,18 +288,10 @@ export default function POSPage() {
     };
 
     const setCustomer = (c: CustomerState) => updateActiveTab({ customer: c });
-    const setCustomerOutstanding = (amount: number) => updateActiveTab({ customerOutstanding: amount });
-    // For async lookups (fetchLiveOutstanding): writes into the tab that was
-    // active when the lookup *started*, not whichever tab is active once the
-    // promise resolves — so a fast tab-switch mid-lookup can't leak one
-    // customer's balance onto a different tab the cashier has since opened.
-    const setOutstandingForTab = (tabId: string, amount: number) =>
-        setBillTabs(prev => prev.map(t => t.id === tabId ? { ...t, customerOutstanding: amount } : t));
-
     const addTab = () => {
         if (billTabs.length >= 5) return;
         const newId = `tab${Date.now()}`;
-        setBillTabs(prev => [...prev, { id: newId, cart: [], customer: defaultCustomer(), customerOutstanding: 0 }]);
+        setBillTabs(prev => [...prev, { id: newId, cart: [], customer: defaultCustomer() }]);
         setActiveTabId(newId);
     };
 
@@ -374,7 +321,7 @@ export default function POSPage() {
     // (src/i18n.ts), so `{ lng }` resolves synchronously.
     const [billLang, setBillLang] = useState<string>((i18n.language || 'en').split('-')[0]);
     const L = (key: string): string => t(`pos_bill.${key}`, { lng: billLang }) as string;
-    const today = new Date().toISOString().split('T')[0];
+    const today = erpDateKey();
     const [invoiceDate, setInvoiceDate] = useState<string>(today);
     // null = auto-detect from cart products; string[] = user's manual selection
     const [invoiceCategories, setInvoiceCategories] = useState<string[] | null>(null);
@@ -400,9 +347,6 @@ export default function POSPage() {
     // Optional per-line batch / expiry (display + print only; not persisted so the
     // checkout schema stays untouched). Keyed by cart item id.
     const [rowMeta, setRowMeta] = useState<Record<string, { batchNo?: string; expDate?: string }>>({});
-    // customerOutstanding lives per-tab now (see billTabs/activeTab above) —
-    // Khata (credit) balance carried by the matched farmer, populated by the
-    // phone lookup / name dropdown, isolated per bill tab.
     // Set when the Khata screen sent us here to correct a bill. Saving then issues
     // a replacement bill and cancels this one (POS has no true in-place edit —
     // checkout always consumes a new number and re-decrements stock).
@@ -460,7 +404,7 @@ export default function POSPage() {
         // Farmers / counter customers for the buyer name-autofill dropdown.
         // Same collection POS already writes walk-ins to (channel:'pos').
         const unsubFarmers = onSnapshot(query(getTenantCollection(db, tenantId, 'retailers')), (snap) => {
-            setFarmers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+            setFarmers(snap.docs.filter(d => d.data().deleted !== true).map(d => ({ ...d.data(), id: d.id })));
         });
 
         const loadSettings = async () => {
@@ -607,7 +551,7 @@ export default function POSPage() {
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [cart]);
+    });
 
     // Load customer loyalty when phone changes
     useEffect(() => {
@@ -631,24 +575,11 @@ export default function POSPage() {
             if (!raw) return;
             const draft = JSON.parse(raw);
             if (Array.isArray(draft.billTabs) && draft.billTabs.length > 0) {
-                // Normalize for drafts saved by an older build (customerOutstanding
-                // didn't exist on BillTab yet; label did but is no longer used).
                 const restoredTabs: BillTab[] = draft.billTabs.map((t: any) => ({
                     id: t.id, cart: Array.isArray(t.cart) ? t.cart : [],
                     customer: t.customer ?? defaultCustomer(),
-                    customerOutstanding: 0, // re-fetched live below, never trusted from a stale draft
                 }));
                 setBillTabs(restoredTabs);
-                // The outstanding balance is a point-in-time snapshot, not
-                // authoritative data — refresh it live per tab so a payment or
-                // Khata entry recorded since this draft was saved isn't missed.
-                if (tenantId) {
-                    for (const t of restoredTabs) {
-                        if (t.customer.name.trim() || t.customer.phone.trim().length >= 5) {
-                            fetchLiveOutstanding(db, tenantId, t.customer.name, t.customer.phone).then(amt => setOutstandingForTab(t.id, amt));
-                        }
-                    }
-                }
             }
             if (draft.activeTabId) setActiveTabId(draft.activeTabId);
             if (draft.modeOfPayment) setModeOfPayment(draft.modeOfPayment);
@@ -812,19 +743,11 @@ export default function POSPage() {
                 district: match.district ?? customer.district ?? '',
                 retailerId: match.id,
             });
-            // Live-computed so this can never diverge from the Digital Khata balance
-            // (manual Khata entries / Khata-recorded payments never touch the
-            // cached retailers.outstandingAmount counter, so that field alone
-            // would understate or misstate what the customer actually owes).
-            // Written by tab id, not the (possibly since-switched) active tab.
-            const lookupTabId = activeTabId;
-            fetchLiveOutstanding(db, tenantId, match.name ?? customer.name, customer.phone).then(amt => setOutstandingForTab(lookupTabId, amt));
         } else if (lastMatchedPhoneRef.current !== null && lastMatchedPhoneRef.current !== customer.phone) {
             // The number that produced this auto-fill no longer matches (edited/changed) —
             // revert to a clean walk-in state instead of leaving the stale match displayed.
             lastMatchedPhoneRef.current = null;
             setCustomer({ ...customer, name: '', address: '', pin: '', taluka: '', district: '', retailerId: undefined });
-            setCustomerOutstanding(0);
         }
     };
 
@@ -834,10 +757,6 @@ export default function POSPage() {
     const selectFarmer = (r: any) => {
         lastMatchedPhoneRef.current = r.number || null;
         setCustomer({ name: r.name || '', phone: r.number || '', address: r.atPost || '', pin: r.pin || '', taluka: r.taluka || '', district: r.district || '', retailerId: r.id });
-        // Live-computed so this can never diverge from the Digital Khata balance —
-        // written by tab id so a fast tab-switch mid-lookup can't leak in.
-        const lookupTabId = activeTabId;
-        if (tenantId) fetchLiveOutstanding(db, tenantId, r.name || '', r.number || '').then(amt => setOutstandingForTab(lookupTabId, amt));
         setShowFarmerDropdown(false);
         setHighlightedFarmerIdx(-1);
         setShowPhoneDropdown(false);
@@ -936,6 +855,10 @@ export default function POSPage() {
         },
     ) => {
         if (!tenantId || cart.length === 0) return;
+        if (balances.loading || balances.error) {
+            showToast('Customer balance unavailable. Please retry.', 'error');
+            return;
+        }
         setIsProcessing(true);
 
         try {
@@ -993,7 +916,7 @@ export default function POSPage() {
                 // Preserve the original creation time when editing; only a truly
                 // new bill gets a fresh createdAt. updatedAt marks the edit itself.
                 ...(editingOrder ? { updatedAt: serverTimestamp() } : { createdAt: serverTimestamp() }),
-                invoiceDate: new Date().toISOString().split('T')[0],
+                invoiceDate: (editingOrder && salesReportDate(editingOrder)) || erpDateKey(),
             };
 
             // ── Stock validation + FIFO batch deduction ────────────────────
@@ -1256,7 +1179,7 @@ export default function POSPage() {
                     t.id === activeTabId
                         // Clear the carried balance with the bill — re-entering the
                         // phone re-fetches the (now updated) outstanding for the next sale.
-                        ? { ...t, cart: [], customer: defaultCustomer(), customerOutstanding: 0 }
+                        ? { ...t, cart: [], customer: defaultCustomer() }
                         : t,
                 ));
                 setRedeemPoints(0);
@@ -1359,7 +1282,7 @@ export default function POSPage() {
         try { localStorage.removeItem(`pos_draft_${tenantId}`); } catch {}
         setBillTabs(prev => prev.map(t =>
             t.id === activeTabId
-                ? { ...t, cart: [], customer: defaultCustomer(), customerOutstanding: 0 }
+                ? { ...t, cart: [], customer: defaultCustomer() }
                 : t,
         ));
         setModeOfPayment('Cash');

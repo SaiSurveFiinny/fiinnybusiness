@@ -194,20 +194,23 @@ class _BillDetailSheet extends StatelessWidget {
                   Text(fmtInr(bill.amount),
                       style: AppText.figure.copyWith(fontSize: 26)),
                   const SizedBox(height: 12),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: paidShare,
-                      minHeight: 6,
-                      backgroundColor: AppColors.border,
-                      valueColor: AlwaysStoppedAnimation(AppColors.good),
+                  if (!bill.paymentAmountMissing)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: paidShare,
+                        minHeight: 6,
+                        backgroundColor: AppColors.border,
+                        valueColor: AlwaysStoppedAnimation(AppColors.good),
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 6),
                   Text(
-                    bill.outstanding > 0
-                        ? '${fmtInr(bill.amountPaid)} received · ${fmtInr(bill.outstanding)} due'
-                        : 'Fully received',
+                    bill.paymentAmountMissing
+                        ? 'Partial payment amount missing'
+                        : bill.outstanding > 0
+                            ? '${fmtInr(bill.amountPaid)} received · ${fmtInr(bill.outstanding)} due'
+                            : 'Fully received',
                     style: AppText.small,
                   ),
                 ],
@@ -216,9 +219,12 @@ class _BillDetailSheet extends StatelessWidget {
             const SizedBox(height: 8),
             InfoRow('Date', fmtFullDate(bill.date)),
             const Divider(),
-            InfoRow('Received', fmtInr(bill.amountPaid), color: AppColors.good),
+            InfoRow('Received',
+                bill.paymentAmountMissing ? '—' : fmtInr(bill.amountPaid),
+                color: AppColors.good),
             const Divider(),
-            InfoRow('Outstanding', fmtInr(bill.outstanding),
+            InfoRow('Outstanding',
+                bill.paymentAmountMissing ? '—' : fmtInr(bill.outstanding),
                 color: bill.outstanding > 0 ? AppColors.critical : null,
                 bold: true),
             if (bill.paymentMode.isNotEmpty) ...[

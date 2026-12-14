@@ -31,7 +31,7 @@ export default function SalesChart({ data }: SalesChartProps) {
                             tickLine={false}
                             axisLine={false}
                             tickFormatter={(str) => {
-                                const date = new Date(str);
+                                const date = new Date(str + 'T00:00:00');
                                 return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
                             }}
                         />

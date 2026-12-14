@@ -12,7 +12,7 @@
  * allocation flows already keep up to date. Retailer payments are never
  * subtracted from an individual order a second time.
  */
-import { resolveAmountPaid, resolveBillAmount, type RawSalesOrder } from './salesReport';
+import { isLiveSalesOrder, resolveAmountPaid, resolveBillAmount, type RawSalesOrder } from './salesReport';
 
 export type RetailerSalesOrder = RawSalesOrder & {
     id: string;
@@ -27,15 +27,7 @@ export type RetailerSalesOrder = RawSalesOrder & {
 const EPSILON = 0.005;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/**
- * A salesOrder that should still count toward a retailer's figures.
- *
- * Bills can be soft-deleted (`deleted: true`) or cancelled (`status:
- * 'cancelled'`). Digital Khata and POS exclude both, and every retailer figure
- * must do the same or the screens disagree with each other.
- */
-export const isLiveSalesOrder = (so: { status?: string; deleted?: boolean }): boolean =>
-    !so.deleted && String(so.status ?? '').toLowerCase() !== 'cancelled';
+export { isLiveSalesOrder };
 
 /** The invoice total as billed. `amount` is deliberately not an alias here: salesOrders never use it. */
 export const salesOrderGrossTotal = (so: RawSalesOrder): number =>

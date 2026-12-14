@@ -1,13 +1,13 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme.dart';
 import '../../core/access.dart';
 import '../../core/format.dart';
-import '../../core/parse.dart';
+import '../../core/time_range.dart';
 import '../../core/tenant_path.dart';
 import '../../widgets/kpi_card.dart';
+import '../analytics/analytics_repository.dart';
 import '../analytics/models.dart';
 import '../auth/auth_repository.dart';
 import 'b2b_invoice_screen.dart';
@@ -25,18 +25,8 @@ final recentBillsProvider = StreamProvider.autoDispose<List<Bill>>((ref) {
       .snapshots()
       .map((s) => [
             for (final d in s.docs)
-              if (d.data()['deleted'] != true) Bill.fromSalesOrder(d.id, d.data())
+              if (isLiveBill(d.data())) Bill.fromSalesOrder(d.id, d.data())
           ]);
-});
-
-/// Today's bills by invoiceDate (the business date both clients write).
-final todayBillsProvider = StreamProvider.autoDispose<List<QueryDocumentSnapshot<Map<String, dynamic>>>>((ref) {
-  final user = ref.watch(appUserProvider).valueOrNull;
-  if (user == null) return Stream.value(const []);
-  return tenantCollection(ref.watch(firestoreProvider), user.tenantId, 'salesOrders')
-      .where('invoiceDate', isEqualTo: isoDay(DateTime.now()))
-      .snapshots()
-      .map((s) => s.docs);
 });
 
 class SellScreen extends ConsumerWidget {
@@ -46,18 +36,15 @@ class SellScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final access = ref.watch(accessProvider);
     final user = ref.watch(appUserProvider).valueOrNull;
-    final today = ref.watch(todayBillsProvider).valueOrNull ?? const [];
-    final live = today.where((d) {
-      final e = d.data();
-      return e['deleted'] != true && str(e['status']).toLowerCase() != 'cancelled';
-    });
-    var total = 0.0, received = 0.0, pos = 0, b2b = 0;
-    for (final d in live) {
-      final e = d.data();
-      final amt = dbl(e['grandTotal'] ?? e['netAmount']);
-      total += amt;
-      received += dbl(e['amountPaid']).clamp(0, amt);
-      if (str(e['invoiceType']) == 'B2B_GST') {
+    final bills = ref.watch(billsProvider);
+    final today = erpDay(DateTime.now());
+    var total = 0.0, received = 0.0, due = 0.0, pos = 0, b2b = 0;
+    for (final bill in bills.valueOrNull ?? const <Bill>[]) {
+      if (bill.date != today || bill.channel == Channel.online) continue;
+      total += bill.amount;
+      received += bill.amountPaid;
+      due += bill.outstanding;
+      if (bill.channel == Channel.b2b) {
         b2b++;
       } else {
         pos++;
@@ -79,15 +66,15 @@ class SellScreen extends ConsumerWidget {
             Row(children: [
               Expanded(
                 child: KpiCard(
-                    label: 'Billed today', value: fmtInrCompact(total), sub: '$pos POS · $b2b B2B'),
+                    label: 'Billed today', value: bills.hasValue ? fmtInrCompact(total) : '—', sub: bills.hasValue ? '$pos POS · $b2b B2B' : 'Sales figures unavailable'),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: KpiCard(
                   label: 'Credit today',
-                  value: fmtInrCompact((total - received).clamp(0, double.infinity)),
+                  value: bills.hasValue ? fmtInrCompact(due) : '—',
                   accent: AppColors.warning,
-                  sub: 'received ${fmtInrCompact(received)}',
+                  sub: bills.hasValue ? 'received ${fmtInrCompact(received)}' : 'Payment figures unavailable',
                 ),
               ),
             ]),

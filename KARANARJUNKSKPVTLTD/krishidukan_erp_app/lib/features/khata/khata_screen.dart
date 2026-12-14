@@ -22,7 +22,6 @@ final khataProvider = StreamProvider.autoDispose<List<KhataCustomer>>((ref) {
   final user = ref.watch(appUserProvider).valueOrNull;
   if (user == null) return Stream.value(const []);
   return tenantCollection(ref.watch(firestoreProvider), user.tenantId, 'salesOrders')
-      .orderBy('createdAt', descending: true)
       .snapshots()
       .map((s) => groupKhata(
           s.docs.map((d) => (id: d.id, data: d.data())), tsToDate));

@@ -1,6 +1,10 @@
 import 'package:intl/intl.dart';
 
 final _inr = NumberFormat.decimalPattern('en_IN');
+final _inrExact =
+    NumberFormat.decimalPatternDigits(locale: 'en_IN', decimalDigits: 2);
+
+String fmtInrExact(num value) => '₹${_inrExact.format(value)}';
 
 /// Compact Indian-currency form used on KPI tiles — mirrors the web's fmtINR.
 String fmtInrCompact(num n) {

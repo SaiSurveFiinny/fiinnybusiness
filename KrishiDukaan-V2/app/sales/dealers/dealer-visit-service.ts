@@ -1,6 +1,7 @@
 import {
   collection,
-  addDoc,
+  arrayUnion,
+  doc,
   getDocs,
   query,
   where,
@@ -8,10 +9,11 @@ import {
   Timestamp,
   GeoPoint,
   serverTimestamp,
+  runTransaction,
 } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { getTodayIST } from '../day-session-service';
-import { normalizeDealerStatus } from './dealer-status';
+import { DEALER_STATUSES, normalizeDealerStatus } from './dealer-status';
 
 export const VISIT_PURPOSES = [
   'Pitching',
@@ -52,6 +54,8 @@ export type MarkVisitInput = {
   geo: { lat: number; lng: number };
   daySessionId?: string;
   visitSequence?: number;
+  status: string;
+  statusChanged?: boolean;
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -81,20 +85,46 @@ function mapVisitDoc(d: { id: string; data: () => Record<string, unknown> }): De
 
 /** Records a completed dealer visit as a single timestamped checkpoint. */
 export async function markAsVisited(uid: string, input: MarkVisitInput): Promise<string> {
+  const requested = normalizeDealerStatus(input.status);
+  if (!requested || requested.length > 50) throw new Error('Enter a dealer status of up to 50 characters.');
   const now = serverTimestamp();
-  const ref = await addDoc(collection(db, 'dealerVisits'), {
-    dealerId:         input.dealerId,
-    dealerName:       input.dealerName,
-    salesExecutiveId: uid,
-    ...(input.daySessionId  != null ? { daySessionId:  input.daySessionId  } : {}),
-    ...(input.visitSequence != null ? { visitSequence: input.visitSequence } : {}),
-    purpose:   input.purpose,
-    ...(input.purpose === 'Other' && input.purposeOther ? { purposeOther: input.purposeOther } : {}),
-    ...(input.notes ? { notes: input.notes } : {}),
-    geo:       new GeoPoint(input.geo.lat, input.geo.lng),
-    visitedAt: now,
-    createdAt: now,
-    updatedAt: now,
+  const ref = doc(collection(db, 'dealerVisits'));
+  const dealerRef = doc(db, 'dealers', input.dealerId);
+  const historyRef = doc(collection(db, 'dealerStatusHistory'));
+  await runTransaction(db, async (transaction) => {
+    const dealer = await transaction.get(dealerRef);
+    const data = dealer.data();
+    if (!data || data.active === false || data.createdBy !== uid) {
+      throw new Error('This dealer is no longer available.');
+    }
+    const previous = normalizeDealerStatus(data.status);
+    const status = input.statusChanged ? requested : previous || requested;
+    transaction.set(ref, {
+      dealerId: input.dealerId,
+      dealerName: String(data.shopName ?? input.dealerName),
+      salesExecutiveId: uid,
+      ...(input.daySessionId != null ? { daySessionId: input.daySessionId } : {}),
+      ...(input.visitSequence != null ? { visitSequence: input.visitSequence } : {}),
+      purpose: input.purpose,
+      dealerStatus: status,
+      ...(input.purpose === 'Other' && input.purposeOther ? { purposeOther: input.purposeOther } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+      geo: new GeoPoint(input.geo.lat, input.geo.lng),
+      visitedAt: now, createdAt: now, updatedAt: now,
+    });
+    if (status !== previous) {
+      transaction.update(dealerRef, { status, updatedAt: now });
+      transaction.set(historyRef, {
+        dealerId: input.dealerId, salesExecutiveId: uid,
+        fromStatus: previous || null, toStatus: status,
+        source: 'VISIT', changedBy: uid, changedAt: now, visitId: ref.id,
+      });
+    }
+    if (!(DEALER_STATUSES as readonly string[]).includes(status)) {
+      transaction.set(doc(db, 'dealerStatusOptions', uid), {
+        statuses: arrayUnion(status), updatedAt: now,
+      }, { merge: true });
+    }
   });
   return ref.id;
 }

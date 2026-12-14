@@ -44,6 +44,7 @@ import { DeliverySetupModal } from "../_components/delivery-setup-modal";
 import { fetchManufacturerCatalogueRows } from "../_lib/inventory-firestore";
 import type { ManufacturerProductRow } from "../_types/inventory";
 import { compressImage, imageUploadMetadata } from "../../utils/compressImage";
+import { bestAddressResult } from "../../lib/geocode-address";
 
 declare global { interface Window { google?: any; } }
 
@@ -458,7 +459,7 @@ function ProfilePageInner() {
       const doGeocode = () => {
         if (window.google?.maps?.Geocoder) {
           new window.google.maps.Geocoder().geocode({ location: { lat, lng } }, (results: any, status: string) => {
-            if (status === "OK" && results?.[0]) setForm((p) => ({ ...p, ...extractAddressFields(results[0]) }));
+            if (status === "OK" && bestAddressResult(results)) setForm((p) => ({ ...p, ...extractAddressFields(bestAddressResult(results)) }));
           });
         }
       };
@@ -511,7 +512,7 @@ function ProfilePageInner() {
           new window.google.maps.Geocoder().geocode(
             { location: { lat: data.lat, lng: data.lng } },
             (results: any, status: string) => {
-              if (status === "OK" && results?.[0]) setForm((p) => ({ ...p, ...extractAddressFields(results[0]) }));
+              if (status === "OK" && bestAddressResult(results)) setForm((p) => ({ ...p, ...extractAddressFields(bestAddressResult(results)) }));
             },
           );
         }

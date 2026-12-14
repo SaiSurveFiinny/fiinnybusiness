@@ -11,6 +11,7 @@ import {
 import { fetchStoreSources } from "../../../firebase";
 import { useI18n } from "../../../i18n/I18nContext";
 import { authedJsonHeaders } from "../../../lib/authed-fetch";
+import { bestAddressResult } from "../../../lib/geocode-address";
 
 declare global {
   interface Window {
@@ -334,9 +335,9 @@ export function AddRetailerModal({
           new window.google.maps.Geocoder().geocode(
             { location: { lat, lng } },
             (results: any, status: string) => {
-              if (status === "OK" && results?.[0]) {
+              if (status === "OK" && bestAddressResult(results)) {
                 const fields = extractAddressFields(
-                  results[0] as Parameters<typeof extractAddressFields>[0],
+                  bestAddressResult(results) as Parameters<typeof extractAddressFields>[0],
                 );
                 setAddress((prev) => ({ ...prev, ...fields }));
               }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { cleanAddressLine } from '../../../../functions/src/shipping/pure';
 
 type GeocodeComponent = { long_name?: string; short_name?: string; types?: string[] };
 type GeocodeResult = { formatted_address?: string; types?: string[]; address_components?: GeocodeComponent[] };
@@ -35,8 +36,9 @@ function pickFormattedAddress(results: GeocodeResult[]): string | null {
     if (types.some((t) => preferTypes.includes(t))) return fa.trim();
   }
 
-  const first = results[0]?.formatted_address;
-  return typeof first === 'string' && first.trim() ? first.trim() : null;
+  // Last resort is often a bare Plus Code ("QR75+PM6, Kajla, ..."): drop it.
+  const first = cleanAddressLine(results[0]?.formatted_address);
+  return first || null;
 }
 
 /** Pick the most precise Google result for structured parsing. */

@@ -65,8 +65,7 @@ class CustomerDetailScreen extends ConsumerWidget {
       body: RefreshIndicator(
         color: AppColors.accent,
         onRefresh: () async {
-          ref.invalidate(customerLedgerProvider(c.id));
-          await ref.read(customerLedgerProvider(c.id).future);
+          refreshCustomerLedger(ref, c.id);
         },
         child: ListView(
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 30),
@@ -214,7 +213,8 @@ class _LedgerTile extends StatelessWidget {
               Text('${e.isPayment ? '− ' : ''}${fmtInr2(e.amount)}',
                   style: kTabular.copyWith(fontSize: 13, color: color)),
               if (khata && !e.isPayment)
-                Text(e.outstanding > 0 ? 'DUE ${fmtInr(e.outstanding)}' : 'PAID',
+                Text(e.outstanding <= 0 ? 'PAID'
+                    : '${e.outstanding < e.amount ? "PARTIAL" : "PENDING"} · ${fmtInr2(e.outstanding)}',
                     style: kMicro.copyWith(color: e.outstanding > 0 ? AppColors.critical : AppColors.good)),
             ]),
           ]),
