@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Users, Building2, ShoppingBag, Edit2, Trash2, Search, MapPin, Phone, Mail, X, Save, Loader2, KeyRound, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { collection, query, where, onSnapshot, updateDoc, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, updateDoc, arrayUnion } from 'firebase/firestore';
 import { softDelete } from '../utils/softDelete';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
@@ -25,20 +25,16 @@ interface Retailer {
     gstin?: string;
     licenseNumber?: string;
     portfolioSize?: string;
-    outstandingAmount?: number;
     channel?: string;
 }
 
-const phoneKey = (v: unknown): string => String(v ?? '').replace(/\D/g, '');
 
 export default function ManageRetailersPage() {
     const { userRole, tenantId, currentUser, userName } = useAuth();
     const { t } = useTranslation();
 
     const [retailers, setRetailers] = useState<Retailer[]>([]);
-    const [salesOrders, setSalesOrders] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
-    const [salesOrdersLoaded, setSalesOrdersLoaded] = useState(false);
 
     const [activeTab, setActiveTab] = useState<'b2b' | 'pos'>('b2b');
     const [searchTerm, setSearchTerm] = useState('');
@@ -87,19 +83,6 @@ export default function ManageRetailersPage() {
         return () => unsubscribe();
     }, [tenantId]);
 
-    // Load sales orders once — used only for POS outstanding calculation.
-    // `returnTotal` on each order accumulates completed return amounts, so
-    // subtracting it from (total − paid) gives the correct net outstanding.
-    useEffect(() => {
-        if (!tenantId) return;
-        getDocs(getTenantCollection(db, tenantId, 'salesOrders'))
-            .then(snap => {
-                setSalesOrders(snap.docs.map(d => d.data()));
-                setSalesOrdersLoaded(true);
-            })
-            .catch(err => { console.error('ManageRetailersPage: salesOrders fetch error', err); setSalesOrdersLoaded(true); });
-    }, [tenantId]);
-
     // Keep invited retailer portal accounts in sync so the Password button
     // always reflects current access state without a full page reload.
     useEffect(() => {
@@ -122,36 +105,6 @@ export default function ManageRetailersPage() {
 
     const b2bRetailers = useMemo(() => retailers.filter(r => r.channel !== 'pos'), [retailers]);
     const posCustomers = useMemo(() => retailers.filter(r => r.channel === 'pos'), [retailers]);
-
-    // Per-POS-customer outstanding: sum of (bill total − paid − completed returns).
-    // Returns are stored as returnTotal on the original salesOrder (additive sum
-    // of all completed returns for that bill) — no separate collection query needed.
-    const posOutstandingMap = useMemo(() => {
-        const map = new Map<string, number>();
-        for (const c of posCustomers) {
-            const nk = (c.name || '').trim().toLowerCase();
-            const pd = phoneKey(c.number);
-            const bills = salesOrders.filter(o => {
-                if (o.invoiceType === 'B2B_GST' || o.deleted) return false;
-                if (String(o.status ?? '').toLowerCase() === 'cancelled') return false;
-                const oName = String(o.customerName ?? o.retailerName ?? '').trim().toLowerCase();
-                const oPhone = phoneKey(o.customerPhone ?? o.phoneNumber);
-                return nk ? oName === nk : (pd ? oPhone.slice(-10) === pd.slice(-10) : false);
-            });
-            let outstanding = 0;
-            for (const o of bills) {
-                const total = Number(o.grandTotal ?? o.netAmount ?? o.totalAmount ?? o.amount ?? 0);
-                const rawPaid = o.amountPaid ?? o.paidAmount;
-                const paid = rawPaid != null
-                    ? Number(rawPaid) || 0
-                    : (String(o.paymentStatus ?? '').toLowerCase() === 'paid' ? total : 0);
-                const returned = Number(o.returnTotal) || 0;
-                outstanding += Math.max(0, total - paid - returned);
-            }
-            map.set(c.id, outstanding);
-        }
-        return map;
-    }, [posCustomers, salesOrders]);
 
     const openResetPwd = (retailer: Retailer) => {
         const invited = invitedUsersMap.get(retailer.id);
@@ -254,6 +207,9 @@ export default function ManageRetailersPage() {
                 updatePayload.portfolioSize = formData.portfolioSize;
             }
 
+            if (editingRetailer.channel === 'pos' && (before.name !== after.name || before.number !== after.number)) {
+                updatePayload.previousContacts = arrayUnion({ name: before.name ?? '', number: before.number ?? '' });
+            }
             await updateDoc(docRef, updatePayload);
             const module = editingRetailer.channel === 'pos' ? 'Manage Customers (POS)' : 'Manage Retailers (B2B)';
             logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module, action: 'Update', entityName: formData.name, entityId: editingRetailer.id, description: 'Profile updated', before, after });
@@ -389,7 +345,6 @@ export default function ManageRetailersPage() {
                                     <th style={{ padding: '1rem', fontWeight: 600 }}>{t('manage_retailers.table_retailer_name')}</th>
                                     <th style={{ padding: '1rem', fontWeight: 600 }}>{t('manage_retailers.table_contact_info')}</th>
                                     <th style={{ padding: '1rem', fontWeight: 600 }}>{t('manage_retailers.table_location')}</th>
-                                    <th style={{ padding: '1rem', fontWeight: 600, textAlign: 'right' }}>{t('dashboard.outstanding')}</th>
                                     <th style={{ padding: '1rem', fontWeight: 600, textAlign: 'center' }}>{t('common.actions')}</th>
                                 </tr>
                             </thead>
@@ -419,9 +374,6 @@ export default function ManageRetailersPage() {
                                         <td style={{ padding: '1rem' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)', fontSize: '0.875rem' }}><MapPin size={14} /> {retailer.taluka}, {retailer.district}</div>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginLeft: '1.4rem' }}>{retailer.atPost}</div>
-                                        </td>
-                                        <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 700, color: (retailer.outstandingAmount || 0) > 0 ? 'var(--danger)' : 'var(--primary-light)' }}>
-                                            ₹{(retailer.outstandingAmount || 0).toLocaleString()}
                                         </td>
                                         <td style={{ padding: '1rem', textAlign: 'center' }}>
                                             <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
@@ -462,13 +414,11 @@ export default function ManageRetailersPage() {
                                     <th style={{ padding: '1rem', fontWeight: 600 }}>Customer Name</th>
                                     <th style={{ padding: '1rem', fontWeight: 600 }}>{t('manage_retailers.table_contact_info')}</th>
                                     <th style={{ padding: '1rem', fontWeight: 600 }}>{t('manage_retailers.table_location')}</th>
-                                    <th style={{ padding: '1rem', fontWeight: 600, textAlign: 'right' }}>{t('dashboard.outstanding')}</th>
                                     <th style={{ padding: '1rem', fontWeight: 600, textAlign: 'center' }}>{t('common.actions')}</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {filteredPOS.map((customer, i) => {
-                                    const outstanding = salesOrdersLoaded ? (posOutstandingMap.get(customer.id) ?? 0) : null;
                                     return (
                                         <tr
                                             key={customer.id}
@@ -493,12 +443,6 @@ export default function ManageRetailersPage() {
                                                     {[customer.taluka, customer.district].filter(Boolean).join(', ') || '—'}
                                                 </div>
                                                 {customer.atPost && <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginLeft: '1.4rem' }}>{customer.atPost}</div>}
-                                            </td>
-                                            <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 700, color: (outstanding ?? 0) > 0 ? 'var(--danger)' : 'var(--primary-light)' }}>
-                                                {outstanding === null
-                                                    ? <span style={{ color: 'var(--text-tertiary)', fontWeight: 400, fontSize: '0.8rem' }}>Loading…</span>
-                                                    : `₹${outstanding.toLocaleString()}`
-                                                }
                                             </td>
                                             <td style={{ padding: '1rem', textAlign: 'center' }}>
                                                 <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>

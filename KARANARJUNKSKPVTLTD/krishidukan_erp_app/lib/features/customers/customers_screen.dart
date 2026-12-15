@@ -36,12 +36,16 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
     final user = ref.watch(appUserProvider).valueOrNull;
     final async = ref.watch(customersProvider);
     final all = async.valueOrNull ?? const <Customer>[];
+    final ledgers = {for (final c in all) c.id: ref.watch(customerLedgerProvider(c.id))};
+    final failed = ledgers.values.any((l) => l.hasError);
+    final loading = ledgers.values.any((l) => l.isLoading);
+    double due(Customer c) => ledgers[c.id]?.valueOrNull?.outstanding ?? 0;
     final q = _q.trim().toLowerCase();
     final digits = phoneKey(_q);
     final list = all.where((c) {
       switch (_filter) {
         case _Filter.due:
-          if (c.cachedDue <= 0) return false;
+          if (due(c) <= 0) return false;
         case _Filter.partners:
           if (c.isPosCustomer) return false;
         case _Filter.counter:
@@ -54,8 +58,8 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
           (digits.length >= 3 && phoneKey(c.phone).contains(digits)) ||
           c.placeLine.toLowerCase().contains(q);
     }).toList();
-    if (_filter == _Filter.due) list.sort((a, b) => b.cachedDue.compareTo(a.cachedDue));
-    final dueTotal = list.fold<double>(0, (s, c) => s + c.cachedDue);
+    if (_filter == _Filter.due) list.sort((a, b) => due(b).compareTo(due(a)));
+    final dueTotal = list.fold<double>(0, (s, c) => s + due(c));
     final canEdit = user?.can.canEditCustomers ?? false;
 
     return Scaffold(
@@ -80,7 +84,7 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
               Row(children: [
                 Text('CUSTOMERS', style: kMicro),
                 const Spacer(),
-                Text('${list.length} SHOWN · DUE ${fmtInrCompact(dueTotal)}', style: kMicro),
+                Text(failed || loading ? 'DUE —' : '${list.length} SHOWN · DUE ${fmtInrCompact(dueTotal)}', style: kMicro),
               ]),
               const SizedBox(height: 10),
               TextField(
@@ -108,9 +112,9 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
           ),
           const SizedBox(height: 10),
           Expanded(
-            child: async.isLoading
+            child: async.isLoading || (loading && !failed)
                 ? const Center(child: CircularProgressIndicator())
-                : async.hasError
+                : async.hasError || failed
                     ? Center(child: Text('Could not load customers.', style: TextStyle(color: AppColors.inkMute)))
                     : list.isEmpty
                         ? Center(child: Text('No customers found', style: TextStyle(color: AppColors.inkMute)))
@@ -118,7 +122,7 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
                             padding: const EdgeInsets.fromLTRB(14, 0, 14, 160),
                             itemCount: list.length,
                             separatorBuilder: (_, __) => const SizedBox(height: 8),
-                            itemBuilder: (_, i) => _CustomerTile(customer: list[i]),
+                            itemBuilder: (_, i) => _CustomerTile(customer: list[i], balance: due(list[i])),
                           ),
           ),
         ]),
@@ -128,7 +132,8 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
 }
 
 class _CustomerTile extends StatelessWidget {
-  const _CustomerTile({required this.customer});
+  const _CustomerTile({required this.customer, required this.balance});
+  final double balance;
   final Customer customer;
 
   @override
@@ -171,9 +176,9 @@ class _CustomerTile extends StatelessWidget {
               ]),
             ),
             const SizedBox(width: 10),
-            if (c.cachedDue > 0)
+            if (balance > 0)
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text(fmtInr(c.cachedDue),
+                Text(fmtInr(balance),
                     style: kTabular.copyWith(fontSize: 13.5, color: AppColors.critical)),
                 Text('DUE', style: kMicro.copyWith(color: AppColors.critical)),
               ]),

@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../core/parse.dart';
+import '../../core/time_range.dart';
 
 enum Channel { b2b, b2c, online }
 
@@ -33,6 +34,8 @@ class Bill {
     required this.paymentState,
     required this.date,
     required this.paymentMode,
+    this.returnedAmount = 0,
+    this.paymentAmountMissing = false,
     this.retailerId,
     this.phone = '',
   });
@@ -43,6 +46,8 @@ class Bill {
   final Channel channel;
   final double amount;
   final double amountPaid;
+  final double returnedAmount;
+  final bool paymentAmountMissing;
   final PaymentState paymentState;
   final DateTime date;
   final String paymentMode;
@@ -53,19 +58,21 @@ class Bill {
   final String? retailerId;
   final String phone;
 
-  double get outstanding => (amount - amountPaid).clamp(0, double.infinity);
+  double get outstanding => _outstanding(amount - returnedAmount, amountPaid);
   bool get canCall => phone.trim().isNotEmpty;
   bool get canNote => (retailerId ?? '').isNotEmpty;
 
   static Bill fromSalesOrder(String id, Map<String, dynamic> d) {
-    final isB2B = d['invoiceType'] == 'B2B_GST';
+    final isB2B = isB2bOrder(d);
     final amount = _num(
         d['grandTotal'] ?? d['netAmount'] ?? d['totalAmount'] ?? d['amount']);
-    final paid = _num(d['amountPaid']);
+    final paid = _amountPaid(d, amount);
+    final returned =
+        _num(d['returnTotal']).clamp(0, double.infinity).toDouble();
     // str() rather than `as String`: imports stored phone numbers (and the
     // odd order number) as numbers, and one such doc used to throw here and
     // blank the whole bill list.
-    final name = str(d['retailerName']).trim();
+    final name = str(d['retailerName'] ?? d['buyerName']).trim();
     final retailerId = str(d['retailerId']).trim();
     return Bill(
       id: id,
@@ -74,9 +81,10 @@ class Bill {
       channel: isB2B ? Channel.b2b : Channel.b2c,
       amount: amount,
       amountPaid: paid,
-      paymentState: _paymentState(d['paymentStatus'], amount, paid),
-      date: businessDate(d),
-      paymentMode: str(d['modeOfPayment'] ?? d['paymentMethod']),
+      returnedAmount: returned,
+      paymentState: _paymentState(amount - returned, paid),
+      date: salesBusinessDay(d) ?? DateTime.utc(1),
+      paymentMode: str(d['paymentMethod'] ?? d['modeOfPayment']),
       retailerId: retailerId.isNotEmpty ? retailerId : null,
       // POS bills carry phoneNumber; B2B invoices carry buyerContact.
       phone: str(d['phoneNumber'] ?? d['buyerContact']).trim(),
@@ -84,8 +92,10 @@ class Bill {
   }
 
   static Bill fromOnlineOrder(String id, Map<String, dynamic> d) {
-    final amount = _num(d['grandTotal'] ?? d['amount']);
-    final paid = _num(d['amountPaid']);
+    final amount = _num(d['amount'] ?? d['grandTotal'] ?? d['finalTotal']);
+    final paid = _amountPaid(d, amount);
+    final paymentAmountMissing =
+        str(d['paymentStatus']).trim().toLowerCase() == 'partial' && paid == 0;
     final name = str(d['customerName'] ?? d['retailerName']).trim();
     final retailerId = str(d['retailerId']).trim();
     return Bill(
@@ -95,8 +105,11 @@ class Bill {
       channel: Channel.online,
       amount: amount,
       amountPaid: paid,
-      paymentState: _paymentState(d['paymentStatus'], amount, paid),
-      date: tsToDate(d['createdAt']) ?? DateTime.now(),
+      paymentState: paymentAmountMissing
+          ? PaymentState.partial
+          : _paymentState(amount, paid),
+      paymentAmountMissing: paymentAmountMissing,
+      date: recordBusinessDay(d['createdAt']) ?? DateTime.utc(1),
       paymentMode: str(d['paymentMethod']),
       retailerId: retailerId.isNotEmpty ? retailerId : null,
       phone: str(d['phoneNumber'] ?? d['customerPhone']).trim(),
@@ -104,44 +117,75 @@ class Bill {
   }
 }
 
-/// salesOrders carry a user-set `invoiceDate` (YYYY-MM-DD); legacy docs only
-/// have createdAt. Same fallback order as AnalyticsPage.tsx.
-DateTime businessDate(Map<String, dynamic> d) {
-  final raw = d['invoiceDate'];
-  if (raw is String && raw.isNotEmpty) {
-    final parsed = DateTime.tryParse(raw);
-    if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+final _legacyB2bNumber = RegExp(
+  r'^(B2B[-/]|[A-Z][A-Z0-9]*/\d{2}-\d{2}/\d+$)',
+  caseSensitive: false,
+);
+final _dateOnly = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
+bool isB2bOrder(Map<String, dynamic> order) =>
+    order['invoiceType'] == 'B2B_GST' ||
+    _legacyB2bNumber.hasMatch(str(order['orderNumber']).trim());
+
+bool isLiveBill(Map<String, dynamic> order) =>
+    order['deleted'] != true &&
+    str(order['status']).trim().toLowerCase() != 'cancelled';
+
+DateTime? salesBusinessDay(Map<String, dynamic> order) =>
+    recordBusinessDay(order['invoiceDate']) ??
+    recordBusinessDay(order['createdAt']);
+
+DateTime? recordBusinessDay(dynamic raw) {
+  final value = raw is String &&
+          RegExp(r'^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$')
+              .hasMatch(raw)
+      ? '$raw+05:30'
+      : raw;
+  final parsed = tsToDate(value);
+  if (parsed == null) return null;
+  if (raw is String && _dateOnly.hasMatch(raw)) {
+    final day = DateTime.utc(parsed.year, parsed.month, parsed.day);
+    return day.toIso8601String().startsWith('${raw}T') ? day : null;
   }
-  final created = tsToDate(d['createdAt']);
-  if (created != null) {
-    return DateTime(created.year, created.month, created.day);
-  }
-  return DateTime.now();
+  return erpDay(parsed);
 }
 
 DateTime? tsToDate(dynamic v) {
   if (v is Timestamp) return v.toDate();
+  if (v is DateTime) return v;
   if (v is String && v.isNotEmpty) return DateTime.tryParse(v);
   if (v is int) return DateTime.fromMillisecondsSinceEpoch(v);
   return null;
 }
 
-PaymentState _paymentState(dynamic status, double amount, double paid) {
-  final s = str(status).toLowerCase();
-  if (s == 'paid') return PaymentState.paid;
-  if (s == 'partial') return PaymentState.partial;
-  if (s == 'pending') {
-    return paid > 0 ? PaymentState.partial : PaymentState.pending;
+double _amountPaid(Map<String, dynamic> order, double amount) {
+  final amountPaid = order['amountPaid'];
+  final explicit =
+      amountPaid != null && amountPaid != '' ? amountPaid : order['paidAmount'];
+  if (explicit != null && explicit != '') {
+    return _num(explicit).clamp(0, amount > 0 ? amount : 0);
   }
-  // Legacy docs without paymentStatus — infer from amounts.
-  if (paid >= amount && amount > 0) return PaymentState.paid;
-  return paid > 0 ? PaymentState.partial : PaymentState.pending;
+  final status = str(order['paymentStatus']);
+  final paymentStatus = status.isEmpty ? str(order['status']) : status;
+  if (paymentStatus.trim().toLowerCase() == 'paid') {
+    return amount > 0 ? amount : 0;
+  }
+  final credit = _num(order['creditAmount']);
+  return credit > 0 && amount > credit ? amount - credit : 0;
 }
 
-double _num(dynamic v) {
-  if (v is num) return v.toDouble();
-  if (v is String) return double.tryParse(v) ?? 0;
-  return 0;
+double _outstanding(double net, double paid) =>
+    ((net * 100).round() - (paid * 100).round()).clamp(0, double.infinity) /
+    100;
+
+PaymentState _paymentState(double amount, double paid) {
+  if (_outstanding(amount, paid) == 0) return PaymentState.paid;
+  return paid > 0.005 ? PaymentState.partial : PaymentState.pending;
+}
+
+double _num(dynamic value) {
+  final number = value is num ? value.toDouble() : double.tryParse(str(value));
+  return number != null && number.isFinite ? number : 0;
 }
 
 double asDouble(dynamic v) => _num(v);
@@ -183,6 +227,7 @@ class PositionSnapshot {
   const PositionSnapshot({
     required this.supplierOutstanding,
     required this.retailerOutstanding,
+    this.unassignedDue = 0,
     required this.inventoryValue,
     required this.purchaseFlow,
     required this.paymentFlow,
@@ -191,12 +236,16 @@ class PositionSnapshot {
 
   final double supplierOutstanding;
   final double retailerOutstanding;
+  final double unassignedDue;
   final double inventoryValue;
   final List<DatedAmount> purchaseFlow;
   final List<DatedAmount> paymentFlow;
 
   /// Every customer with money still owed, largest first.
   final List<NamedAmount> customerDues;
+
+  double get netPosition =>
+      retailerOutstanding + inventoryValue - supplierOutstanding;
 
   List<NamedAmount> get topRetailerDues => customerDues.take(5).toList();
 

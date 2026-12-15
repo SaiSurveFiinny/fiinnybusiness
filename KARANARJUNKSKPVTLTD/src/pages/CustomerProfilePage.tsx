@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
-    getDoc, getDocs, addDoc, updateDoc, query, orderBy,
+    arrayUnion, addDoc, updateDoc, query, orderBy,
     serverTimestamp, onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -16,35 +16,9 @@ import {
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-interface CustomerDoc {
-    id: string;
-    name?: string;
-    number?: string;
-    atPost?: string;
-    taluka?: string;
-    district?: string;
-    pin?: string;
-    totalSales?: number;
-    outstandingAmount?: number;
-    totalPaid?: number;
-    lastOrderedAt?: any;
-    createdAt?: any;
-    channel?: string;
-}
-
-interface PosOrder {
-    id: string;
-    orderNumber?: string;
-    invoiceDate?: string;
-    grandTotal?: number;
-    paymentMethod?: string;
-    paymentStatus?: string;
-    creditAmount?: number;
-    amountPaid?: number;
-    paidAmount?: number;
-    lineItems?: { productName: string; quantity: number; unit: string; amount: number }[];
-    createdAt?: any;
-}
+import { useCustomerBooks } from '../hooks/useCustomerBooks';
+import { logAudit } from '../utils/auditLog';
+import type { Customer as CustomerDoc } from '../utils/customerLedger';
 
 interface Payment {
     id: string;
@@ -84,9 +58,6 @@ function fmtDateTime(ts: any): string {
     return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
 }
 
-// Digits-only phone, matching the normaliser used in POS/Digital Khata/B2B invoice.
-const phoneKey = (v: unknown): string => String(v ?? '').replace(/\D/g, '');
-
 // ── Component ─────────────────────────────────────────────────────────────────
 
 type Tab = 'overview' | 'purchases' | 'payments' | 'notes';
@@ -102,12 +73,13 @@ export default function CustomerProfilePage() {
     const { tenantId, userRole, currentUser, userName } = useAuth();
     const { showToast } = useToast();
 
-    const [customer, setCustomer]   = useState<CustomerDoc | null>(null);
-    const [loading, setLoading]     = useState(true);
+    const { customers, books, loading, error } = useCustomerBooks(tenantId);
+    const customer = customers.find(c => c.id === id);
+    const book = books.get(id ?? '');
+    const orders = useMemo(() => [...(book?.orders ?? [])].sort((a,b) => b.invoiceDate.localeCompare(a.invoiceDate)), [book]);
     const [activeTab, setActiveTab] = useState<Tab>('overview');
 
-    const [orders, setOrders]     = useState<PosOrder[]>([]);
-    const [payments, setPayments] = useState<Payment[]>([]);
+    const [partnerPayments, setPayments] = useState<Payment[]>([]);
     const [notes, setNotes]       = useState<Note[]>([]);
 
     // Edit mode
@@ -140,119 +112,54 @@ export default function CustomerProfilePage() {
         return () => document.removeEventListener('mousedown', handler);
     }, [showBillMenu]);
 
-    // Load customer doc
-    useEffect(() => {
-        if (!tenantId || !id) return;
-        getDoc(getTenantDoc(db, tenantId, 'retailers', id)).then(snap => {
-            if (snap.exists()) setCustomer({ id: snap.id, ...snap.data() } as CustomerDoc);
-            setLoading(false);
-        }).catch(() => setLoading(false));
-    }, [tenantId, id]);
+    useEffect(() => { setEditing(false); setActiveTab('overview'); }, [tenantId, id]);
 
-    // Live purchases.
-    //
-    // B2B retailers: match by retailerId only, excluding soft-deleted docs —
-    // the exact same filter WorklistDetailsPage (Retailer Details) uses, so
-    // this page's Total Sales/Outstanding agree with Partner Worklist.
-    //
-    // B2C walk-in customers: retailerId is often unset on Khata-originated
-    // bills, so match the way Digital Khata itself rolls bills up to a
-    // customer — by normalized name first, falling back to digits-only phone
-    // — and exclude cancelled bills too (Khata excludes those; a stray exact
-    // string match on `phoneNumber` here previously missed/duplicated bills
-    // and let cancelled ones still count).
-    useEffect(() => {
-        if (!tenantId || !id || !customer) return;
-        const isB2B = customer.channel !== 'pos';
-        const nameKey = (customer.name || '').trim().toLowerCase();
-        const phoneDigits = phoneKey(customer.number);
-        const q = query(
-            getTenantCollection(db, tenantId, 'salesOrders'),
-            orderBy('createdAt', 'desc'),
-        );
-        const unsub = onSnapshot(q, snap => {
-            const all = snap.docs.map(d => ({ id: d.id, ...d.data() } as PosOrder & {
-                retailerId?: string; phoneNumber?: string; customerName?: string; retailerName?: string;
-                customerPhone?: string; invoiceType?: string; deleted?: boolean; status?: string;
-            }));
-            const docs = isB2B
-                ? all.filter(o => o.retailerId === id && !o.deleted)
-                : all.filter(o => {
-                    if (o.invoiceType === 'B2B_GST' || o.deleted) return false;
-                    if (String(o.status || '').toLowerCase() === 'cancelled') return false;
-                    const oName = String(o.customerName || o.retailerName || '').trim().toLowerCase();
-                    const oPhone = phoneKey(o.customerPhone || o.phoneNumber);
-                    return nameKey ? oName === nameKey : (phoneDigits ? oPhone.slice(-10) === phoneDigits.slice(-10) : false);
-                });
-            setOrders(docs);
-        });
-        return () => unsub();
-    }, [tenantId, id, customer?.number, customer?.name, customer?.channel]);
+    const pos = customer?.channel === 'pos';
+    const canReadPrivate = userRole === 'admin' || userRole === 'analyst';
+    const [paymentError, setPaymentError] = useState(false);
+    const payments: Payment[] = pos ? orders.filter(o => o.paid > 0).map(o => ({
+        id: o.id, amount: o.paid, paymentDate: o.paymentDate, paymentMethod: o.paymentMethod,
+        notes: o.orderNumber || o.id,
+    })) : partnerPayments;
 
     // Payments subcollection
     useEffect(() => {
-        if (!tenantId || !id) return;
+        setPayments([]);
+        setPaymentError(false);
+        if (!tenantId || !id || !canReadPrivate || pos || !customer) return;
         const unsub = onSnapshot(
-            query(getTenantCollection(db, tenantId, 'retailers', id, 'payments'), orderBy('createdAt', 'desc')),
-            snap => setPayments(snap.docs.map(d => ({ id: d.id, ...d.data() } as Payment)))
+            getTenantCollection(db, tenantId, 'retailers', id, 'payments'),
+            snap => setPayments(snap.docs.map(d => ({ ...d.data(), id: d.id } as Payment))
+                .sort((a,b) => String(b.paymentDate ?? '').localeCompare(a.paymentDate ?? ''))),
+            () => setPaymentError(true)
         );
         return () => unsub();
-    }, [tenantId, id]);
+    }, [tenantId, id, canReadPrivate, pos, customer?.id]);
 
     // Notes subcollection
     useEffect(() => {
-        if (!tenantId || !id) return;
+        setNotes([]);
+        if (!tenantId || !id || !canReadPrivate) return;
         const unsub = onSnapshot(
             query(getTenantCollection(db, tenantId, 'retailers', id, 'notes'), orderBy('createdAt', 'desc')),
             snap => setNotes(snap.docs.map(d => ({ id: d.id, ...d.data() } as Note)))
         );
         return () => unsub();
-    }, [tenantId, id]);
+    }, [tenantId, id, canReadPrivate]);
 
-    // Outstanding mirrors whichever screen is the source of truth for this
-    // customer type, instead of the `retailers.outstandingAmount` cache —
-    // that field is a best-effort counter that Digital Khata's manual-entry
-    // and payment flows never write to (see DigitalKhataPage), so it drifts
-    // from the live Khata/Worklist balance for exactly the customers who use
-    // those flows.
-    //
-    // B2B: Total Sales − sum(payments subcollection), same as WorklistDetailsPage.
-    //      Total Paid = that same payments-subcollection sum.
-    // B2C: sum of each bill's own (total − paid), same as Digital Khata.
-    //      Total Paid = Total Spent − Outstanding (Khata defines each bill's
-    //      paid amount as total − outstanding, so the same holds summed).
-    const stats = useMemo(() => {
-        const totalSpend = orders.reduce((s, o) => s + (o.grandTotal ?? 0), 0);
-        const isB2B = customer?.channel !== 'pos';
-        let outstanding: number;
-        let totalPaid: number;
-        if (isB2B) {
-            totalPaid = payments.reduce((s, p) => s + (p.amount ?? 0), 0);
-            outstanding = Math.max(0, totalSpend - totalPaid);
-        } else {
-            outstanding = orders.reduce((s, o) => {
-                const total = Number(o.grandTotal ?? 0);
-                const rawPaid = o.amountPaid ?? o.paidAmount;
-                const paid = rawPaid !== undefined && rawPaid !== null
-                    ? Number(rawPaid) || 0
-                    : (String(o.paymentStatus || '').toLowerCase() === 'paid' ? total : 0);
-                return s + Math.max(0, total - paid);
-            }, 0);
-            totalPaid = totalSpend - outstanding;
-        }
-        return {
-            totalOrders: orders.length,
-            totalSpend,
-            outstanding,
-            totalPaid,
-            lastOrder: orders[0]?.invoiceDate || orders[0]?.createdAt,
-        };
-    }, [orders, payments, customer?.channel]);
+    const totalSpend = book?.totalSales ?? 0;
+    const totalPaid = pos ? book?.totalPaid ?? 0 : payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const stats = {
+        totalOrders: orders.length, totalSpend, totalPaid,
+        outstanding: pos ? book?.outstanding ?? 0 : Math.max(0, totalSpend - totalPaid),
+        lastOrder: book?.lastOrder,
+    };
 
     // ── Handlers ──
 
     const startEdit = () => {
         if (!customer) return;
+        setActiveTab('overview');
         setEditForm({
             name: customer.name || '',
             number: customer.number || '',
@@ -265,19 +172,26 @@ export default function CustomerProfilePage() {
     };
 
     const saveEdit = async () => {
-        if (!tenantId || !id) return;
+        if (!tenantId || !id || !customer || savingEdit) return;
+        const name = String(editForm.name ?? '').trim();
+        const number = String(editForm.number ?? '').trim();
+        if (!name) return showToast('Customer name is required', 'error');
+        if (number && number !== customer.number && !/^(?:91)?[6-9]\d{9}$/.test(number.replace(/\D/g, ''))) {
+            return showToast('Enter a valid mobile number', 'error');
+        }
+        const after = { name, number, atPost: editForm.atPost?.trim() ?? '', taluka: editForm.taluka?.trim() ?? '',
+            district: editForm.district?.trim() ?? '', pin: String(editForm.pin ?? '').trim() };
         setSavingEdit(true);
         try {
+            const changed = name !== customer.name || number !== customer.number;
             await updateDoc(getTenantDoc(db, tenantId, 'retailers', id), {
-                ...(editForm.name     !== undefined ? { name: editForm.name }         : {}),
-                ...(editForm.number   !== undefined ? { number: editForm.number }     : {}),
-                ...(editForm.atPost   !== undefined ? { atPost: editForm.atPost }     : {}),
-                ...(editForm.taluka   !== undefined ? { taluka: editForm.taluka }     : {}),
-                ...(editForm.district !== undefined ? { district: editForm.district } : {}),
-                ...(editForm.pin      !== undefined ? { pin: editForm.pin }           : {}),
+                ...after, location: [after.atPost, after.taluka, after.district].join(', '),
+                ...(pos && changed ? { previousContacts: arrayUnion({ name: customer.name ?? '', number: customer.number ?? '' }) } : {}),
                 updatedAt: serverTimestamp(),
             });
-            setCustomer(prev => prev ? { ...prev, ...editForm } : prev);
+            logAudit({ db, tenantId, userId: currentUser?.uid ?? '', userName: userName || currentUser?.email || 'Unknown',
+                userRole: userRole ?? 'unknown', module: 'Customers', action: 'Update', entityName: name, entityId: id,
+                description: 'Customer profile updated', after });
             setEditing(false);
             showToast('Customer details updated', 'success');
         } catch (e) {
@@ -305,7 +219,6 @@ export default function CustomerProfilePage() {
                 totalPaid: (customer?.totalPaid ?? 0) + payAmount,
                 updatedAt: serverTimestamp(),
             });
-            setCustomer(prev => prev ? { ...prev, outstandingAmount: newOut, totalPaid: (prev.totalPaid ?? 0) + payAmount } : prev);
             setShowPayModal(false);
             setPayAmount(0); setPayNotes('');
             showToast(`Payment of ₹${payAmount.toLocaleString('en-IN')} recorded`, 'success');
@@ -406,10 +319,11 @@ export default function CustomerProfilePage() {
         setTimeout(() => win.print(), 400);
     };
 
-    if (userRole !== 'admin' && userRole !== 'analyst') {
+    if (!canReadPrivate && !(userRole === 'shopkeeper' && (loading || pos))) {
         return <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--danger)' }}>Access restricted.</div>;
     }
 
+    if (error || paymentError) return <p role="alert">Could not load customer details.</p>;
     if (loading) return <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-tertiary)' }}>Loading…</div>;
     if (!customer) return <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--danger)' }}>Customer not found.</div>;
 
@@ -518,7 +432,7 @@ export default function CustomerProfilePage() {
                                 <IndianRupee size={15} /> Record Payment
                             </button>
                         )}
-                        <button onClick={startEdit} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
+                        <button disabled={editing} onClick={startEdit} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
                             <Edit2 size={14} /> Edit
                         </button>
                     </div>
@@ -528,10 +442,10 @@ export default function CustomerProfilePage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '1rem', marginTop: '1.5rem', paddingTop: '1.25rem', borderTop: '1px solid var(--surface-border)' }}>
                     {[
                         { label: 'Total Purchases', value: String(stats.totalOrders), color: '#0ea5e9', Icon: ShoppingCart },
-                        { label: 'Total Spent', value: fmtINR(stats.totalSpend), color: '#10b981', Icon: IndianRupee },
+                        { label: pos ? 'Net Purchases' : 'Total Spent', value: fmtINR(stats.totalSpend), color: '#10b981', Icon: IndianRupee },
                         { label: 'Total Paid', value: fmtINR(stats.totalPaid), color: '#10b981', Icon: IndianRupee },
                         { label: 'Outstanding', value: outstanding > 0 ? fmtINR(outstanding) : '—', color: outstanding > 0 ? '#ef4444' : '#10b981', Icon: outstanding > 0 ? AlertCircle : CheckCircle2 },
-                        { label: 'Last Purchase', value: fmtDate(customer.lastOrderedAt), color: '#8b5cf6', Icon: Clock },
+                        { label: 'Last Purchase', value: fmtDate(stats.lastOrder), color: '#8b5cf6', Icon: Clock },
                     ].map(k => (
                         <div key={k.label} style={{ textAlign: 'center', padding: '0.75rem', borderRadius: '10px', background: `${k.color}11`, border: `1px solid ${k.color}33` }}>
                             <k.Icon size={18} color={k.color} style={{ margin: '0 auto 0.3rem' }} />
@@ -546,8 +460,8 @@ export default function CustomerProfilePage() {
             <div style={{ display: 'flex', gap: '0.25rem', borderBottom: '2px solid var(--surface-border)', marginBottom: '1.5rem', overflowX: 'auto' }}>
                 <button style={TAB_STYLES('overview')} onClick={() => setActiveTab('overview')}><User size={15} /> Overview</button>
                 <button style={TAB_STYLES('purchases')} onClick={() => setActiveTab('purchases')}><ReceiptText size={15} /> Purchases ({orders.length})</button>
-                <button style={TAB_STYLES('payments')} onClick={() => setActiveTab('payments')}><CreditCard size={15} /> Payments ({payments.length})</button>
-                <button style={TAB_STYLES('notes')} onClick={() => setActiveTab('notes')}><StickyNote size={15} /> Notes ({notes.length})</button>
+                <button style={TAB_STYLES('payments')} onClick={() => setActiveTab('payments')}><CreditCard size={15} /> {pos ? 'Paid bills' : 'Payments'} ({payments.length})</button>
+                {canReadPrivate && <button style={TAB_STYLES('notes')} onClick={() => setActiveTab('notes')}><StickyNote size={15} /> Notes ({notes.length})</button>}
             </div>
 
             {/* ── Overview tab ── */}
@@ -569,6 +483,8 @@ export default function CustomerProfilePage() {
                                     <input
                                         className="input-field"
                                         style={{ margin: 0, fontSize: '0.9rem' }}
+                                        autoFocus={field === 'name'}
+                                        aria-label={label}
                                         value={(editForm[field] as string) ?? ''}
                                         onChange={e => setEditForm(f => ({ ...f, [field]: e.target.value }))}
                                         placeholder={label}
@@ -613,8 +529,8 @@ export default function CustomerProfilePage() {
                                             <td style={{ padding: '0.75rem', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{(o.lineItems || []).length} item{(o.lineItems || []).length !== 1 ? 's' : ''}</td>
                                             <td style={{ padding: '0.75rem', fontSize: '0.82rem' }}>{o.paymentMethod || '—'}</td>
                                             <td style={{ padding: '0.75rem' }}>
-                                                <span style={{ padding: '2px 8px', borderRadius: '99px', fontSize: '0.72rem', fontWeight: 700, background: (o.paymentStatus === 'Paid' || o.paymentStatus === 'paid') ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)', color: (o.paymentStatus === 'Paid' || o.paymentStatus === 'paid') ? '#10b981' : '#f59e0b' }}>
-                                                    {o.paymentStatus || 'Paid'}
+                                                <span style={{ padding: '2px 8px', borderRadius: '99px', fontSize: '0.72rem', fontWeight: 700, background: o.paymentStatus === 'Paid' ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)', color: o.paymentStatus === 'Paid' ? '#10b981' : '#f59e0b' }}>
+                                                    {o.paymentStatus}
                                                 </span>
                                             </td>
                                             <td style={{ padding: '0.75rem', textAlign: 'right', fontWeight: 700, color: 'var(--text-primary)' }}>₹{(o.grandTotal ?? 0).toLocaleString('en-IN')}</td>
@@ -645,7 +561,7 @@ export default function CustomerProfilePage() {
                                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
                                     <thead>
                                         <tr style={{ borderBottom: '2px solid var(--surface-border)', background: 'var(--surface-raised)' }}>
-                                            {['Date', 'Method', 'Notes', 'Amount'].map((h, i) => (
+                                            {(pos ? ['Last payment date', 'Method', 'Bill', 'Total applied'] : ['Date', 'Method', 'Notes', 'Amount']).map((h, i) => (
                                                 <th key={h} style={{ padding: '0.7rem 0.75rem', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: i === 3 ? 'right' : 'left' }}>{h}</th>
                                             ))}
                                         </tr>
@@ -654,7 +570,7 @@ export default function CustomerProfilePage() {
                                         {payments.map(p => (
                                             <tr key={p.id} style={{ borderBottom: '1px solid var(--surface-border)' }}>
                                                 <td style={{ padding: '0.75rem', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{p.paymentDate || fmtDate(p.createdAt)}</td>
-                                                <td style={{ padding: '0.75rem' }}>{p.paymentMethod || 'Cash'}</td>
+                                                <td style={{ padding: '0.75rem' }}>{p.paymentMethod || '—'}</td>
                                                 <td style={{ padding: '0.75rem', color: 'var(--text-tertiary)', fontSize: '0.82rem' }}>{p.notes || '—'}</td>
                                                 <td style={{ padding: '0.75rem', textAlign: 'right', fontWeight: 700, color: '#10b981' }}>₹{p.amount.toLocaleString('en-IN')}</td>
                                             </tr>

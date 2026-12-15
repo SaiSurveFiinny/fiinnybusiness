@@ -113,7 +113,9 @@ class BillsScreen extends ConsumerWidget {
                           child: _TotalsStrip(
                             count: bills.length,
                             total: total,
-                            due: due,
+                            due: bills.any((b) => b.paymentAmountMissing)
+                                ? null
+                                : due,
                           ),
                         ),
                       ],
@@ -277,7 +279,7 @@ class _TotalsStrip extends StatelessWidget {
 
   final int count;
   final double total;
-  final double due;
+  final double? due;
 
   @override
   Widget build(BuildContext context) {
@@ -303,8 +305,8 @@ class _TotalsStrip extends StatelessWidget {
         children: [
           cell('Bills', '$count', AppColors.ink),
           cell('Total', fmtInr(total), AppColors.ink),
-          cell('Due', fmtInr(due),
-              due > 0 ? AppColors.critical : AppColors.good),
+          cell('Due', due == null ? '—' : fmtInr(due!),
+              (due ?? 0) > 0 ? AppColors.critical : AppColors.good),
         ],
       ),
     );

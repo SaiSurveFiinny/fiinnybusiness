@@ -1,0 +1,48 @@
+{
+  "bills": [
+    {
+      "id": "pos-legacy-payment",
+      "order": { "orderNumber": "KA-1234", "grandTotal": 1500, "paidAmount": "400", "invoiceDate": "2026-12-10", "status": "delivered" },
+      "expected": { "channel": "pos", "date": "2026-12-10", "gross": 1500, "paid": 400, "outstanding": 1100, "state": "partial" }
+    },
+    {
+      "id": "wholesale-legacy-date",
+      "order": { "orderNumber": "SIPL/26-27/011", "totalAmount": "3000", "createdAt": "2026-12-10T18:30:00Z", "paymentStatus": "Paid" },
+      "expected": { "channel": "b2b", "date": "2026-12-11", "gross": 3000, "paid": 3000, "outstanding": 0, "state": "paid" }
+    },
+    {
+      "id": "dated-invoice-with-no-payment",
+      "order": { "orderNumber": "Custom-001", "invoiceType": "B2B_GST", "netAmount": 900, "createdAt": "2026-12-10T19:05:00Z", "invoiceDate": "2026-12-09", "status": "confirmed", "paymentStatus": "Pending", "amountPaid": 0 },
+      "expected": { "channel": "b2b", "date": "2026-12-09", "gross": 900, "paid": 0, "outstanding": 900, "state": "pending" }
+    },
+    {
+      "id": "pos-sale-with-return",
+      "order": { "orderNumber": "KA-4001", "invoiceDate": "2026-12-10", "grandTotal": 500, "returnTotal": 300, "amountPaid": 100, "paymentStatus": "Pending" },
+      "expected": { "channel": "pos", "date": "2026-12-10", "gross": 500, "paid": 100, "outstanding": 100, "state": "partial" }
+    },
+    {
+      "id": "legacy-pos-credit-only",
+      "order": { "orderNumber": "KA-5500", "invoiceDate": "2026-12-10", "amount": 450, "creditAmount": 150, "paymentStatus": "Pending" },
+      "expected": { "channel": "pos", "date": "2026-12-10", "gross": 450, "paid": 300, "outstanding": 150, "state": "partial" }
+    },
+    {
+      "id": "cancelled",
+      "order": { "invoiceDate": "2026-12-11", "grandTotal": 99999, "status": "Cancelled" },
+      "expected": null
+    },
+    {
+      "id": "deleted",
+      "order": { "invoiceDate": "2026-12-11", "grandTotal": 99999, "deleted": true },
+      "expected": null
+    },
+    {
+      "id": "invalid-date",
+      "order": { "invoiceDate": "2026-02-30", "grandTotal": 99999 },
+      "expected": null
+    }
+  ],
+  "online": {
+    "order": { "amount": 320, "finalTotal": 310, "grandTotal": 300, "paymentStatus": "Paid", "createdAt": "2026-12-10T18:35:00Z" },
+    "expected": { "date": "2026-12-11", "gross": 320, "paid": 320, "outstanding": 0 }
+  }
+}
