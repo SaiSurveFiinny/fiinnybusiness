@@ -96,7 +96,7 @@ export const PERMISSION_MODULES: PermissionModule[] = [
                     { id: 'worklist.partners.recordPayment',  label: 'Record Payment' },
                     { id: 'worklist.partners.call',           label: 'Call' },
                     { id: 'worklist.partners.whatsapp',       label: 'WhatsApp' },
-                    { id: 'worklist.partners.export',         label: 'Export CSV' },
+                    { id: 'worklist.partners.export',         label: 'Export (PDF / Excel / CSV)' },
                     { id: 'worklist.partners.sendReminder',   label: 'Send Reminder' },
                     { id: 'worklist.partners.newSalesOrder',  label: 'New Sales Order' },
                     { id: 'worklist.partners.newB2BInvoice',  label: 'New B2B GST Invoice' },
@@ -254,7 +254,7 @@ export const PERMISSION_MODULES: PermissionModule[] = [
                         id: 'inventory.productMaster.csv',
                         label: 'CSV Import / Export',
                         actions: [
-                            { id: 'inventory.productMaster.csv.export',   label: 'Export CSV' },
+                            { id: 'inventory.productMaster.csv.export',   label: 'Export (PDF / Excel / CSV)' },
                             { id: 'inventory.productMaster.csv.template', label: 'CSV Template' },
                             { id: 'inventory.productMaster.csv.upload',   label: 'Upload CSV' },
                         ],
