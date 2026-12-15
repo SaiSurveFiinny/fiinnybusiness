@@ -806,112 +806,6 @@ const CONFIRM_COPY: Record<OrderStatus, { title: string; body: string }> = {
   reassigning:      { title: "Confirm action",                 body: "Are you sure?" },
 };
 
-function AcceptOrderModal({
-  updating,
-  onCancel,
-  onConfirm,
-}: {
-  updating: boolean;
-  onCancel: () => void;
-  onConfirm: (deliveryMethod: "manual" | "shiprocket") => void;
-}) {
-  const [selected, setSelected] = useState<"manual" | "shiprocket" | null>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCancel(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onClick={onCancel}>
-      <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between border-b border-surface-container px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <Package className="h-4 w-4 text-primary" />
-            <p className="font-black text-on-surface">Accept Order</p>
-          </div>
-          <button type="button" onClick={onCancel} aria-label="Close" className="rounded-lg p-1.5 text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="space-y-4 p-5">
-          <p className="text-sm font-semibold text-on-surface">How would you like to deliver this order?</p>
-
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={() => setSelected("manual")}
-              className={`w-full rounded-xl border-2 p-4 text-left transition-all ${
-                selected === "manual"
-                  ? "border-primary bg-primary/5"
-                  : "border-outline-variant/40 bg-surface-container-low hover:border-outline-variant"
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
-                  selected === "manual" ? "border-primary" : "border-outline-variant"
-                }`}>
-                  {selected === "manual" && <div className="h-2 w-2 rounded-full bg-primary" />}
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-on-surface">Manual Delivery</p>
-                  <p className="mt-0.5 text-xs text-on-surface-variant">I will arrange delivery myself without using a delivery partner.</p>
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelected("shiprocket")}
-              className={`w-full rounded-xl border-2 p-4 text-left transition-all ${
-                selected === "shiprocket"
-                  ? "border-primary bg-primary/5"
-                  : "border-outline-variant/40 bg-surface-container-low hover:border-outline-variant"
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
-                  selected === "shiprocket" ? "border-primary" : "border-outline-variant"
-                }`}>
-                  {selected === "shiprocket" && <div className="h-2 w-2 rounded-full bg-primary" />}
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-on-surface">Delivery Partner (Shiprocket)</p>
-                  <p className="mt-0.5 text-xs text-on-surface-variant">Use a delivery partner to pick up and deliver this order.</p>
-                </div>
-              </div>
-            </button>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onCancel}
-              disabled={updating}
-              className="rounded-xl border border-outline-variant/50 bg-white px-4 py-2 text-xs font-bold text-on-surface hover:bg-surface-container-low disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => selected && onConfirm(selected)}
-              disabled={!selected || updating}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-black uppercase tracking-wider text-white hover:bg-primary/90 disabled:opacity-50"
-            >
-              {updating ? (
-                <><div className="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" /> Accepting…</>
-              ) : (
-                "Confirm"
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function ConfirmStatusChangeDialog({
   status,
   updating,
@@ -1033,7 +927,6 @@ export default function OrdersPage() {
   const [trackingForId, setTrackingForId] = useState<string | null>(null);
   const [revertForId, setRevertForId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{ orderId: string; status: OrderStatus } | null>(null);
-  const [acceptOrderForId, setAcceptOrderForId] = useState<string | null>(null);
 
   // One identity-expanded read of every order filed under any of this seller's
   // keys (sellerId/sellerPhone, across uid/phone forms and uidIndex). The SAME
@@ -1123,11 +1016,6 @@ export default function OrdersPage() {
       setDispatchForId(orderId);
       return;
     }
-    // Acceptance requires a delivery-method selection before proceeding.
-    if (status === "accepted") {
-      setAcceptOrderForId(orderId);
-      return;
-    }
     // All other status changes go through ConfirmStatusChangeDialog.
     setConfirmAction({ orderId, status });
   };
@@ -1171,16 +1059,6 @@ export default function OrdersPage() {
     setUpdatingId(orderId);
     try {
       await updateOrderStatus(orderId, status);
-      if (uid && sellerType) await load(uid, sellerType, sellerProfile);
-    } finally {
-      setUpdatingId(null);
-    }
-  };
-
-  const executeAccept = async (orderId: string, deliveryMethod: "manual" | "shiprocket") => {
-    setUpdatingId(orderId);
-    try {
-      await updateOrderStatus(orderId, "accepted", deliveryMethod);
       if (uid && sellerType) await load(uid, sellerType, sellerProfile);
     } finally {
       setUpdatingId(null);
@@ -1813,18 +1691,6 @@ export default function OrdersPage() {
           />
         );
       })()}
-
-      {acceptOrderForId && (
-        <AcceptOrderModal
-          updating={updatingId === acceptOrderForId}
-          onCancel={() => setAcceptOrderForId(null)}
-          onConfirm={async (deliveryMethod) => {
-            const orderId = acceptOrderForId;
-            setAcceptOrderForId(null);
-            await executeAccept(orderId, deliveryMethod);
-          }}
-        />
-      )}
 
       {confirmAction && (
         <ConfirmStatusChangeDialog

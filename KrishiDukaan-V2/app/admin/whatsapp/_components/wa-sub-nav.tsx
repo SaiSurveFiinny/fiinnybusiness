@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { MessageSquare, Send, ShoppingCart } from "lucide-react";
+import { MessageSquare, Send } from "lucide-react";
 import { cn } from "../../../dashboard/_lib/cn";
 
 const TABS = [
@@ -17,12 +17,6 @@ const TABS = [
     label: "Send Messages",
     description: "Send approved WhatsApp templates",
     icon: Send,
-  },
-  {
-    href: "/admin/whatsapp/cart-reminder",
-    label: "Cart Reminder",
-    description: "Weekly cart-reminder campaign",
-    icon: ShoppingCart,
   },
 ] as const;
 

@@ -12,7 +12,6 @@ import {
     Calendar, Eye, Pencil, ChevronUp, ChevronDown, Filter,
     FileText, FileSpreadsheet, FileType,
 } from 'lucide-react';
-import { ColumnMultiSelectFilter } from '../components/tableFilters';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
@@ -343,7 +342,6 @@ export default function StockReportPage() {
     // ── Product multi-select (search + checkbox list, lives in the Product column) ─
     const [productSearch, setProductSearch]             = useState('');
     const [selectedProductIds, setSelectedProductIds]   = useState<Set<string>>(new Set());
-    const [selectedCategories, setSelectedCategories]   = useState<string[]>([]);
     const [showProductDropdown, setShowProductDropdown] = useState(false);
     const [productDropdownPos, setProductDropdownPos]   = useState<{ top: number; left: number; width: number } | null>(null);
     const productInputRef = useRef<HTMLInputElement>(null);
@@ -422,7 +420,7 @@ export default function StockReportPage() {
         if (col === 'stockValue')     return isNumActive(fStockValue);
         return false;
     };
-    const hasAnyColumnFilter = channelSel !== 'all' || selectedCategories.length > 0 || (['batchNumber','party','date','currentStock','remaining','purchaseAmount','salesAmount','gst','stockValue'] as FilterCol[]).some(isFilterActive);
+    const hasAnyColumnFilter = channelSel !== 'all' || (['batchNumber','party','date','currentStock','remaining','purchaseAmount','salesAmount','gst','stockValue'] as FilterCol[]).some(isFilterActive);
 
     // ── Column widths + freeze + order (localStorage-persisted) ─────────────
     const [colWidths, setColWidths]       = useState<Record<ColKey, number>>({ ...DEFAULT_WIDTHS });
@@ -627,22 +625,15 @@ export default function StockReportPage() {
     // ── Lookups ───────────────────────────────────────────────────────────────
     const prodMap = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
 
-    // Distinct category values derived from the product catalog (same source as Product Master).
-    const categoryOptions = useMemo(
-        () => Array.from(new Set(products.map(p => (p.type || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
-        [products],
-    );
-
-    // Products shown in the Product-column checkbox dropdown. Narrowed by search
-    // text and the selected categories filter.
+    // Products shown in the Product-column checkbox dropdown. Narrowed by the
+    // search text; with no text we list the first slice so the box is browsable.
     const productSuggestions = useMemo(() => {
         const q = productSearch.trim().toLowerCase();
-        let base = selectedCategories.length > 0
-            ? products.filter(p => selectedCategories.includes((p.type || '').trim()))
+        const base = q
+            ? products.filter(p => (p.name || '').toLowerCase().includes(q) || (p.mfgCompany || '').toLowerCase().includes(q))
             : products;
-        if (q) base = base.filter(p => (p.name || '').toLowerCase().includes(q) || (p.mfgCompany || '').toLowerCase().includes(q));
         return [...base].sort((a, b) => (a.name || '').localeCompare(b.name || '')).slice(0, 50);
-    }, [products, productSearch, selectedCategories]);
+    }, [products, productSearch]);
 
     const selectedProducts = useMemo(() => products.filter(p => selectedProductIds.has(p.id)), [products, selectedProductIds]);
 
@@ -703,9 +694,7 @@ export default function StockReportPage() {
     const productViews = useMemo((): ProductView[] => {
         const filtered = selectedProductIds.size > 0
             ? products.filter(p => selectedProductIds.has(p.id))
-            : selectedCategories.length > 0
-                ? products.filter(p => selectedCategories.includes((p.type || '').trim()))
-                : products;
+            : products;
 
         return filtered.map(p => {
             const pb        = batchesByProduct.get(p.id) ?? [];
@@ -748,7 +737,7 @@ export default function StockReportPage() {
 
             return { product: p, openingStock, remainingStock, purchaseRate, txns };
         });
-    }, [products, selectedProductIds, selectedCategories, batchesByProduct, movementsByProduct, adjustEventsByProduct, txnsByProduct, saleRows, dateFrom, dateTo]);
+    }, [products, selectedProductIds, batchesByProduct, movementsByProduct, adjustEventsByProduct, txnsByProduct, saleRows, dateFrom, dateTo]);
 
     // ── Flatten to spreadsheet rows ───────────────────────────────────────────
     const flatRows = useMemo((): FlatRow[] => {
@@ -839,76 +828,6 @@ export default function StockReportPage() {
         let stockValue = 0; for (const s of stockValueByProduct.values()) stockValue += s;
         return { productCount: productIds.size, opening, batchCount: batchKeys.size, nameCount: names.size, b2b, b2c, remaining, purchase, sales, gst, stockValue };
     }, [displayRows]);
-
-    // ── Applied-filter summary shown in the export menu ──────────────────────
-    const appliedFilterLines = useMemo(() => {
-        const lines: string[] = [];
-
-        // Date range (All Time = no constraint)
-        if (period !== 'all_time') {
-            if (period === 'custom') {
-                lines.push('Date Range: Custom Range');
-                if (customFrom) lines.push(`From: ${fmtDate(customFrom)}`);
-                if (customTo)   lines.push(`To: ${fmtDate(customTo)}`);
-            } else {
-                const label = PERIODS.find(p => p.key === period)?.label ?? period;
-                lines.push(`Date Range: ${label}`);
-            }
-        }
-
-        // Category filter
-        if (selectedCategories.length > 0) {
-            const display = selectedCategories.length <= 2
-                ? selectedCategories.join(', ')
-                : `${selectedCategories.slice(0, 2).join(', ')} +${selectedCategories.length - 2} more`;
-            lines.push(`Category: ${display}`);
-        }
-
-        // Product multi-select
-        if (selectedProductIds.size > 0) {
-            const names = selectedProducts.map(p => p.name);
-            const display = names.length <= 2
-                ? names.join(', ')
-                : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
-            lines.push(`Product: ${display}`);
-        }
-
-        // Channel
-        if (channelSel !== 'all') {
-            const label = CHANNEL_SEL_OPTS.find(o => o.key === channelSel)?.label ?? channelSel;
-            lines.push(`Channel: ${label}`);
-        }
-
-        // Column-level text filters
-        if (filterBatch.trim())  lines.push(`Batch Number: "${filterBatch.trim()}"`);
-        if (filterParty.trim())  lines.push(`Retailer: "${filterParty.trim()}"`);
-        if (filterDateFrom || filterDateTo) {
-            const from = filterDateFrom ? fmtDate(filterDateFrom) : '—';
-            const to   = filterDateTo   ? fmtDate(filterDateTo)   : '—';
-            lines.push(`Date Column: ${from} – ${to}`);
-        }
-
-        // Column-level numeric filters
-        const numLabel = (f: NumFilter, col: string) => {
-            if (!isNumActive(f)) return null;
-            const op = NUM_OPS.find(o => o.key === f.op)?.label ?? f.op;
-            return `${col} ${op} ${f.value}`;
-        };
-        const cs = numLabel(fCurrentStock, 'Opening Stock');
-        const rm = numLabel(fRemaining, 'Remaining Stock');
-        const pu = numLabel(fPurchase, 'Purchase Amount');
-        const sa = numLabel(fSales, 'Sales Amount');
-        const gs = numLabel(fGst, 'GST %');
-        const sv = numLabel(fStockValue, 'Stock Value');
-        if (cs) lines.push(cs);
-        if (rm) lines.push(rm);
-        if (pu) lines.push(pu);
-        if (sa) lines.push(sa);
-        if (gs) lines.push(gs);
-        if (sv) lines.push(sv);
-
-        return lines;
-    }, [period, customFrom, customTo, selectedCategories, selectedProductIds, selectedProducts, channelSel, filterBatch, filterParty, filterDateFrom, filterDateTo, fCurrentStock, fRemaining, fPurchase, fSales, fGst, fStockValue]);
 
     // ── All Data export — mirrors the on-screen Stock Report table exactly ──────
     const exportRows = () => displayRows.map((r, i) => ({
@@ -1226,14 +1145,6 @@ export default function StockReportPage() {
                             </button>
                         )}
                     </div>
-                    <div onClick={e => e.stopPropagation()}>
-                        <ColumnMultiSelectFilter
-                            selected={selectedCategories}
-                            options={categoryOptions.map(c => ({ value: c, label: c }))}
-                            onChange={setSelectedCategories}
-                            allLabel="All Categories"
-                        />
-                    </div>
                     {selectedProducts.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', fontWeight: 400 }}>
                             {selectedProducts.map(p => (
@@ -1512,7 +1423,7 @@ export default function StockReportPage() {
                 <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
                     {hasAnyColumnFilter && (
                         <button
-                            onClick={() => { setChannelSel('all'); setSelectedCategories([]); setFilterBatch(''); setFilterParty(''); setFilterDateFrom(''); setFilterDateTo(''); setFCurrentStock({ op: 'eq', value: '' }); setFRemaining({ op: 'eq', value: '' }); setFPurchase({ op: 'eq', value: '' }); setFSales({ op: 'eq', value: '' }); setFGst({ op: 'eq', value: '' }); setFStockValue({ op: 'eq', value: '' }); }}
+                            onClick={() => { setChannelSel('all'); setFilterBatch(''); setFilterParty(''); setFilterDateFrom(''); setFilterDateTo(''); setFCurrentStock({ op: 'eq', value: '' }); setFRemaining({ op: 'eq', value: '' }); setFPurchase({ op: 'eq', value: '' }); setFSales({ op: 'eq', value: '' }); setFGst({ op: 'eq', value: '' }); setFStockValue({ op: 'eq', value: '' }); }}
                             className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--primary)' }}>
                             <X size={13} /> Clear Filters
                         </button>
@@ -1546,20 +1457,6 @@ export default function StockReportPage() {
                                     ] as const).map((group, gi) => (
                                         <div key={group.section} style={{ marginTop: gi > 0 ? '0.5rem' : 0, paddingTop: gi > 0 ? '0.5rem' : 0, borderTop: gi > 0 ? '1px solid var(--surface-border)' : 'none' }}>
                                             <div style={{ padding: '0 0.15rem 0.35rem', fontSize: '0.66rem', fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{group.section}</div>
-                                            {gi === 0 && (
-                                                <div style={{ padding: '0 0.15rem 0.5rem', fontSize: '0.7rem', lineHeight: 1.6 }}>
-                                                    {appliedFilterLines.length === 0 ? (
-                                                        <span style={{ color: 'var(--text-tertiary)', fontStyle: 'italic' }}>All Records</span>
-                                                    ) : (
-                                                        <>
-                                                            <div style={{ fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.1rem' }}>Applied Filters:</div>
-                                                            {appliedFilterLines.map((line, i) => (
-                                                                <div key={i} style={{ color: 'var(--text-secondary)', paddingLeft: '0.4rem' }}>· {line}</div>
-                                                            ))}
-                                                        </>
-                                                    )}
-                                                </div>
-                                            )}
                                             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                                                 {([
                                                     { label: 'PDF',   Icon: FileText,        run: () => exportPDF(group.rows(), group.title, group.fileBase) },

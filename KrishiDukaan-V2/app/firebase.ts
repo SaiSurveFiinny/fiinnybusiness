@@ -1903,18 +1903,12 @@ export async function fetchReroutedAwayOrdersForSeller(
   });
 }
 
-export async function updateOrderStatus(
-  orderId: string,
-  status: OrderStatus,
-  deliveryMethod?: "manual" | "shiprocket",
-): Promise<void> {
-  const update: Record<string, unknown> = {
+export async function updateOrderStatus(orderId: string, status: OrderStatus): Promise<void> {
+  await updateDoc(doc(db, "orders", orderId), {
     status,
     statusHistory: arrayUnion({ status, at: new Date().toISOString() } as StatusHistoryEntry),
     updatedAt: serverTimestamp(),
-  };
-  if (deliveryMethod !== undefined) update.deliveryMethod = deliveryMethod;
-  await updateDoc(doc(db, "orders", orderId), update);
+  });
 }
 
 /**

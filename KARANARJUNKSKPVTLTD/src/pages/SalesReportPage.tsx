@@ -412,60 +412,6 @@ export default function SalesReportPage() {
         return { billCount: displayRows.length, customerCount: customers.size, billAmount, amountPaid, outstanding };
     }, [displayRows]);
 
-    // ── Applied-filter summary shown in the export menu ──────────────────────
-    const appliedFilterLines = useMemo(() => {
-        const lines: string[] = [];
-
-        // Date range (All Time = no constraint)
-        if (period !== 'all_time') {
-            if (period === 'custom') {
-                lines.push('Date Range: Custom Range');
-                if (customFrom) lines.push(`From: ${fmtDate(customFrom)}`);
-                if (customTo)   lines.push(`To: ${fmtDate(customTo)}`);
-            } else {
-                const label = PERIODS.find(p => p.key === period)?.label ?? period;
-                lines.push(`Date Range: ${label}`);
-            }
-        }
-
-        // Payment type
-        if (paymentSel !== 'all') {
-            const label = PAYMENT_SEL_OPTS.find(o => o.key === paymentSel)?.label ?? paymentSel;
-            lines.push(`Payment Type: ${label}`);
-        }
-
-        // Channel
-        if (channelSel !== 'all') {
-            const label = CHANNEL_SEL_OPTS.find(o => o.key === channelSel)?.label ?? channelSel;
-            lines.push(`Type: ${label}`);
-        }
-
-        // Column-level text filters
-        if (filterBill.trim())     lines.push(`Bill Number: "${filterBill.trim()}"`);
-        if (filterCustomer.trim()) lines.push(`Customer: "${filterCustomer.trim()}"`);
-        if (filterAddress.trim())  lines.push(`Address: "${filterAddress.trim()}"`);
-        if (filterDateFrom || filterDateTo) {
-            const from = filterDateFrom ? fmtDate(filterDateFrom) : '—';
-            const to   = filterDateTo   ? fmtDate(filterDateTo)   : '—';
-            lines.push(`Date Column: ${from} – ${to}`);
-        }
-
-        // Column-level numeric filters
-        const numLabel = (f: NumFilter, col: string) => {
-            if (!isNumActive(f)) return null;
-            const op = NUM_OPS.find(o => o.key === f.op)?.label ?? f.op;
-            return `${col} ${op} ${f.value}`;
-        };
-        const ba = numLabel(fBillAmount, 'Bill Amount');
-        const ap = numLabel(fAmountPaid, 'Amount Paid');
-        const os = numLabel(fOutstanding, 'Outstanding');
-        if (ba) lines.push(ba);
-        if (ap) lines.push(ap);
-        if (os) lines.push(os);
-
-        return lines;
-    }, [period, customFrom, customTo, paymentSel, channelSel, filterBill, filterCustomer, filterAddress, filterDateFrom, filterDateTo, fBillAmount, fAmountPaid, fOutstanding]);
-
     // ── All Data export — mirrors the on-screen Sales Report table exactly ──────
     const exportRows = () => displayRows.map((r, i) => ({
         'Sr. No.': i + 1,
@@ -962,20 +908,6 @@ export default function SalesReportPage() {
                                     ] as const).map((group, gi) => (
                                         <div key={group.section} style={{ marginTop: gi > 0 ? '0.5rem' : 0, paddingTop: gi > 0 ? '0.5rem' : 0, borderTop: gi > 0 ? '1px solid var(--surface-border)' : 'none' }}>
                                             <div style={{ padding: '0 0.15rem 0.35rem', fontSize: '0.66rem', fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{group.section}</div>
-                                            {gi === 0 && (
-                                                <div style={{ padding: '0 0.15rem 0.5rem', fontSize: '0.7rem', lineHeight: 1.6 }}>
-                                                    {appliedFilterLines.length === 0 ? (
-                                                        <span style={{ color: 'var(--text-tertiary)', fontStyle: 'italic' }}>All Records</span>
-                                                    ) : (
-                                                        <>
-                                                            <div style={{ fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.1rem' }}>Applied Filters:</div>
-                                                            {appliedFilterLines.map((line, i) => (
-                                                                <div key={i} style={{ color: 'var(--text-secondary)', paddingLeft: '0.4rem' }}>· {line}</div>
-                                                            ))}
-                                                        </>
-                                                    )}
-                                                </div>
-                                            )}
                                             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                                                 {([
                                                     { label: 'PDF',   Icon: FileText,        run: () => exportPDF(group.rows(), group.title, group.fileBase) },
