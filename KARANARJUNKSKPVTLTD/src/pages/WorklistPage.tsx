@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import {
     Download, Store, Filter,
     Users, Building2, UserPlus, Calendar,
-    Bell, ShoppingCart, Truck, Mail, MessageSquare, Wallet,
+    Bell, ShoppingCart, Truck, Mail, MessageSquare,
     X, Copy, CheckSquare, FileText, ChevronDown, ChevronRight, Phone, Clock, Columns3,
     FileSpreadsheet, FileType, Loader2,
 } from 'lucide-react';
@@ -30,7 +30,6 @@ import {
 
 // Import sub-pages directly (WorklistPage itself is lazy-loaded by App.tsx)
 import PaymentRemindersPage from './PaymentRemindersPage';
-import AllPaymentsPage from './AllPaymentsPage';
 import OnlineOrdersPage from './OnlineOrdersPage';
 import DispatchBoardPage from './DispatchBoardPage';
 // TEMPORARILY DISABLED (2026-07-03): Worklist → Purchase Orders is incomplete/broken.
@@ -92,8 +91,8 @@ interface ReminderEntry {
 // 'purchase-orders' removed from the union — TEMPORARILY DISABLED (2026-07-03), see note above.
 // Tab IDs are URL-hash-safe slugs. Renames: tracking-info→tracking. The 'payments' hash now
 // drives the global All Payments view; Payment Reminders moved to the 'reminders' hash.
-type ModuleTab = 'partners' | 'invoices' | 'payments' | 'reminders' | 'tracking' | 'online-orders' /* | 'purchase-orders' */;
-const VALID_TABS: readonly ModuleTab[] = ['partners', 'invoices', 'payments', 'reminders', 'tracking', 'online-orders'];
+type ModuleTab = 'partners' | 'invoices' | 'reminders' | 'tracking' | 'online-orders' /* | 'purchase-orders' */;
+const VALID_TABS: readonly ModuleTab[] = ['partners', 'invoices', 'reminders', 'tracking', 'online-orders'];
 
 // ── Partners table column layout (resize / freeze / reorder / persistence) ──────
 // Same Google-Sheets-style table system as the Stock Report / Product Master
@@ -167,7 +166,6 @@ const PARTNER_EXPORT_OPTIONS: { format: PartnerExportMenuFormat; labelKey: strin
 const MODULE_TABS: { id: ModuleTab; label: string; icon: React.ReactNode }[] = [
     { id: 'partners',      label: 'Partners',          icon: <Building2 size={16} /> },
     { id: 'invoices',      label: 'Invoices',          icon: <FileText size={16} /> },
-    { id: 'payments',      label: 'Payments',          icon: <Wallet size={16} /> },
     { id: 'reminders',     label: 'Payment Reminders', icon: <Bell size={16} /> },
     { id: 'tracking',      label: 'Tracking Info',     icon: <Truck size={16} /> },
     { id: 'online-orders', label: 'Online Orders',     icon: <ShoppingCart size={16} /> },
@@ -180,7 +178,6 @@ const MODULE_TABS: { id: ModuleTab; label: string; icon: React.ReactNode }[] = [
 const TAB_PERM: Record<ModuleTab, string> = {
     'partners':      'worklist.partners.view',
     'invoices':      'worklist.invoices.view',
-    'payments':      'worklist.payments.view',
     'reminders':     'worklist.reminders.view',
     'tracking':      'worklist.tracking.view',
     'online-orders': 'worklist.onlineOrders.view',
@@ -267,7 +264,6 @@ export default function WorklistPage() {
             {/* ── Tab Content ── */}
             {activeAllowed && moduleTab === 'partners'      && <PartnersTab />}
             {activeAllowed && moduleTab === 'invoices'      && <B2BInvoiceWorklistPage />}
-            {activeAllowed && moduleTab === 'payments'      && <AllPaymentsPage />}
             {activeAllowed && moduleTab === 'reminders'     && <PaymentRemindersPage />}
             {activeAllowed && moduleTab === 'tracking'      && <DispatchBoardPage />}
             {activeAllowed && moduleTab === 'online-orders' && <OnlineOrdersPage />}

@@ -116,8 +116,20 @@ export function ColumnNumFilter({
     state: NumFilter;
     onChange: (f: NumFilter) => void;
 }) {
+    const [focused, setFocused] = useState(false);
     return (
-        <div style={{ display: 'flex', alignItems: 'stretch', fontWeight: 400, border: '1px solid var(--surface-border)', borderRadius: '8px', overflow: 'hidden', background: 'var(--surface-base)' }} onClick={e => e.stopPropagation()}>
+        <div
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onClick={e => e.stopPropagation()}
+            style={{
+                display: 'flex', alignItems: 'stretch', fontWeight: 400, borderRadius: '8px',
+                overflow: 'hidden', background: 'var(--input-bg)',
+                border: focused ? '1px solid var(--primary)' : '1px solid var(--surface-border)',
+                boxShadow: focused ? 'var(--neon-glow)' : 'none',
+                transition: 'border-color 0.15s, box-shadow 0.15s',
+            }}
+        >
             <select value={state.op} onChange={e => onChange({ ...state, op: e.target.value as NumOp })}
                 title="Comparison"
                 style={{ margin: 0, width: '3rem', minWidth: '3rem', padding: '0.25rem 0.15rem', fontSize: '0.85rem', fontWeight: 800, textAlign: 'center', cursor: 'pointer', border: 'none', borderRight: '1px solid var(--surface-border)', background: 'transparent', color: 'var(--text-primary)', outline: 'none', flexShrink: 0 }}>

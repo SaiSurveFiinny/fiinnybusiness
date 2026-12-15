@@ -853,6 +853,15 @@ service cloud.firestore {
       allow write: if isAdmin() || isTeam();
     }
 
+    // ─── cartReminderCampaigns ────────────────────────────────────────────────
+    // Campaign run metadata for the weekly cart-reminder WhatsApp campaign.
+    // Written exclusively by the Admin SDK (Cloud Function scheduler +
+    // /api/admin/cart-reminder route). Clients never write here.
+    match /cartReminderCampaigns/{campaignId} {
+      allow read: if isAdmin();
+      allow write: if false; // Admin SDK only
+    }
+
     // ─── Phone-keyed subcollections ──────────────────────────────────────────
     // These are write-through mirrors of global collections, scoped by phone.
     // Global collections remain the source of truth.
