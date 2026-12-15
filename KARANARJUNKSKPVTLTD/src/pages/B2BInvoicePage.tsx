@@ -1,3 +1,5 @@
+import { erpDateKey } from '../utils/dateRanges';
+import { salesReportDate } from '../utils/salesReport';
 import { useState, useEffect, useRef } from 'react';
 import { Save, Loader2, Printer, Plus, Trash2, UserPlus, ArrowLeft, Truck, Lock, LockOpen } from 'lucide-react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
@@ -20,6 +22,8 @@ import { getAllConfiguredLicenses } from '../utils/invoiceCategories';
 import { validateGSTIN } from '../utils/gstinValidator';
 import { INVOICE_CONTACT_LABEL } from '../utils/constants';
 import { logAudit } from '../utils/auditLog';
+import { b2bReturnedAmount } from '../utils/retailerFinancials';
+import { getB2BRetailerError } from '../utils/b2bInvoiceValidation';
 
 // ─────────────────────────────────────────────
 // Types
@@ -162,7 +166,7 @@ export default function B2BInvoicePage() {
     // Track which products already had batch info auto-filled to avoid re-fetching
     const autoFilledBatchesRef = useRef<Set<string>>(new Set());
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = erpDateKey();
 
     const [transporters, setTransporters] = useState<{ id: string; name: string; mobile?: string; contactPerson?: string }[]>([]);
 
@@ -251,7 +255,9 @@ export default function B2BInvoicePage() {
     }, [tenantId]);
 
     // ─── Pre-fill buyer from retailerId query param ───
-    useEffect(() => {
+    // Also re-run by resetForm() after a new invoice saves, so the next invoice
+    // opened from a retailer's page is still billed to that retailer.
+    const prefillFromRetailerParam = () => {
         if (!prefilledRetailerId || retailers.length === 0) return;
         const r = retailers.find((x: any) => x.id === prefilledRetailerId);
         if (!r) return;
@@ -265,6 +271,9 @@ export default function B2BInvoicePage() {
             buyerState: r.state || prev.buyerState,
         }));
         if (!searchParams.get('orderId')) applyRetailerBalance(r);
+    };
+    useEffect(() => {
+        prefillFromRetailerParam();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [prefilledRetailerId, retailers]);
 
@@ -281,7 +290,7 @@ export default function B2BInvoicePage() {
             setHeader(prev => ({
                 ...prev,
                 invoiceNo: d.orderNumber || prev.invoiceNo,
-                invoiceDate: d.invoiceDate || prev.invoiceDate,
+                invoiceDate: salesReportDate(d) || prev.invoiceDate,
                 modeOfPayment: d.modeOfPayment || prev.modeOfPayment,
                 salesmanName: d.salesmanName || prev.salesmanName,
                 salesmanId: d.salesmanId || prev.salesmanId,
@@ -380,7 +389,8 @@ export default function B2BInvoicePage() {
             const totalSales = ordersSnap.docs.reduce((s, d) => {
                 const so = d.data() as any;
                 if (so.deleted) return s;
-                return s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
+                // Net of B2B Sales Returns (credit notes), as on Retailer Details.
+                return s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0) - b2bReturnedAmount(so);
             }, 0);
             const totalPaid = paymentsSnap.docs.reduce((s, d) => s + Number((d.data() as any).amount ?? 0), 0);
             setPreviousBalance(String(Math.max(0, totalSales - totalPaid)));
@@ -589,7 +599,12 @@ ${styles}
 
     // ─── Save ───
     const isEditing = !!prefilledOrderId && !!existingOrder;
-    const isLocked = isEditing && existingOrder?.status !== 'delivered' && !existingOrder?.manuallyUnlocked;
+    // An invoice with a Sales Return (credit note) can no longer be edited: the
+    // return is tied to its saved line items and totals. It can still be printed.
+    const isReturnLocked = isEditing && existingOrder?.invoiceType === 'B2B_GST' && !!existingOrder?.hasReturns;
+    const isLocked = isReturnLocked || (isEditing && existingOrder?.status !== 'delivered' && !existingOrder?.manuallyUnlocked);
+    // New invoices must be linked to a saved retailer (null = OK / editing).
+    const retailerError = getB2BRetailerError({ isEditing, retailerId: header.retailerId, buyerName: header.buyerName, retailers });
 
     const handleUnlock = async () => {
         if (!tenantId || !prefilledOrderId) return;
@@ -602,6 +617,9 @@ ${styles}
     const handleSave = async (isPrint = false) => {
         if (isLocked) return;
         if (!tenantId) return;
+        // Checked before stock validation and invoice-number generation, so a
+        // blocked save never consumes a number or writes a record.
+        if (retailerError) { alert(retailerError); return; }
         // Salesperson is OPTIONAL — it may be left empty. (Transporter is optional too.)
         if (activeRows.length === 0) { alert('Please add at least one item.'); return; }
 
@@ -941,6 +959,10 @@ ${styles}
         setRowSearch({});
         setSalesmanSearch('');
         autoFilledBatchesRef.current.clear();
+        // Opened from a retailer's page (?retailerId=): keep that retailer for
+        // the next invoice, exactly as on first open. Prev. Bal is recomputed
+        // live, so it now includes the invoice just saved.
+        prefillFromRetailerParam();
         // Refresh next invoice number
         if (tenantId) {
             getDoc(getTenantDoc(db, tenantId, 'counters', 'b2bInvoiceCounter')).then(snap => {
@@ -1937,12 +1959,19 @@ ${styles}
             {/* ── ACTION BUTTONS ── */}
             {(() => {
                 const missingFields = [
+                    retailerError && 'retailer',
                     activeRows.length === 0 && 'at least one item',
                 ].filter(Boolean);
                 const isDisabled = isProcessing || missingFields.length > 0 || isLocked;
                 return (
                     <div className="no-print" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', marginTop: '1.5rem', maxWidth: '1050px', marginLeft: 'auto', marginRight: 'auto' }}>
-                        {isLocked && (
+                        {isReturnLocked && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1.25rem', background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.4)', borderRadius: '10px', fontSize: '0.88rem', color: '#f59e0b', fontWeight: 600, width: '100%', maxWidth: '600px' }}>
+                                <Lock size={16} />
+                                <span style={{ flex: 1 }}>This invoice has a Sales Return (credit note) against it and can no longer be edited. See POS Billing → Sales Returns.</span>
+                            </div>
+                        )}
+                        {isLocked && !isReturnLocked && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1.25rem', background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.4)', borderRadius: '10px', fontSize: '0.88rem', color: '#f59e0b', fontWeight: 600, width: '100%', maxWidth: '600px' }}>
                                 <Lock size={16} />
                                 <span style={{ flex: 1 }}>This invoice is locked for editing. Status must be Delivered, or unlock manually.</span>
@@ -1952,7 +1981,7 @@ ${styles}
                                 </button>
                             </div>
                         )}
-                        {existingOrder?.manuallyUnlocked && existingOrder?.status !== 'delivered' && (
+                        {!isReturnLocked && existingOrder?.manuallyUnlocked && existingOrder?.status !== 'delivered' && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1rem', background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '8px', fontSize: '0.82rem', color: '#10b981', fontWeight: 600 }}>
                                 <LockOpen size={14} /> Invoice manually unlocked — editing allowed
                             </div>
@@ -1960,6 +1989,11 @@ ${styles}
                         {missingFields.length > 0 && (
                             <div style={{ fontSize: '0.82rem', color: '#c62828', fontWeight: 600 }}>
                                 Required: {missingFields.join(', ')}
+                            </div>
+                        )}
+                        {retailerError && (
+                            <div style={{ fontSize: '0.82rem', color: '#c62828', textAlign: 'center' }}>
+                                {retailerError}
                             </div>
                         )}
                         <div style={{ display: 'flex', gap: '1rem' }}>

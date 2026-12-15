@@ -1,12 +1,12 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, User, Phone, MapPin, Calendar, MessageCircle, FileText, CheckSquare, ShoppingCart, Loader2, Trash2, Mic, TrendingUp, X, AlertTriangle, FilePen, Printer, PlusCircle, Square, Wallet, Pencil, Paperclip, Link2, Download, Package, Search, Lock, LockOpen, ChevronDown, ChevronRight } from 'lucide-react';
+import { ArrowLeft, User, Phone, MapPin, Calendar, MessageCircle, FileText, CheckSquare, ShoppingCart, Loader2, Trash2, Mic, TrendingUp, X, AlertTriangle, FilePen, Printer, PlusCircle, Square, Wallet, Pencil, Paperclip, Link2, Download, Package, Search, Lock, LockOpen, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell } from 'recharts';
 import { useTranslation } from 'react-i18next';
 import { getDoc, getDocs, query, orderBy, onSnapshot, addDoc, serverTimestamp, deleteDoc, updateDoc, where, writeBatch, arrayUnion, arrayRemove, doc as fsDoc, collection } from 'firebase/firestore';
 import { softDelete } from '../utils/softDelete';
-import { generateRetailerStatement } from '../utils/statementGenerator';
+import { generateRetailerStatement, type StatementCreditNote } from '../utils/statementGenerator';
 import { generatePaymentId } from '../utils/paymentIdGenerator';
 import { uploadPaymentProof } from '../utils/uploadPaymentProof';
 import PaymentAttachmentField from '../components/PaymentAttachmentField';
@@ -17,12 +17,14 @@ import { getTenantDoc, getTenantCollection } from '../utils/tenantPath';
 import { useSchema } from '../contexts/SchemaContext';
 import DynamicForm from '../components/DynamicForm';
 import OutstandingInvoice, { type LoadState } from '../components/OutstandingInvoice';
-import { computeRetailerFinancials, isLiveSalesOrder, latestOrderDate, formatOrderDate } from '../utils/retailerFinancials';
+import { computeRetailerFinancials, isLiveSalesOrder, latestOrderDate, formatOrderDate, salesOrderTotal, b2bReturnedAmount } from '../utils/retailerFinancials';
 import DatePeriodFilter from '../components/DatePeriodFilter';
 import { SortLabel, ColumnNumFilter, type NumFilter, EMPTY_NUM, matchNum, isNumActive } from '../components/tableFilters';
 import { type FinancialPeriod, getFinancialDateRange } from '../utils/financialPeriod';
 import { printB2BInvoice } from '../utils/printB2BInvoice';
 import { logAudit } from '../utils/auditLog';
+import RetailerSalesReturnsTab from '../components/RetailerSalesReturnsTab';
+import { isReturnedB2BInvoice } from '../utils/retailerSalesReturns';
 
 
 interface Retailer {
@@ -121,6 +123,14 @@ const SO_STATUS_LABELS: Record<string, string> = {
 const isOrderLocked = (so: any): boolean =>
     so.status !== 'delivered' && !so.manuallyUnlocked;
 
+// A B2B GST invoice with a Sales Return (credit note) against it. Its line items
+// and totals are what the return is tied to, so it can no longer be edited,
+// unlocked or deleted. Its money position is netted via salesOrderTotal().
+const hasB2BReturn = (so: object | null | undefined): boolean => {
+    const o = so as { invoiceType?: string; hasReturns?: boolean } | null | undefined;
+    return o?.invoiceType === 'B2B_GST' && !!o?.hasReturns;
+};
+
 export default function WorklistDetailsPage() {
     const { id } = useParams();
     const navigate = useNavigate();
@@ -137,7 +147,7 @@ export default function WorklistDetailsPage() {
     const [retailer, setRetailer] = useState<Retailer | null>(null);
     const [loading, setLoading] = useState(true);
 
-    const [activeTab, setActiveTab] = useState<'overview' | 'tasks' | 'notes' | 'orders' | 'payments' | 'productSales'>('orders');
+    const [activeTab, setActiveTab] = useState<'overview' | 'tasks' | 'notes' | 'orders' | 'payments' | 'productSales' | 'salesReturns'>('orders');
     const [payChartView, setPayChartView] = useState<'circle' | 'bar'>(
         () => (localStorage.getItem('partnerPayChartView') as 'circle' | 'bar') || 'circle'
     );
@@ -429,8 +439,8 @@ export default function WorklistDetailsPage() {
             rows = rows.filter(so => {
                 const invoiceTotal = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
                 const amountPaid = Number(so.amountPaid) || 0;
-                const outstanding = Math.max(0, invoiceTotal - amountPaid);
-                const fullyPaid = invoiceTotal > 0 && outstanding === 0 && amountPaid > 0;
+                const outstanding = Math.max(0, salesOrderTotal(so) - amountPaid);
+                const fullyPaid = invoiceTotal > 0 && outstanding === 0 && (amountPaid > 0 || b2bReturnedAmount(so) > 0);
                 if (soFPayment === 'Paid') return fullyPaid;
                 if (soFPayment === 'Pending') return !fullyPaid && (so.paymentStatus || 'Pending') === 'Pending';
                 if (soFPayment === 'Partial') return (so.paymentStatus || '') === 'Partial';
@@ -442,7 +452,7 @@ export default function WorklistDetailsPage() {
         }
         if (isNumActive(soFOs)) {
             rows = rows.filter(so => {
-                const t = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
+                const t = salesOrderTotal(so);
                 return matchNum(Math.max(0, t - Number(so.amountPaid || 0)), soFOs);
             });
         }
@@ -456,8 +466,8 @@ export default function WorklistDetailsPage() {
                 case 'payment': return dir * ((a.paymentStatus || 'Pending').localeCompare(b.paymentStatus || 'Pending'));
                 case 'total':   return dir * (Number(a.grandTotal ?? a.netAmount ?? a.totalAmount ?? 0) - Number(b.grandTotal ?? b.netAmount ?? b.totalAmount ?? 0));
                 case 'outstanding': {
-                    const oA = Math.max(0, Number(a.grandTotal ?? a.netAmount ?? a.totalAmount ?? 0) - Number(a.amountPaid || 0));
-                    const oB = Math.max(0, Number(b.grandTotal ?? b.netAmount ?? b.totalAmount ?? 0) - Number(b.amountPaid || 0));
+                    const oA = Math.max(0, salesOrderTotal(a) - Number(a.amountPaid || 0));
+                    const oB = Math.max(0, salesOrderTotal(b) - Number(b.amountPaid || 0));
                     return dir * (oA - oB);
                 }
                 default: return 0;
@@ -509,10 +519,40 @@ export default function WorklistDetailsPage() {
             const brdSnap = await getDoc(fsDoc(collection(db, `tenants/${tenantId}/settings`), 'invoiceBranding'));
             const brd = brdSnap.exists() ? brdSnap.data() : {};
 
+            // B2B Sales Returns (credit notes) against this retailer's live invoices,
+            // posted as credits so the closing balance matches Outstanding Dues.
+            const liveOrders = salesOrders.filter(isLiveSalesOrder);
+            const returnedInvoices = liveOrders.filter(hasB2BReturn);
+            let creditNotes: StatementCreditNote[] = [];
+            if (returnedInvoices.length > 0) {
+                const liveIds = new Set(returnedInvoices.map(so => so.id));
+                try {
+                    const cnSnap = await getDocs(query(
+                        getTenantCollection(db, tenantId, 'returns'),
+                        where('retailerId', '==', id),
+                        where('channel', '==', 'b2b'),
+                    ));
+                    creditNotes = cnSnap.docs
+                        .map(d => ({ id: d.id, ...d.data() } as StatementCreditNote & { originalOrderId?: string }))
+                        .filter(cn => cn.originalOrderId && liveIds.has(cn.originalOrderId));
+                } catch (err) {
+                    // Credit-note docs not readable (role) — fall back to one credit per
+                    // returned invoice, from the cumulative returnTotal on the invoice.
+                    console.warn('Credit notes not readable; using invoice return totals:', err);
+                    creditNotes = returnedInvoices.map(so => ({
+                        id: so.id,
+                        returnDate: so.invoiceDate,
+                        returnTotal: b2bReturnedAmount(so),
+                        originalOrderNumber: so.orderNumber,
+                    }));
+                }
+            }
+
             generateRetailerStatement({
                 retailer,
-                salesOrders: salesOrders.filter(isLiveSalesOrder),
+                salesOrders: liveOrders,
                 payments,
+                creditNotes,
                 branding: {
                     businessName: brd.businessName || 'Business',
                     address: brd.address || '',
@@ -600,7 +640,8 @@ export default function WorklistDetailsPage() {
 
         // When marking payment as done, adjust retailer outstanding / paid
         if (field === 'paymentStatus') {
-            const grandTotal = Number(so.grandTotal || so.netAmount || 0);
+            // Net of any B2B Sales Return: only what is still owed gets marked paid.
+            const grandTotal = Math.max(0, Number(so.grandTotal || so.netAmount || 0) - b2bReturnedAmount(so));
             const alreadyPaid = Number(so.amountPaid || 0);
             const newlyPaid = grandTotal - alreadyPaid;
 
@@ -693,6 +734,10 @@ export default function WorklistDetailsPage() {
     const handleDeleteSalesOrder = async (so: SalesOrder) => {
         if (!can('worklist.retailerProfile.b2bOrders.deleteOrder')) return;
         if (!id || !tenantId || !so) return;
+        if (hasB2BReturn(so)) {
+            alert('This invoice has a Sales Return (credit note) against it and cannot be deleted.');
+            return;
+        }
         setDeletingSO(true);
         try {
             const salesSub = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
@@ -758,6 +803,11 @@ export default function WorklistDetailsPage() {
         setBulkDeleting(true);
         try {
             const selected = salesOrders.filter((so: any) => selectedSoIds.has(so.id));
+            const returned = selected.filter(hasB2BReturn);
+            if (returned.length > 0) {
+                alert(`These invoices have a Sales Return (credit note) against them and cannot be deleted: ${returned.map(so => so.orderNumber || so.id).join(', ')}. Deselect them and try again.`);
+                return;
+            }
 
             // Compute aggregate financial reversal
             let totalSalesReversal = 0;
@@ -930,7 +980,7 @@ export default function WorklistDetailsPage() {
         e.preventDefault();
         if (!id || !tenantId || !payOrder) return;
 
-        const grandTotal = Number(payOrder.grandTotal ?? payOrder.netAmount ?? payOrder.totalAmount ?? 0);
+        const grandTotal = salesOrderTotal(payOrder); // net of any B2B Sales Return
         const alreadyPaid = Number(payOrder.amountPaid ?? 0);
         const remaining = Math.max(0, grandTotal - alreadyPaid);
         // Never over-apply beyond what's outstanding on this invoice.
@@ -1014,7 +1064,8 @@ export default function WorklistDetailsPage() {
             if (so) {
                 const grandTotal = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
                 const newPaid = Math.min(grandTotal, Math.max(0, (Number(so.amountPaid) || 0) + delta));
-                const newStatus = newPaid <= 0 ? 'Pending' : (newPaid >= grandTotal ? 'Paid' : 'Partial');
+                // Settled once the net (after any B2B Sales Return) is covered.
+                const newStatus = newPaid <= 0 ? 'Pending' : (newPaid >= salesOrderTotal(so) ? 'Paid' : 'Partial');
                 await updateDoc(getTenantDoc(db, tenantId, 'salesOrders', orderId), {
                     amountPaid: newPaid,
                     paymentStatus: newStatus,
@@ -1187,7 +1238,7 @@ export default function WorklistDetailsPage() {
     const handleLinkPayments = async () => {
         if (!linkPaymentOrder || !tenantId || !id) return;
 
-        const grandTotal = Number(linkPaymentOrder.grandTotal ?? linkPaymentOrder.netAmount ?? linkPaymentOrder.totalAmount ?? 0);
+        const grandTotal = salesOrderTotal(linkPaymentOrder); // net of any B2B Sales Return
         const alreadyPaid = Number(linkPaymentOrder.amountPaid ?? 0);
         const remaining = Math.max(0, grandTotal - alreadyPaid);
 
@@ -1307,7 +1358,7 @@ export default function WorklistDetailsPage() {
             }
 
             // Reverse allocation on the sales order
-            const grandTotal = Number(unlinkOrder.grandTotal ?? unlinkOrder.netAmount ?? unlinkOrder.totalAmount ?? 0);
+            const grandTotal = salesOrderTotal(unlinkOrder); // net of any B2B Sales Return
             const newPaid = Math.max(0, (Number(unlinkOrder.amountPaid) || 0) - allocation.allocatedAmount);
             const newStatus = newPaid <= 0 ? 'Pending' : (newPaid >= grandTotal ? 'Paid' : 'Partial');
             const orderRef = getTenantDoc(db, tenantId, 'salesOrders', unlinkOrder.id);
@@ -1353,7 +1404,7 @@ export default function WorklistDetailsPage() {
                 const orderSnap = await getDoc(orderRef);
                 if (orderSnap.exists()) {
                     const od = orderSnap.data();
-                    const gt = Number(od.grandTotal ?? od.netAmount ?? od.totalAmount ?? 0);
+                    const gt = salesOrderTotal(od); // net of any B2B Sales Return
                     const np = Math.max(0, (Number(od.amountPaid) || 0) - alloc.allocatedAmount);
                     const ns = np <= 0 ? 'Pending' : (np >= gt ? 'Paid' : 'Partial');
                     batch.update(orderRef, { amountPaid: np, paymentStatus: ns, linkedPaymentIds: arrayRemove(p.id) });
@@ -1696,7 +1747,7 @@ export default function WorklistDetailsPage() {
                 />
                 {profilePeriod !== 'all' && (
                     <span style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', marginLeft: 'auto' }}>
-                        Applies to: B2B Orders · Payments · Product Sales
+                        Applies to: B2B Orders · Payments · Product Sales · Sales Returns
                     </span>
                 )}
             </div>
@@ -1707,6 +1758,7 @@ export default function WorklistDetailsPage() {
                     { id: 'orders',       label: 'B2B Orders',    icon: ShoppingCart, count: displaySalesOrders.length, perm: 'worklist.retailerProfile.b2bOrders.view' },
                     { id: 'payments',     label: 'Payments',      icon: Wallet, count: displayPayments.length,          perm: 'worklist.retailerProfile.payments.view' },
                     { id: 'productSales', label: 'Product Sales', icon: Package,                                         perm: 'worklist.retailerProfile.productSalesOverview.view' },
+                    { id: 'salesReturns', label: t('salesReturns.title'), icon: RotateCcw, count: displaySalesOrders.filter(isReturnedB2BInvoice).length, perm: 'worklist.retailerProfile.salesReturns.view' },
                     { id: 'overview',     label: 'Overview',      icon: User,                                            perm: null },
                 ].filter(tab => tab.perm === null || can(tab.perm)).map(tab => (
                     <button
@@ -2226,6 +2278,17 @@ export default function WorklistDetailsPage() {
                     </div>
                 )}
 
+                {activeTab === 'salesReturns' && can('worklist.retailerProfile.salesReturns.view') && id && tenantId && (
+                    <RetailerSalesReturnsTab
+                        tenantId={tenantId}
+                        retailerId={id}
+                        salesOrders={salesOrders}
+                        visibleSalesOrders={displaySalesOrders}
+                        periodActive={profilePeriod !== 'all'}
+                        ordersState={ordersState}
+                    />
+                )}
+
                 {activeTab === 'orders' && (
                     <div className="animate-fade-in">
                         {/* Action toolbar */}
@@ -2438,7 +2501,8 @@ export default function WorklistDetailsPage() {
                                                 {processedSalesOrders.map((so: any) => {
                                                     const statusColor: Record<string, string> = { confirmed: '#f59e0b', dispatched: '#38bdf8', delivered: '#10b981', cancelled: '#ef4444' };
                                                     const color = statusColor[so.status?.toLowerCase()] || '#94a3b8';
-                                                    const locked = isOrderLocked(so);
+                                                    const returnLocked = hasB2BReturn(so);
+                                                    const locked = isOrderLocked(so) || returnLocked;
                                                     const isExpanded = expandedSoId === so.id;
                                                     const isSelected = selectedSoIds.has(so.id);
                                                     const date = so.invoiceDate
@@ -2446,8 +2510,11 @@ export default function WorklistDetailsPage() {
                                                         : (so.createdAt?.toDate ? new Date(so.createdAt.toDate()).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
                                                     const invoiceTotal = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
                                                     const amountPaid = Number(so.amountPaid) || 0;
-                                                    const outstanding = Math.max(0, invoiceTotal - amountPaid);
-                                                    const fullyPaid = invoiceTotal > 0 && outstanding === 0 && amountPaid > 0;
+                                                    // B2B Sales Returns (credit notes) reduce what is owed; the
+                                                    // invoice total shown stays the original billed amount.
+                                                    const returnedAmt = b2bReturnedAmount(so);
+                                                    const outstanding = Math.max(0, salesOrderTotal(so) - amountPaid);
+                                                    const fullyPaid = invoiceTotal > 0 && outstanding === 0 && (amountPaid > 0 || returnedAmt > 0);
                                                     const rowBg = isSelected ? 'hsla(210,100%,70%,0.07)' : isExpanded ? 'var(--surface-raised)' : 'transparent';
                                                     return (
                                                         <>
@@ -2478,6 +2545,11 @@ export default function WorklistDetailsPage() {
                                                                         {so.invoiceType === 'B2B_GST' && (
                                                                             <span style={{ background: '#8b5cf622', color: '#8b5cf6', padding: '0.1rem 0.4rem', borderRadius: '99px', fontSize: '0.65rem', fontWeight: 600 }}>GST</span>
                                                                         )}
+                                                                        {returnedAmt > 0 && (
+                                                                            <span title={`Sales Return (credit note): ₹${returnedAmt.toLocaleString('en-IN')}`} style={{ display: 'flex', alignItems: 'center', gap: '0.15rem', fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.15)', borderRadius: '99px', padding: '0.08rem 0.4rem', fontWeight: 700 }}>
+                                                                                Returned ₹{returnedAmt.toLocaleString('en-IN')}
+                                                                            </span>
+                                                                        )}
                                                                         {locked && (
                                                                             <span title="Locked" style={{ display: 'flex', alignItems: 'center', gap: '0.15rem', fontSize: '0.65rem', color: '#f59e0b', background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)', borderRadius: '99px', padding: '0.08rem 0.35rem' }}>
                                                                                 <Lock size={9} /> Locked
@@ -2505,7 +2577,7 @@ export default function WorklistDetailsPage() {
                                                                 {/* Payment Status */}
                                                                 <td style={{ padding: '0.6rem 0.75rem', whiteSpace: 'nowrap' }}>
                                                                     {fullyPaid ? (
-                                                                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#10b981' }}>✅ Paid</span>
+                                                                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#10b981' }}>{amountPaid > 0 ? '✅ Paid' : '↩ Returned'}</span>
                                                                     ) : (
                                                                         <span style={{ fontSize: '0.7rem', fontWeight: 600, color: so.paymentStatus === 'Partial' ? '#f59e0b' : '#ef4444' }}>
                                                                             {so.paymentStatus || 'Pending'}
@@ -2613,8 +2685,9 @@ export default function WorklistDetailsPage() {
                                                                         )}
 
                                                                         {/* Additional info row */}
-                                                                        {(amountPaid > 0 || (so.linkedPaymentIds?.length ?? 0) > 0) && (
+                                                                        {(amountPaid > 0 || returnedAmt > 0 || (so.linkedPaymentIds?.length ?? 0) > 0) && (
                                                                             <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.85rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                                                                                {returnedAmt > 0 && <span>Returned (credit note): <strong style={{ color: '#f59e0b' }}>₹{returnedAmt.toLocaleString()}</strong> · Net: <strong>₹{salesOrderTotal(so).toLocaleString()}</strong></span>}
                                                                                 {amountPaid > 0 && <span>Paid: <strong style={{ color: '#10b981' }}>₹{amountPaid.toLocaleString()}</strong></span>}
                                                                                 {outstanding > 0 && <span>Outstanding: <strong style={{ color: '#ef4444' }}>₹{outstanding.toLocaleString()}</strong></span>}
                                                                                 {(so.linkedPaymentIds?.length ?? 0) > 0 && (
@@ -2642,7 +2715,7 @@ export default function WorklistDetailsPage() {
                                                                             {!isViewOnly && can('worklist.retailerProfile.b2bOrders.editOrder') && (
                                                                                 locked ? (
                                                                                     <button className="btn btn-secondary" disabled
-                                                                                        title="Order is locked for editing until Delivered or manually unlocked"
+                                                                                        title={returnLocked ? 'This invoice has a Sales Return (credit note) and can no longer be edited' : 'Order is locked for editing until Delivered or manually unlocked'}
                                                                                         style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.38rem 0.85rem', fontSize: '0.8rem', opacity: 0.5, cursor: 'not-allowed' }}>
                                                                                         <Lock size={13} /> Edit Order
                                                                                     </button>
@@ -2674,7 +2747,7 @@ export default function WorklistDetailsPage() {
                                                                                     <FilePen size={13} /> View / Edit Invoice
                                                                                 </button>
                                                                             ))}
-                                                                            {!isViewOnly && can('worklist.retailerProfile.b2bOrders.editOrder') && locked && (
+                                                                            {!isViewOnly && can('worklist.retailerProfile.b2bOrders.editOrder') && locked && !returnLocked && (
                                                                                 <button className="btn btn-secondary"
                                                                                     onClick={() => handleUnlockOrder(so.id)}
                                                                                     style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.38rem 0.85rem', fontSize: '0.8rem', color: '#f59e0b', borderColor: 'rgba(245,158,11,0.4)' }}>
@@ -2688,7 +2761,7 @@ export default function WorklistDetailsPage() {
                                                                                     <Link2 size={13} /> Unlink Payments ({so.linkedPaymentIds.length})
                                                                                 </button>
                                                                             )}
-                                                                            {!isViewOnly && can('worklist.retailerProfile.b2bOrders.deleteOrder') && (
+                                                                            {!isViewOnly && can('worklist.retailerProfile.b2bOrders.deleteOrder') && !returnLocked && (
                                                                                 <button className="btn" onClick={() => setSoToDelete(so)}
                                                                                     style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.38rem 0.85rem', fontSize: '0.8rem', background: 'hsla(0,84%,60%,0.1)', color: 'var(--danger)', border: '1px solid hsla(0,84%,60%,0.3)' }}>
                                                                                     <Trash2 size={13} /> Delete
@@ -2818,7 +2891,7 @@ export default function WorklistDetailsPage() {
 
                 {/* Per-Invoice Add Payment Modal (partial supported) */}
                 {payOrder && (() => {
-                    const grandTotal = Number(payOrder.grandTotal ?? payOrder.netAmount ?? payOrder.totalAmount ?? 0);
+                    const grandTotal = salesOrderTotal(payOrder); // net of any B2B Sales Return
                     const alreadyPaid = Number(payOrder.amountPaid ?? 0);
                     const remaining = Math.max(0, grandTotal - alreadyPaid);
                     const orderLabel = payOrder.orderNumber || payOrder.invoiceNumber || payOrder.id.slice(-6);
@@ -3148,7 +3221,7 @@ export default function WorklistDetailsPage() {
 
         {/* ── Link Payment Modal — portalled to body ── */}
         {linkPaymentOrder && createPortal((() => {
-            const grandTotal = Number(linkPaymentOrder.grandTotal ?? linkPaymentOrder.netAmount ?? linkPaymentOrder.totalAmount ?? 0);
+            const grandTotal = salesOrderTotal(linkPaymentOrder); // net of any B2B Sales Return
             const alreadyPaid = Number(linkPaymentOrder.amountPaid ?? 0);
             const remaining = Math.max(0, grandTotal - alreadyPaid);
             const orderLabel = linkPaymentOrder.orderNumber || linkPaymentOrder.invoiceNumber || linkPaymentOrder.id.slice(-8).toUpperCase();

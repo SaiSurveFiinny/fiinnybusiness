@@ -53,39 +53,49 @@ Future<void> quickAddOrBuy(
   if (!ensureSignedInForCart(context, ref)) return;
 
   final messenger = ScaffoldMessenger.of(context);
-  void say(String text) => messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), persist: false));
+  void say(String text) {
+    if (!context.mounted || !messenger.mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text), persist: false));
+  }
 
   try {
     final listings = await ref.read(
       listingsForCatalogProvider(product.id).future,
     );
+    if (!context.mounted) return;
     final options = buildStoreOptions(product, listings);
     if (options.isEmpty) {
       say('${product.name} is not available for online order right now.');
       return;
     }
     final buyer = ref.read(currentUserProvider).value;
-    final pin = ref.read(deliverToProvider)?.pincode ?? (buyer?.deliveryAddress.pincode.isNotEmpty == true
-        ? buyer!.deliveryAddress.pincode
-        : buyer?.pincode ?? '');
+    final pin =
+        ref.read(deliverToProvider)?.pincode ??
+        (buyer?.deliveryAddress.pincode.isNotEmpty == true
+            ? buyer!.deliveryAddress.pincode
+            : buyer?.pincode ?? '');
     final label = product.variants?.isNotEmpty == true
         ? product.variants!.first.label
         : product.unit;
-    final chosen = await bestDeliveredStoreOption(product, options, pin, label ?? '');
+    final chosen = await bestDeliveredStoreOption(
+      product,
+      options,
+      pin,
+      label ?? '',
+    );
+    if (!context.mounted) return;
     final item = cartItemForOption(product, chosen, label);
     final notifier = ref.read(cartProvider.notifier);
     notifier.addItem(item);
     // This store's own GST and delivery settings replace the product-level
     // guess; the cart re-prices itself when they arrive.
     unawaited(notifier.resolveCommercial(item));
-    if (context.mounted) {
-      if (checkout) {
-        context.push('/checkout');
-      } else {
-        say('${product.name} added to cart from ${chosen.listing.sellerName}.');
-      }
+    if (checkout) {
+      context.push('/checkout');
+    } else {
+      say('${product.name} added to cart from ${chosen.listing.sellerName}.');
     }
   } catch (_) {
     say('Could not start the order. Please try again.');

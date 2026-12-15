@@ -134,6 +134,57 @@ const PIN = /\b[1-9]\d{5}\b/;
 
 export const validPin = (v: unknown) => /^[1-9]\d{5}$/.test(String(v ?? "").trim());
 
+/**
+ * A Google Plus Code such as "QR75+PM6" (or "7JCMQR75+PM6"). Google's
+ * reverse geocoding returns one as the first "address" in villages without
+ * street data, and the profile forms used to save it as the shop's address
+ * line, so couriers printed "QR75+PM6, Kajla" as the pickup (Dec 2026).
+ */
+const PLUS_CODE = /(?:^|[\s,])(?:[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3})(?=$|[\s,])/gi;
+
+const segmentKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9ऀ-ॿ]+/g, "");
+
+/**
+ * An address line as a courier should print it: Plus Codes removed, and a
+ * part typed twice (e.g. the same text in "house" and "area": "Sharada
+ * hospital NH4 road, Sharada hospital NH4 road") kept once.
+ */
+export function cleanAddressLine(raw: unknown): string {
+  const text = String(raw ?? "").replace(PLUS_CODE, " ").replace(/\s+/g, " ").trim();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of text.split(",")) {
+    const t = part.trim().replace(/^[.\-\s]+|[\s]+$/g, "");
+    const k = segmentKey(t);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(t);
+  }
+  return out.join(", ");
+}
+
+/**
+ * The pickup's street line for a courier: cleaned, and when that leaves too
+ * little (Shiprocket wants 10+ characters; a Plus Code alone leaves nothing)
+ * filled out with city, state and pincode.
+ */
+export function pickupLine(p: { line: string; city: string; state: string; pincode: string }): string {
+  const line = cleanAddressLine(p.line);
+  if (line.length >= 10) return line;
+  return cleanAddressLine([line, p.city, p.state, p.pincode].filter(Boolean).join(", "));
+}
+
+/**
+ * What a courier pickup was registered with. Couriers keep a pickup's address
+ * under its name, so a changed address needs a new name (see carriers.ts).
+ */
+export function pickupFingerprint(p: { name?: unknown; line: string; city: string; state: string; pincode: string }): string {
+  const text = [p.name, p.line, p.city, p.state, p.pincode].map((x) => segmentKey(String(x ?? ""))).join("|");
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
+  return h.toString(36).padStart(7, "0").slice(-6).toUpperCase();
+}
+
 export interface Place { line: string; city: string; state: string; pincode: string }
 
 /** Orders store the address as a map (app) or joined text (website). */
@@ -176,14 +227,15 @@ export function orderDropPlace(o: Record<string, unknown>): Place {
       const parts = [a.house, a.area, a.landmark ? `Near ${String(a.landmark).trim()}` : ""]
         .map((x) => String(x ?? "").trim()).filter(Boolean);
       return {
-        line: parts.join(", "),
+        line: cleanAddressLine(parts.join(", ")),
         city: String(a.city ?? a.district ?? "").trim(),
         state: String(o.customerDeliveryState ?? "").trim() || String(a.state ?? "").trim(),
         pincode: pin,
       };
     }
   }
-  return parseCustomerAddress(o.customerAddress, o.customerDeliveryState);
+  const place = parseCustomerAddress(o.customerAddress, o.customerDeliveryState);
+  return { ...place, line: cleanAddressLine(place.line) };
 }
 
 /**
@@ -218,7 +270,7 @@ export function readSellerPlace(d: Record<string, unknown>): Place {
   const text = isMap ? "" : String(addr ?? "");
   const pin = String(a.pincode ?? d.pincode ?? "").trim();
   return {
-    line: String(a.line1 ?? a.address ?? text ?? "").trim(),
+    line: cleanAddressLine(a.line1 ?? a.address ?? text ?? ""),
     city: String(a.city ?? d.city ?? "").trim(),
     state: String(a.state ?? d.state ?? "").trim(),
     pincode: validPin(pin) ? pin : text.match(PIN)?.[0] ?? "",
@@ -394,4 +446,85 @@ export function nextPickupDate(from: Date): string {
   ist.setUTCDate(ist.getUTCDate() + 1);
   if (ist.getUTCDay() === 0) ist.setUTCDate(ist.getUTCDate() + 1);
   return ist.toISOString().slice(0, 10);
+}
+
+// ─── Courier error reasons (Nov 2026) ───────────────────────────────────────
+// A failed booking used to be stored as the first 300 characters of the
+// courier's raw reply, which ends before the reason; and a Shiprocket price
+// reply that wasn't a courier list was silently treated as "no courier", so
+// the order lost its fallback with nothing recorded. These read the reason.
+
+/** Why Delhivery's create API refused a shipment, in its own words. */
+export function delhiveryRejection(body: unknown, text: string): string {
+  const b = (body ?? {}) as Record<string, any>;
+  const pkg = Array.isArray(b.packages) ? b.packages[0] ?? {} : {};
+  const remarks = Array.isArray(pkg.remarks) ? pkg.remarks : pkg.remarks ? [pkg.remarks] : [];
+  const parts = [
+    ...remarks.map((r: unknown) => String(r).trim()).filter(Boolean),
+    pkg.status && String(pkg.status) !== "Fail" ? `status ${pkg.status}` : "",
+  ].filter(Boolean);
+  if (parts.length) return parts.join("; ").slice(0, 400);
+  if (b.rmk) return String(b.rmk).slice(0, 400);
+  if (b.error || b.Error) return String(b.error ?? b.Error).slice(0, 400);
+  return (text || "empty reply").replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
+export type ShiprocketQuoteProblem =
+  | { kind: "none" }                     // genuinely no courier for this route
+  | { kind: "auth"; reason: string }     // token refused: log in again
+  | { kind: "retry"; reason: string }    // busy / server error: ask once more
+  | { kind: "error"; reason: string };   // anything else: record it
+
+/** A Shiprocket serviceability reply that carried no courier list. */
+export function shiprocketQuoteProblem(status: number, body: unknown, text: string): ShiprocketQuoteProblem {
+  const b = (body ?? {}) as Record<string, any>;
+  const msg = String(b.message ?? b.error ?? (text || "").slice(0, 200)).replace(/\s+/g, " ").trim();
+  const reason = `HTTP ${status}${msg ? `: ${msg.slice(0, 200)}` : ""}`;
+  if (status === 401 || status === 403 || /token|unauthori[sz]ed|unauthenticated/i.test(msg)) return { kind: "auth", reason };
+  if (status === 429 || status >= 500 || status === 0) return { kind: "retry", reason };
+  if (status === 404 || /not serviceable|no courier|unserviceable/i.test(msg)) return { kind: "none" };
+  if (status === 200 && Array.isArray(b.data?.available_courier_companies)) return { kind: "none" };
+  return { kind: "error", reason };
+}
+
+// ─── Booking retries and empty wallets (Nov 2026) ───────────────────────────
+// Every real Delhivery booking in UAT failed for 12 days with "insufficient
+// balance" and nobody knew: each order was handed to its seller at once, even
+// across states. A failure that can clear by itself (an empty wallet that gets
+// topped up, a timeout, a courier server error) is now retried later, and an
+// empty wallet alerts the admins.
+
+/** A courier refused because the prepaid wallet is empty. */
+export const isWalletEmptyError = (text: unknown): boolean =>
+  /insufficient (wallet )?balance|low (wallet )?balance|wallet balance is (low|insufficient)|recharge (your )?wallet|not enough balance/i
+    .test(String(text ?? ""));
+
+/** Failures worth trying again later; a bad phone or address is not. */
+export function bookingFailureRetryable(failures: readonly string[]): boolean {
+  return failures.some((f) =>
+    isWalletEmptyError(f) ||
+    /timeout|timed out|aborted|ECONNRESET|ECONNREFUSED|ENOTFOUND|fetch failed|unreachable|HTTP (429|5\d\d)|\b50[234]\b|internal server error/i.test(f));
+}
+
+/** Waits between automatic booking attempts: 30 min, 2 h, 6 h, then the seller delivers. */
+export const BOOKING_RETRY_DELAYS_MS = [30 * 60_000, 2 * 3600_000, 6 * 3600_000] as const;
+
+/**
+ * When to try booking again after automatic attempt [round] (1 = the first
+ * booking) failed for a retryable reason, or null when the retries are used up.
+ */
+export function nextBookingRetry(round: number, nowMs: number): string | null {
+  const delay = BOOKING_RETRY_DELAYS_MS[Math.max(0, Math.floor(round) - 1)];
+  return delay === undefined ? null : new Date(nowMs + delay).toISOString();
+}
+
+/**
+ * May a booking be started now? No shipment yet; or a booking whose lock has
+ * gone stale (a crash); or a booking waiting for its retry time.
+ */
+export function bookingDue(s: Record<string, unknown> | undefined | null, nowMs: number, lockStaleMs: number): boolean {
+  if (!s?.stage) return true;
+  if (s.stage !== "booking") return false;
+  if (s.retryAt) return nowMs >= Date.parse(String(s.retryAt));
+  return nowMs - Date.parse(String(s.lockedAt ?? 0)) > lockStaleMs;
 }

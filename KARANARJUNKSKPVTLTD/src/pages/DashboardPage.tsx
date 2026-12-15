@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { query, orderBy, getDocs, limit, where, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Users, UserPlus, TrendingUp, ShieldAlert, BarChart3, CheckCircle, XCircle, FileText, Bot, Calculator, ReceiptText, Package, Activity, Settings2, X, Truck, Bell, ClipboardList, ShoppingCart, Layers, Store, History, Link2, IndianRupee, Calendar, TrendingDown, Target, ArrowRight } from 'lucide-react';
@@ -8,6 +8,9 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import SalesChart from '../components/SalesChart';
+import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
+import { erpDateKey, parseReportDate, shiftCalendarDay } from '../utils/dateRanges';
+import { resolveSalesBill } from '../utils/salesReport';
 
 interface Retailer {
     id: string;
@@ -70,11 +73,55 @@ function getIconComponent(icon: string, size = 36, color = 'inherit') {
 export default function DashboardPage() {
     const { currentUser, userRole, tenantId, userName } = useAuth();
     const { t } = useTranslation();
-    const [retailers, setRetailers] = useState<Retailer[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [stats, setStats] = useState({ total: 0, big: 0, medium: 0, small: 0, totalRevenue: 0, outstandingKhata: 0 });
-    const [salesKpi, setSalesKpi] = useState({ today: 0, thisMonth: 0, todayCount: 0, monthCount: 0, pendingDues: 0, pendingCount: 0 });
-    const [chartData, setChartData] = useState<{ date: string; amount: number }[]>([]);
+    const retailerRecords = useAnalyticsCollection(tenantId, 'retailers');
+    const loading = retailerRecords.loading;
+    const { retailers, stats } = useMemo(() => {
+        let big = 0, medium = 0, small = 0, outstandingKhata = 0;
+        for (const doc of retailerRecords.docs) {
+            const data = doc.data();
+            if (data.portfolioSize === 'Big') big++;
+            else if (data.portfolioSize === 'Medium') medium++;
+            else small++;
+            outstandingKhata += Math.max(0, (Number(data.totalSales) || 0) - (Number(data.totalPaid) || 0));
+        }
+        const recent = [...retailerRecords.docs].sort((a, b) =>
+            (parseReportDate(b.data().createdAt)?.getTime() ?? 0) - (parseReportDate(a.data().createdAt)?.getTime() ?? 0)
+        );
+        return {
+            retailers: recent.slice(0, 15).map(doc => ({ ...doc.data(), id: doc.id } as Retailer)),
+            stats: { total: recent.length, big, medium, small, outstandingKhata },
+        };
+    }, [retailerRecords.docs]);
+    const sales = useAnalyticsCollection(tenantId, 'salesOrders');
+    const todayKey = erpDateKey();
+    const { salesKpi, totalRevenue, chartData } = useMemo(() => {
+        const monthStart = todayKey.slice(0, 7) + '-01';
+        const salesKpi = { today: 0, thisMonth: 0, todayCount: 0, monthCount: 0, pendingDues: 0, pendingCount: 0 };
+        const daily = new Map<string, number>();
+        let totalRevenue = 0;
+        for (const doc of sales.docs) {
+            const bill = resolveSalesBill(doc.id, doc.data());
+            if (!bill || bill.date > todayKey) continue;
+            totalRevenue += bill.billAmount;
+            daily.set(bill.date, (daily.get(bill.date) ?? 0) + bill.billAmount);
+            if (bill.date === todayKey) {
+                salesKpi.today += bill.billAmount;
+                salesKpi.todayCount++;
+            }
+            if (bill.date >= monthStart) {
+                salesKpi.thisMonth += bill.billAmount;
+                salesKpi.monthCount++;
+            }
+            if (bill.outstanding > 0) {
+                salesKpi.pendingDues += bill.outstanding;
+                salesKpi.pendingCount++;
+            }
+        }
+        const chartStart = shiftCalendarDay(todayKey, -29);
+        const chartData = [...daily].filter(([date]) => date >= chartStart).sort(([a], [b]) => a.localeCompare(b))
+            .map(([date, amount]) => ({ date, amount }));
+        return { salesKpi, totalRevenue, chartData };
+    }, [sales.docs, todayKey]);
     const [pendingPOs, setPendingPOs] = useState<any[]>([]);
     const [showCustomize, setShowCustomize] = useState(false);
     const [hasProducts, setHasProducts] = useState(false);
@@ -107,65 +154,6 @@ export default function DashboardPage() {
 
         const fetchDashboardData = async () => {
             try {
-                const retailersQ = query(getTenantCollection(db, tenantId, 'retailers'), orderBy('createdAt', 'desc'));
-                const retailersSnapshot = await getDocs(retailersQ);
-
-                let total = 0, big = 0, medium = 0, small = 0;
-                let outstandingKhata = 0;
-                const fetchedRetailers: Retailer[] = [];
-
-                retailersSnapshot.docs.forEach(doc => {
-                    const data = doc.data() as Omit<Retailer, 'id'>;
-                    fetchedRetailers.push({ id: doc.id, ...data });
-                    total++;
-                    if (data.portfolioSize === 'Big') big++;
-                    else if (data.portfolioSize === 'Medium') medium++;
-                    else small++;
-                    outstandingKhata += Math.max(0, Number((data as any).totalSales ?? 0) - Number((data as any).totalPaid ?? 0));
-                });
-
-                let totalRevenue = 0;
-                let todaySales = 0, todayCount = 0;
-                let monthSales = 0, monthCount = 0;
-                let pendingDues = 0, pendingCount = 0;
-                const dailyData: Record<string, number> = {};
-
-                const now = new Date();
-                const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-                const startOfMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-
-                // Read from salesOrders — contains both POS bills and B2B GST invoices
-                // orderBy invoiceDate so KPIs reflect the business transaction date, not the
-                // document creation timestamp (which can differ if a bill is created late).
-                const salesQ = query(
-                    getTenantCollection(db, tenantId, 'salesOrders'),
-                    orderBy('invoiceDate', 'desc'),
-                    limit(300)
-                );
-                const salesSnap = await getDocs(salesQ);
-                salesSnap.forEach(doc => {
-                    const data = doc.data();
-                    const amount = Number(data.grandTotal ?? data.netAmount ?? (data as any).totalAmount ?? data.amount ?? 0);
-                    totalRevenue += amount;
-
-                    // Prefer invoiceDate (YYYY-MM-DD string set by the user); fall back to
-                    // createdAt only for legacy documents that predate the invoiceDate field.
-                    const dateStr = (typeof data.invoiceDate === 'string' && data.invoiceDate)
-                        ? data.invoiceDate
-                        : (() => { const ts = data.createdAt?.toDate ? data.createdAt.toDate() : new Date(data.createdAt || 0); return `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(2, '0')}-${String(ts.getDate()).padStart(2, '0')}`; })();
-                    dailyData[dateStr] = (dailyData[dateStr] || 0) + amount;
-
-                    if (dateStr === todayStr) { todaySales += amount; todayCount++; }
-                    if (dateStr >= startOfMonthStr) { monthSales += amount; monthCount++; }
-
-                    const isPending = data.status === 'pending' || (data as any).paymentStatus === 'pending';
-                    if (isPending) { pendingDues += amount; pendingCount++; }
-                });
-
-                setSalesKpi({ today: todaySales, thisMonth: monthSales, todayCount, monthCount, pendingDues, pendingCount });
-
-                const formattedChartData = Object.entries(dailyData).map(([date, amount]) => ({ date, amount })).sort((a, b) => a.date.localeCompare(b.date)).slice(-30);
-
                 const pos: any[] = [];
                 if (userRole === 'admin') {
                     try {
@@ -182,9 +170,6 @@ export default function DashboardPage() {
                     }
                 }
 
-                setRetailers(fetchedRetailers.slice(0, 15));
-                setStats({ total, big, medium, small, totalRevenue, outstandingKhata });
-                setChartData(formattedChartData);
                 setPendingPOs(pos);
 
                 // Fetch product count for checklist
@@ -192,8 +177,6 @@ export default function DashboardPage() {
                 setHasProducts(!productsSnap.empty);
             } catch (err) {
                 console.error("Error fetching dashboard data: ", err);
-            } finally {
-                setLoading(false);
             }
         };
 
@@ -260,7 +243,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Day 1 Mastery Checklist - Shown if no sales yet (Success Path for Kirana Owners) */}
-            {stats.totalRevenue === 0 && (
+            {!sales.loading && !sales.error && totalRevenue === 0 && (
                 <div style={{ marginBottom: '4rem' }}>
                     <div className="glass-panel pulse-glow" style={{ padding: '2.5rem', border: '1px solid var(--primary-light)', background: 'linear-gradient(135deg, hsla(152, 60%, 40%, 0.05), transparent)' }}>
                         <div style={{ marginBottom: '2rem' }}>
@@ -394,7 +377,7 @@ export default function DashboardPage() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
                             <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Today's Sales</p>
-                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#10b981', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{fmtINR(salesKpi.today)}</h2>
+                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#10b981', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sales.error || sales.loading ? '—' : fmtINR(salesKpi.today)}</h2>
                             <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>{salesKpi.todayCount} invoice{salesKpi.todayCount !== 1 ? 's' : ''} today</p>
                         </div>
                         <div style={{ background: 'rgba(16,185,129,0.15)', borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
@@ -408,7 +391,7 @@ export default function DashboardPage() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
                             <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>This Month's Sales</p>
-                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#818cf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{fmtINR(salesKpi.thisMonth)}</h2>
+                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#818cf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sales.error || sales.loading ? '—' : fmtINR(salesKpi.thisMonth)}</h2>
                             <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>{salesKpi.monthCount} invoices this month</p>
                         </div>
                         <div style={{ background: 'rgba(99,102,241,0.15)', borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
@@ -422,7 +405,7 @@ export default function DashboardPage() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
                             <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Pending Dues</p>
-                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#f59e0b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{fmtINR(salesKpi.pendingDues)}</h2>
+                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#f59e0b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sales.error || sales.loading ? '—' : fmtINR(salesKpi.pendingDues)}</h2>
                             <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>{salesKpi.pendingCount} unpaid invoices</p>
                         </div>
                         <div style={{ background: 'rgba(245,158,11,0.15)', borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
@@ -436,8 +419,8 @@ export default function DashboardPage() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
                             <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Gross Business Value</p>
-                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#38bdf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{fmtINR(stats.totalRevenue)}</h2>
-                            <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>All-time total sales</p>
+                            <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#38bdf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sales.error || sales.loading ? '—' : fmtINR(totalRevenue)}</h2>
+                            <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>All-time B2B and POS bills</p>
                         </div>
                         <div style={{ background: 'rgba(14,165,233,0.15)', borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
                             <TrendingUp size={20} color="#38bdf8" />
@@ -479,7 +462,7 @@ export default function DashboardPage() {
                             <div>
                                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>{t('dashboard.gross_revenue')}</p>
                                 <h2 style={{ margin: 0, color: 'var(--primary-light)' }}>
-                                    {loading ? '-' : fmtINR(stats.totalRevenue)}
+                                    {sales.error || sales.loading ? '—' : fmtINR(totalRevenue)}
                                 </h2>
                             </div>
                         </div>
@@ -490,7 +473,7 @@ export default function DashboardPage() {
                             <div>
                                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Outstanding Khata</p>
                                 <h2 style={{ margin: 0, color: 'var(--danger)' }}>
-                                    {loading ? '-' : fmtINR(stats.outstandingKhata)}
+                                    {retailerRecords.error || loading ? '—' : fmtINR(stats.outstandingKhata)}
                                 </h2>
                             </div>
                         </div>
@@ -518,7 +501,7 @@ export default function DashboardPage() {
                         <BarChart3 size={24} color="var(--primary-light)" />
                         <h2 style={{ margin: 0, fontSize: '1.25rem' }}>{t('dashboard.sales_analytics')}</h2>
                     </div>
-                    <SalesChart data={chartData} />
+                    {sales.error ? <p role="alert">Sales figures couldn’t be loaded.</p> : <SalesChart data={chartData} />}
                 </div>
             )}
 

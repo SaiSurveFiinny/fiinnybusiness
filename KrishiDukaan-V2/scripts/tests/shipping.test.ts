@@ -8,6 +8,8 @@ import {
   DEFAULT_CONFIG as C, canCancelAt, courierBlocker, delhiveryStage, nextPickupDate, orderStatusFor, packKg,
   parcelKg, parseConfig, parseCustomerAddress, rankQuotes, readSellerPlace, shiprocketStage, shouldApply,
   withinReassignCap, shouldSimulate, orderDropPlace, sellerCourierShare, webhookCarrier, type Quote,
+  delhiveryRejection, shiprocketQuoteProblem, cleanAddressLine, pickupLine, pickupFingerprint,
+  isWalletEmptyError, bookingFailureRetryable, nextBookingRetry, bookingDue, BOOKING_RETRY_DELAYS_MS,
 } from "../../functions/src/shipping/pure";
 
 // A config that isn't there, or is mistyped, must never mean live or on.
@@ -131,6 +133,60 @@ assert.equal(sellerCourierShare({ deliveryCharge: 135, deliveryBreakdown: { sell
 assert.equal(sellerCourierShare({ deliveryCharge: 135, deliveryBreakdown: { sellerPaysCourier: 134 } }, 200), 65);   // courier cheaper: seller pays only the gap
 assert.equal(sellerCourierShare({ deliveryCharge: 135, deliveryBreakdown: { sellerPaysCourier: 134 } }, 120), 0);    // customer's part already covers it
 assert.equal(sellerCourierShare({ deliveryCharge: 135, deliveryBreakdown: { sellerPaysCourier: 134 } }, 400), 134);  // dearer: platform pays the excess
+
+// Courier error reasons: the real Delhivery reply (26 Nov) cut the reason off.
+const dlvReply = { success: false, rmk: "An internal Error has occurred, Please get in touch with client.support@delhivery.com",
+  packages: [{ waybill: "", refnum: "X-1", status: "Fail", remarks: ["Consignee pin code is invalid"] }] };
+assert.equal(delhiveryRejection(dlvReply, JSON.stringify(dlvReply)), "Consignee pin code is invalid");
+assert.equal(delhiveryRejection({ rmk: "ClientWarehouse matching query does not exist." }, ""), "ClientWarehouse matching query does not exist.");
+assert.equal(delhiveryRejection(null, "<html> Bad   Gateway </html>"), "<html> Bad Gateway </html>");
+assert.equal(shiprocketQuoteProblem(401, { message: "Token has expired" }, "").kind, "auth");
+assert.equal(shiprocketQuoteProblem(429, { message: "Too many requests" }, "").kind, "retry");
+assert.equal(shiprocketQuoteProblem(502, null, "<html>").kind, "retry");
+assert.equal(shiprocketQuoteProblem(404, { message: "No courier serviceable" }, "").kind, "none");
+assert.equal(shiprocketQuoteProblem(422, { message: "Invalid pickup postcode" }, "").kind, "error");
+
+// Booking retries / empty wallet — the real Delhivery reply of 26 Nov.
+const walletErr = "delhivery/Surface: Error: Delhivery refused: Crashing while saving package due to exception 'Prepaid client manifest charge API failed due to insufficient balance'.";
+assert.equal(isWalletEmptyError(walletErr), true);
+assert.equal(isWalletEmptyError("Consignee pin code is invalid"), false);
+assert.equal(bookingFailureRetryable([walletErr]), true);
+assert.equal(bookingFailureRetryable(["shiprocket: Shiprocket prices: HTTP 503: busy"]), true);
+assert.equal(bookingFailureRetryable(["shiprocket/X: Courier cant be assigned as Mobile no. is not valid"]), false);
+const t0 = Date.parse("2026-11-26T12:00:00Z");
+assert.equal(nextBookingRetry(1, t0), "2026-11-26T12:30:00.000Z");
+assert.equal(nextBookingRetry(3, t0), "2026-11-26T18:00:00.000Z");
+assert.equal(nextBookingRetry(BOOKING_RETRY_DELAYS_MS.length + 1, t0), null);
+assert.equal(bookingDue(undefined, t0, 600_000), true);
+assert.equal(bookingDue({ stage: "booking", retryAt: "2026-11-26T12:30:00Z" }, t0, 600_000), false);
+assert.equal(bookingDue({ stage: "booking", retryAt: "2026-11-26T11:59:00Z" }, t0, 600_000), true);
+assert.equal(bookingDue({ stage: "booking", lockedAt: "2026-11-26T11:55:00Z" }, t0, 600_000), false); // live lock
+assert.equal(bookingDue({ stage: "booking", lockedAt: "2026-11-26T11:40:00Z" }, t0, 600_000), true);  // stale lock
+assert.equal(bookingDue({ stage: "booked" }, t0, 600_000), false);
+assert.equal(bookingDue({ stage: "self" }, t0, 600_000), false);
+
+// ── Addresses sent to couriers (Dec 2026 Shiprocket invoice) ──
+// The seller's line1 had been filled from a map pin with a Google Plus Code.
+const kajla = readSellerPlace({ address: { line1: "QR75+PM6, Kajla, Maharashtra 431213", city: "Kajla", state: "Maharashtra", pincode: "431213" } });
+assert.equal(kajla.line, "Kajla, Maharashtra 431213");
+assert.equal(cleanAddressLine("7JCMQR75+PM6 Main Road, Kajla"), "Main Road, Kajla");
+assert.equal(cleanAddressLine("QR75+PM6"), "");
+assert.equal(pickupLine({ line: "QR75+PM6", city: "Kajla", state: "Maharashtra", pincode: "431213" }), "Kajla, Maharashtra, 431213");
+assert.equal(pickupLine({ line: "Shop 4, Main Road", city: "Kajla", state: "MH", pincode: "431213" }), "Shop 4, Main Road");
+// Ordinary addresses (and "+91" style text) are left alone.
+assert.equal(cleanAddressLine("Gat No. 12+3, Near Bus Stand"), "Gat No. 12+3, Near Bus Stand");
+// The customer typed the same text as house and area: printed once.
+const sira = orderDropPlace({ deliveryAddress: {
+  house: "Sharada hospital.NH4 road. Sira town.", area: "Sharada hospital.NH4 road. Sira town.",
+  city: "Tumkur", state: "Karnataka", pincode: "572137" } });
+assert.equal(sira.line, "Sharada hospital.NH4 road. Sira town.");
+assert.equal(orderDropPlace({ deliveryAddress: { house: "12, MG Road", area: "mg road", landmark: "Temple", pincode: "411001" } }).line,
+  "12, MG Road, Near Temple");
+// A corrected address gets a new pickup; the same address keeps it.
+const a = { name: "Shop", line: "Kajla, Maharashtra 431213", city: "Kajla", state: "Maharashtra", pincode: "431213" };
+assert.equal(pickupFingerprint(a), pickupFingerprint({ ...a, line: "kajla,  maharashtra 431213" }));
+assert.notEqual(pickupFingerprint(a), pickupFingerprint({ ...a, line: "Shop 4, Main Road, Kajla" }));
+assert.match(pickupFingerprint(a), /^[0-9A-Z]{6}$/);
 
 // Courier webhooks: Delhivery by query token, Shiprocket by header (its form bans "kr"/"sr" in URLs)
 const TOK = "t0k3n";

@@ -17,6 +17,7 @@ import '../../../core/widgets/user_tag_dialog.dart';
 import '../providers/reels_provider.dart';
 import '../widgets/reel_filters.dart';
 import '../widgets/reel_caption.dart';
+import '../widgets/reel_product_link.dart';
 import '../widgets/reel_share_sheet.dart';
 
 class ReelsFeedScreen extends ConsumerStatefulWidget {
@@ -1310,12 +1311,12 @@ class _ReelPageState extends ConsumerState<_ReelPage>
                   ],
                   if (widget.reel.linkedProductId != null) ...[
                     const SizedBox(height: 12),
-                    _ProductCard(
-                      productName:
-                          widget.reel.linkedProductName ?? 'View Product',
-                      productId: widget.reel.linkedProductId!,
-                      productImageUrl: widget.reel.linkedProductImageUrl,
-                      currentUserId: widget.currentUserId,
+                    ReelProductLink(
+                      productName: widget.reel.linkedProductName,
+                      imageUrl: widget.reel.linkedProductImageUrl,
+                      onTap: () => context.push(
+                        '/product/${widget.reel.linkedProductId}',
+                      ),
                     ),
                   ],
                 ],
@@ -1416,87 +1417,6 @@ class _ActionButton extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ProductCard extends StatelessWidget {
-  final String productName;
-  final String productId;
-  final String? productImageUrl;
-  final String? currentUserId;
-
-  const _ProductCard({
-    required this.productName,
-    required this.productId,
-    this.productImageUrl,
-    this.currentUserId,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      // Opaque hit-testing (matches _ActionButton) rather than the default
-      // deferToChild — rules out any edge-of-widget dead zone contributing
-      // to the iOS tap-swallowing reports.
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        context.push('/product/$productId');
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.18),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Colors.white30),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (productImageUrl != null)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: CachedNetworkImage(
-                  imageUrl: productImageUrl!,
-                  width: 26,
-                  height: 26,
-                  fit: BoxFit.cover,
-                  memCacheWidth: 200,
-                  errorWidget: (_, _, _) => const Icon(
-                    Icons.shopping_bag_outlined,
-                    color: Colors.white,
-                    size: 16,
-                  ),
-                ),
-              )
-            else
-              const Icon(
-                Icons.shopping_bag_outlined,
-                color: Colors.white,
-                size: 16,
-              ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                productName,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 4),
-            const Icon(
-              Icons.chevron_right_rounded,
-              color: Colors.white70,
-              size: 16,
-            ),
-          ],
-        ),
       ),
     );
   }

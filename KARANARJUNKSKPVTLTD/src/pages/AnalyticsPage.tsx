@@ -1,11 +1,12 @@
-import { useState, useEffect, useMemo } from 'react';
-import { query, getDocs, limit, orderBy } from 'firebase/firestore';
-import { db } from '../firebase';
+import { useState, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
+import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
+import { useBusinessPosition } from '../hooks/useBusinessPosition';
+import { erpDateKey, erpRecordDate, erpWeekStart } from '../utils/dateRanges';
+import { isLiveSalesOrder, resolveOnlineAmount, resolveSalesBill } from '../utils/salesReport';
+import { fmtINR as formatRupees } from '../utils/gstCalculator';
 import {
-    fetchSupplierLedgerCollections, poAmount, invAmount, pmtAmount,
-    poDateVal, invDateVal, pmtDateVal, docDateMs,
+    poAmount, invAmount, pmtAmount, poDateVal, invDateVal, pmtDateVal, docDateMs,
     type RawSupplierCollections,
 } from '../utils/supplierAnalytics';
 import {
@@ -24,7 +25,6 @@ interface RawOrder {
     id: string;
     channel: 'B2B' | 'B2C' | 'Online';
     amount: number;
-    businessDate: Date;  // local-midnight Date for range filtering
     dateKey: string;     // YYYY-MM-DD for chart bucketing
 }
 
@@ -39,146 +39,59 @@ const fmtINR = (n: number) => {
 };
 
 export function AnalyticsPage() {
-    const { tenantId, userRole } = useAuth();
-    const [orders, setOrders] = useState<RawOrder[]>([]);
-    const [supplierData, setSupplierData] = useState<RawSupplierCollections | null>(null);
-    const [loading, setLoading] = useState(true);
+    const { tenantId, userRole, hasPlanScreen } = useAuth();
     const [timeRange, setTimeRange] = useState<TimeRange>('month');
     const [chartType, setChartType] = useState<'stacked' | 'bar'>('stacked');
     const [customFrom, setCustomFrom] = useState('');
     const [customTo, setCustomTo] = useState('');
 
-    // Position metrics — always all-time, not filtered by time range
-    const [positionData, setPositionData] = useState<{
-        supplierOutstanding: number;
-        retailerOutstanding: number;
-        inventoryValue: number;
-    } | null>(null);
-    const [positionLoading, setPositionLoading] = useState(true);
+    const sales = useAnalyticsCollection(tenantId, 'salesOrders');
+    const online = useAnalyticsCollection(hasPlanScreen('online_orders') ? tenantId : null, 'onlineOrders');
+    const { suppliers, figures: positionData, loading: positionLoading, error: positionError } = useBusinessPosition(tenantId);
+    const purchaseOrders = useAnalyticsCollection(tenantId, 'purchaseOrders');
+    const payments = useAnalyticsCollection(tenantId, 'supplierPayments');
+    const invoices = useAnalyticsCollection(tenantId, 'supplierInvoices');
 
-    useEffect(() => {
-        if (!tenantId) return;
-        const fetchAll = async () => {
-            setLoading(true);
-            try {
-                // salesOrders: order by invoiceDate so the 500-doc window covers the most
-                // recently billed transactions, not the most recently created documents.
-                const salesSnap = await getDocs(query(
-                    getTenantCollection(db, tenantId, 'salesOrders'),
-                    orderBy('invoiceDate', 'desc'), limit(500)
-                ));
-                const b2bOrders: RawOrder[] = [];
-                const b2cOrders: RawOrder[] = [];
-                salesSnap.docs.forEach(doc => {
-                    const d = doc.data();
-                    const isB2B = d.invoiceType === 'B2B_GST';
-                    const amount = Number(d.grandTotal ?? d.netAmount ?? d.totalAmount ?? d.amount ?? 0);
-                    // Derive business date from invoiceDate (user-set); fall back to createdAt
-                    // for legacy documents that predate the invoiceDate field.
-                    const dateKey = (typeof d.invoiceDate === 'string' && d.invoiceDate)
-                        ? d.invoiceDate
-                        : (() => { const ts = d.createdAt?.toDate ? d.createdAt.toDate() : new Date(d.createdAt || Date.now()); return `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(2, '0')}-${String(ts.getDate()).padStart(2, '0')}`; })();
-                    const [y, m, day] = dateKey.split('-').map(Number);
-                    const businessDate = new Date(y, m - 1, day);
-                    const o: RawOrder = { id: doc.id, channel: isB2B ? 'B2B' : 'B2C', amount, businessDate, dateKey };
-                    if (isB2B) b2bOrders.push(o); else b2cOrders.push(o);
-                });
+    const supplierData = useMemo(() => ({
+        suppliers: suppliers.docs.map(doc => ({ ...doc.data(), id: doc.id })),
+        purchaseOrders: purchaseOrders.docs.map(doc => ({ ...doc.data(), id: doc.id })),
+        payments: payments.docs.map(doc => ({ ...doc.data(), id: doc.id })),
+        invoices: invoices.docs.map(doc => ({ ...doc.data(), id: doc.id })),
+    }) as RawSupplierCollections, [suppliers.docs, purchaseOrders.docs, payments.docs, invoices.docs]);
 
-                // onlineOrders: no invoiceDate field — createdAt is the correct business date.
-                const onlineSnap = await getDocs(query(
-                    getTenantCollection(db, tenantId, 'onlineOrders'),
-                    orderBy('createdAt', 'desc'), limit(300)
-                ));
-                const onlineOrders: RawOrder[] = onlineSnap.docs.map(doc => {
-                    const d = doc.data();
-                    const businessDate = d.createdAt?.toDate ? d.createdAt.toDate() : new Date(d.createdAt || Date.now());
-                    const dateKey = `${businessDate.getFullYear()}-${String(businessDate.getMonth() + 1).padStart(2, '0')}-${String(businessDate.getDate()).padStart(2, '0')}`;
-                    return {
-                        id: doc.id, channel: 'Online' as const,
-                        amount: Number(d.grandTotal ?? d.amount ?? 0),
-                        businessDate, dateKey
-                    };
-                });
-                setOrders([...b2bOrders, ...b2cOrders, ...onlineOrders]);
-
-                // Supplier Ledger — read live from source collections (never the
-                // cached suppliers.totalInvoiced/totalPaid fields) so Analytics can
-                // never disagree with the Supplier Ledger detail page, even if a
-                // write path somewhere hasn't refreshed that cache yet.
-                setSupplierData(await fetchSupplierLedgerCollections(db, tenantId));
-            } catch (e) {
-                console.error('Analytics fetch error', e);
-            } finally {
-                setLoading(false);
-            }
-        };
-        fetchAll();
-    }, [tenantId]);
-
-    // Fetch position metrics independently — these are balance-sheet snapshots,
-    // not affected by the time range filter.
-    useEffect(() => {
-        if (!tenantId) return;
-        const fetchPosition = async () => {
-            setPositionLoading(true);
-            try {
-                const [suppliersSnap, retailersSnap, productsSnap] = await Promise.all([
-                    getDocs(getTenantCollection(db, tenantId, 'suppliers')),
-                    getDocs(getTenantCollection(db, tenantId, 'retailers')),
-                    getDocs(getTenantCollection(db, tenantId, 'products')),
-                ]);
-
-                const supplierOutstanding = suppliersSnap.docs.reduce((s, doc) => {
-                    return s + Number(doc.data().outstandingBalance ?? 0);
-                }, 0);
-
-                // Retailer outstanding: Total Sales − Total Payments Received
-                // Uses denormalized fields on each retailer doc (kept in sync by all invoice/payment mutations).
-                const retailerOutstanding = retailersSnap.docs.reduce((s, doc) => {
-                    const d = doc.data();
-                    const sales = Number(d.totalSales ?? 0);
-                    const paid = Number(d.totalPaid ?? 0);
-                    return s + Math.max(0, sales - paid);
-                }, 0);
-
-                // Inventory value: Farmer Selling Price × Loose Pieces only
-                const inventoryValue = productsSnap.docs.reduce((s, doc) => {
-                    const d = doc.data();
-                    const loose = Number(d.loosePieces ?? 0);
-                    return s + loose * Number(d.sellingPrice ?? 0);
-                }, 0);
-
-                setPositionData({ supplierOutstanding, retailerOutstanding, inventoryValue });
-            } catch (e) {
-                console.error('Position fetch error', e);
-            } finally {
-                setPositionLoading(false);
-            }
-        };
-        fetchPosition();
-    }, [tenantId]);
-
-    // ── Time range window — the one filtering engine every widget on this page uses ──
-    const { rangeFrom, rangeTo } = useMemo(() => {
-        if (timeRange === 'custom') {
-            const from = customFrom ? new Date(customFrom) : new Date(0);
-            const to   = customTo   ? new Date(customTo + 'T23:59:59') : new Date();
-            return { rangeFrom: from, rangeTo: to };
+    const orders = useMemo(() => {
+        const orders: RawOrder[] = [];
+        for (const doc of sales.docs) {
+            const bill = resolveSalesBill(doc.id, doc.data());
+            if (bill) orders.push({ id: bill.orderId, channel: bill.channel === 'sale_b2b' ? 'B2B' : 'B2C', amount: bill.billAmount, dateKey: bill.date });
         }
-        const now = new Date();
-        const cuts: Record<Exclude<TimeRange,'custom'>, Date> = {
-            today:   new Date(now.getFullYear(), now.getMonth(), now.getDate()),
-            week:    (() => { const d = new Date(now); d.setDate(now.getDate() - ((now.getDay() || 7) - 1)); d.setHours(0,0,0,0); return d; })(),
-            month:   new Date(now.getFullYear(), now.getMonth(), 1),
-            quarter: new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1),
-            all:     new Date(0),
-        };
-        return { rangeFrom: cuts[timeRange as Exclude<TimeRange,'custom'>], rangeTo: now };
-    }, [timeRange, customFrom, customTo]);
+        for (const doc of online.docs) {
+            const order = doc.data();
+            const dateKey = erpRecordDate(order.createdAt);
+            if (dateKey && isLiveSalesOrder(order)) {
+                orders.push({ id: doc.id, channel: 'Online', amount: resolveOnlineAmount(order), dateKey });
+            }
+        }
+        return orders;
+    }, [sales.docs, online.docs]);
 
-    const filteredOrders = useMemo(() => {
-        return orders.filter(o => o.businessDate >= rangeFrom && o.businessDate <= rangeTo);
-    }, [orders, rangeFrom, rangeTo]);
+    const today = erpDateKey();
+    const [year, month] = today.split('-').map(Number);
+    const rangeFrom = {
+        today,
+        week: erpWeekStart(today),
+        month: today.slice(0, 7) + '-01',
+        quarter: year + '-' + String(Math.floor((month - 1) / 3) * 3 + 1).padStart(2, '0') + '-01',
+        all: '',
+        custom: customFrom,
+    }[timeRange];
+    const rangeTo = (timeRange === 'custom' && customTo) || today;
+    const filteredOrders = useMemo(() => orders.filter(o => o.dateKey >= rangeFrom && o.dateKey <= rangeTo), [orders, rangeFrom, rangeTo]);
+
+    const salesLoading = sales.loading || online.loading;
+    const supplierLoading = suppliers.loading || purchaseOrders.loading || payments.loading || invoices.loading;
+    const salesError = sales.error || online.error;
+    const supplierError = suppliers.error || purchaseOrders.error || payments.error || invoices.error;
 
     // ── Compute metrics ──
     const metrics = useMemo(() => {
@@ -208,7 +121,7 @@ export function AnalyticsPage() {
         const dailyMap = new Map<string, { date: string; isoDate: string; B2B: number; B2C: number; Online: number }>();
         filteredOrders.forEach(o => {
             const isoDate = o.dateKey;
-            const label = o.businessDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+            const label = new Date(isoDate + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
             if (!dailyMap.has(isoDate)) dailyMap.set(isoDate, { date: label, isoDate, B2B: 0, B2C: 0, Online: 0 });
             const day = dailyMap.get(isoDate)!;
             day[o.channel] += o.amount;
@@ -220,21 +133,15 @@ export function AnalyticsPage() {
 
     // ── Supplier metrics — same {rangeFrom, rangeTo} window as every other widget ──
     const supplierMetrics = useMemo(() => {
-        const empty = {
-            supplierCount: 0, totalPurchases: 0, totalInvoiceCount: 0, totalPOCount: 0,
-            totalOutstanding: 0, totalPaid: 0, avgPurchaseValue: 0, avgOutstanding: 0,
-            topSuppliers: [] as { name: string; purchases: number }[],
-            topOutstanding: [] as { name: string; outstanding: number }[],
-            recentSuppliers: [] as { name: string; createdAt: number }[],
-            trend: [] as { date: string; isoDate: string; purchases: number; payments: number }[],
-        };
-        if (!supplierData) return empty;
         const { suppliers, purchaseOrders, payments, invoices } = supplierData;
-        const inRange = (ms: number) => ms >= rangeFrom.getTime() && ms <= rangeTo.getTime();
+        const inRange = (value: unknown) => {
+            const date = erpRecordDate(value);
+            return date !== null && date >= rangeFrom && date <= rangeTo;
+        };
 
-        const posInRange = purchaseOrders.filter(po => inRange(docDateMs(poDateVal(po))));
-        const invsInRange = invoices.filter(inv => inRange(docDateMs(invDateVal(inv))));
-        const pmtsInRange = payments.filter(p => inRange(docDateMs(pmtDateVal(p))));
+        const posInRange = purchaseOrders.filter(po => inRange(poDateVal(po)));
+        const invsInRange = invoices.filter(inv => inRange(invDateVal(inv)));
+        const pmtsInRange = payments.filter(p => inRange(pmtDateVal(p)));
 
         const poTotal = posInRange.reduce((s, p) => s + poAmount(p), 0);
         const invTotal = invsInRange.reduce((s, i) => s + invAmount(i), 0);
@@ -297,17 +204,16 @@ export function AnalyticsPage() {
 
         // Purchase & Payment trend — same daily-bucket shape as the Channel Revenue Timeline.
         const dailyMap = new Map<string, { date: string; isoDate: string; purchases: number; payments: number }>();
-        const bump = (ms: number, key: 'purchases' | 'payments', amount: number) => {
-            if (!ms) return;
-            const d = new Date(ms);
-            const isoDate = d.toISOString().split('T')[0];
-            const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+        const bump = (date: unknown, key: 'purchases' | 'payments', amount: number) => {
+            const isoDate = erpRecordDate(date);
+            if (!isoDate) return;
+            const label = new Date(isoDate + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
             if (!dailyMap.has(isoDate)) dailyMap.set(isoDate, { date: label, isoDate, purchases: 0, payments: 0 });
             dailyMap.get(isoDate)![key] += amount;
         };
-        posInRange.forEach(po => bump(docDateMs(poDateVal(po)), 'purchases', poAmount(po)));
-        invsInRange.forEach(inv => bump(docDateMs(invDateVal(inv)), 'purchases', invAmount(inv)));
-        pmtsInRange.forEach(p => bump(docDateMs(pmtDateVal(p)), 'payments', pmtAmount(p)));
+        posInRange.forEach(po => bump(poDateVal(po), 'purchases', poAmount(po)));
+        invsInRange.forEach(inv => bump(invDateVal(inv), 'purchases', invAmount(inv)));
+        pmtsInRange.forEach(p => bump(pmtDateVal(p), 'payments', pmtAmount(p)));
         const trend = Array.from(dailyMap.values()).sort((a, b) => a.isoDate.localeCompare(b.isoDate));
 
         return {
@@ -321,9 +227,7 @@ export function AnalyticsPage() {
         return <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--danger)' }}>Access Denied.</div>;
     }
 
-    const netPosition = positionData
-        ? positionData.retailerOutstanding + positionData.inventoryValue - positionData.supplierOutstanding
-        : 0;
+    const netPosition = positionData.netPosition;
 
     const KpiCard = ({ label, value, sub, icon: Icon, border, bg }: any) => (
         <div className="glass-panel" style={{ padding: '1.25rem 1.5rem', borderLeft: `4px solid ${border}`, background: bg, overflow: 'hidden' }}>
@@ -378,7 +282,7 @@ export function AnalyticsPage() {
                 <h2 style={{ fontSize: '0.8rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                     <Scale size={16} /> Current Position &nbsp;<span style={{ fontWeight: 400, fontSize: '0.72rem', color: 'var(--text-tertiary)', textTransform: 'none', letterSpacing: 0 }}>Balance-sheet snapshot · All time</span>
                 </h2>
-                {positionLoading ? (
+                {positionError ? <p role="alert">Business position figures couldn’t be loaded.</p> : positionLoading ? (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
                         {[0, 1, 2, 3].map(i => (
                             <div key={i} className="glass-panel" style={{ padding: '1.25rem 1.5rem', height: '100px', opacity: 0.5, borderLeft: '4px solid var(--surface-border)' }} />
@@ -388,7 +292,7 @@ export function AnalyticsPage() {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
                         <KpiCard
                             label="Supplier Outstanding"
-                            value={fmtINR(positionData?.supplierOutstanding ?? 0)}
+                            value={'₹' + formatRupees(positionData.supplierOutstanding)}
                             sub="Total payable to suppliers"
                             icon={Truck}
                             border="#ef4444"
@@ -396,15 +300,15 @@ export function AnalyticsPage() {
                         />
                         <KpiCard
                             label="Retailer Outstanding"
-                            value={fmtINR(positionData?.retailerOutstanding ?? 0)}
-                            sub="Total receivable from retailers"
+                            value={'₹' + formatRupees(positionData.retailerOutstanding)}
+                            sub={positionData.unassignedDue ? `Includes ₹${formatRupees(positionData.unassignedDue)} in unmatched POS bills` : 'Total due from customers'}
                             icon={Building2}
                             border="#f97316"
                             bg="rgba(249,115,22,0.07)"
                         />
                         <KpiCard
                             label="Inventory Value"
-                            value={fmtINR(positionData?.inventoryValue ?? 0)}
+                            value={'₹' + formatRupees(positionData.inventoryValue)}
                             sub="Loose pcs × farmer selling price"
                             icon={Archive}
                             border="#8b5cf6"
@@ -412,8 +316,8 @@ export function AnalyticsPage() {
                         />
                         <KpiCard
                             label="Net Position"
-                            value={fmtINR(netPosition)}
-                            sub={netPosition >= 0 ? 'Healthy — assets exceed liabilities' : 'Liability exceeds assets'}
+                            value={'₹' + formatRupees(netPosition)}
+                            sub="Receivables + inventory − supplier dues"
                             icon={Scale}
                             border={netPosition >= 0 ? '#10b981' : '#ef4444'}
                             bg={netPosition >= 0 ? 'rgba(16,185,129,0.07)' : 'rgba(239,68,68,0.07)'}
@@ -422,7 +326,7 @@ export function AnalyticsPage() {
                 )}
             </div>
 
-            {loading ? (
+            {salesError ? <p role="alert">Channel sales figures couldn’t be loaded.</p> : salesLoading ? (
                 <div style={{ display: 'flex', justifyContent: 'center', padding: '5rem', gap: '1rem', color: 'var(--text-tertiary)', alignItems: 'center' }}>
                     <Activity className="animate-spin" size={28} style={{ color: 'var(--primary-light)' }} />
                     Aggregating multi-channel data...
@@ -596,7 +500,11 @@ export function AnalyticsPage() {
                         </div>
                     </div>
 
-                    {/* Supplier Ledger Analytics */}
+                </>
+            )}
+            {supplierError ? <p role="alert">Supplier ledger figures couldn’t be loaded.</p> : supplierLoading ? (
+                <p role="status">Loading supplier ledger figures…</p>
+            ) : (
                     <div style={{ marginTop: '2rem' }}>
                         <h2 style={{ fontSize: '1.3rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.4rem' }}>
                             <Truck size={22} color="var(--primary-light)" /> Supplier Ledger Analytics
@@ -711,7 +619,6 @@ export function AnalyticsPage() {
                             )}
                         </div>
                     </div>
-                </>
             )}
         </div>
     );

@@ -57,13 +57,11 @@ the history event in the same batch. Reusable custom choices live in
 The app listens to dealer, note, custom status and status-history documents, so
 admin edits and removals appear in open dealer screens. Use `active: false` to
 hide a dealer while retaining its visit and status history. The web Sales Team
-CRUD, status filters, and CSV/Excel exports are separate web work.
+pages provide admin CRUD, status filters and CSV exports. The web sales portal
+also queries only the signed-in executive's dealers and records status changes.
 
-Before the owner-scoped `firestore.rules` in this change are deployed, the web
-sales portal must query active dealers with `createdBy == signed-in UID` and
-dealer notes with `salesExecutiveId == signed-in UID`. Its current unscoped
-queries will otherwise be denied. Updated mobile builds must also reach users
-before those rules are enabled.
+Release updated mobile and web clients before enabling the owner-scoped
+`firestore.rules`; older clients with unscoped dealer queries will be denied.
 
 ## Layout
 
@@ -119,6 +117,16 @@ Error: The method 'isA' isn't defined for the type 'Object'.
 Do not widen that constraint without checking `flutter build web` still passes.
 
 ## Building for release
+
+GitHub Actions has a **Sales App APK** workflow. It runs when the sales app or
+workflow changes are pushed to `main` or `feat/courier-automation-uat`, and can
+also be started from the Actions tab. Download `app-release.apk` from the run's
+`sales-app-apk-<run number>` artifact. The artifact is kept for 30 days.
+
+The workflow uses the release keystore when all four repository secrets are
+present: `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and
+`KEY_PASSWORD`. Without them it uses debug signing, so the APK is installable
+for testing but cannot update an install signed with another key.
 
 Release signing reads `android/key.properties`, exactly like `../mobile`:
 

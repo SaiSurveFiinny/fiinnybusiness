@@ -1,8 +1,10 @@
-import { useState, useEffect, useMemo } from 'react';
-import { getDocs, query, orderBy, where, Timestamp } from 'firebase/firestore';
-import { db } from '../firebase';
+import { useState, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
+import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
+import { useBusinessPosition } from '../hooks/useBusinessPosition';
+import { erpDateKey, erpRecordDate, erpWeekStart, shiftCalendarDay } from '../utils/dateRanges';
+import { resolveSalesBill } from '../utils/salesReport';
+import { salesFigures } from '../utils/billFigures';
 import { fmtINR } from '../utils/gstCalculator';
 import {
     TrendingUp, TrendingDown, Download, Loader2, Calendar, BarChart3,
@@ -22,30 +24,21 @@ const PERIOD_LABELS: { key: Period; label: string }[] = [
     { key: 'custom',     label: 'Custom' },
 ];
 
-function toStr(d: Date) { return d.toISOString().slice(0, 10); }
-
 function getDateRange(period: Period, customFrom: string, customTo: string): [string, string] {
-    const now = new Date();
-    const todayStr = toStr(now);
+    const today = erpDateKey();
     switch (period) {
-        case 'today':
-            return [todayStr, todayStr];
+        case 'today': return [today, today];
         case 'yesterday': {
-            const y = new Date(now); y.setDate(y.getDate() - 1);
-            const s = toStr(y); return [s, s];
+            const day = shiftCalendarDay(today, -1);
+            return [day, day];
         }
-        case 'this_week': {
-            const d = new Date(now); d.setDate(d.getDate() - d.getDay()); // Sun
-            return [toStr(d), todayStr];
-        }
-        case 'this_month':
-            return [toStr(new Date(now.getFullYear(), now.getMonth(), 1)), todayStr];
+        case 'this_week': return [erpWeekStart(today), today];
+        case 'this_month': return [today.slice(0, 7) + '-01', today];
         case 'this_fy': {
-            const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-            return [toStr(new Date(fyYear, 3, 1)), todayStr]; // Apr 1
+            const [year, month] = today.split('-').map(Number);
+            return [String(month >= 4 ? year : year - 1) + '-04-01', today];
         }
-        case 'custom':
-            return customFrom && customTo ? [customFrom, customTo] : [todayStr, todayStr];
+        case 'custom': return customFrom && customTo ? [customFrom, customTo] : [today, today];
     }
 }
 
@@ -56,12 +49,6 @@ function periodLabel(period: Period, from: string, to: string): string {
 
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
-interface Order {
-    id: string; netAmount: number; grandTotal: number; taxableValue: number;
-    totalTax: number; cgst: number; sgst: number; invoiceDate: string;
-    status: string; paymentMethod: string; lineItems?: any[];
-    retailerName?: string; orderNumber?: string;
-}
 interface Expense { id: string; amount: number; category: string; date: string; description: string; }
 interface Purchase { id: string; totalAmount: number; invoiceDate: string; supplierName?: string; invoiceNumber?: string; }
 
@@ -69,53 +56,65 @@ type ReportTab = 'summary' | 'pl' | 'balance' | 'daybook';
 
 export default function FinancialReportsPage() {
     const { tenantId } = useAuth();
-    const today = new Date();
+    const today = erpDateKey();
 
     const [tab, setTab] = useState<ReportTab>('summary');
     const [period, setPeriod] = useState<Period>('this_month');
-    const [customFrom, setCustomFrom] = useState(toStr(new Date(today.getFullYear(), today.getMonth(), 1)));
-    const [customTo, setCustomTo]     = useState(toStr(today));
+    const [customFrom, setCustomFrom] = useState(today.slice(0, 7) + '-01');
+    const [customTo, setCustomTo]     = useState(today);
 
-    const [orders, setOrders]     = useState<Order[]>([]);
-    const [expenses, setExpenses] = useState<Expense[]>([]);
-    const [purchases, setPurchases] = useState<Purchase[]>([]);
-    const [loading, setLoading]   = useState(true);
+    const position = useBusinessPosition(tab === 'balance' ? tenantId : null);
+    const positionRows = [
+        ['Customer receivables', position.figures.retailerOutstanding],
+        ['Inventory value at selling price', position.figures.inventoryValue],
+        ['Supplier dues', position.figures.supplierOutstanding],
+        ['Net position', position.figures.netPosition],
+    ] as const;
 
     const [from, to] = getDateRange(period, customFrom, customTo);
+    const sales = useAnalyticsCollection(tenantId, 'salesOrders');
+    const expenseRecords = useAnalyticsCollection(tenantId, 'expenses');
+    const purchaseRecords = useAnalyticsCollection(tenantId, 'supplierInvoices');
+    const loading = tab === 'balance' ? position.loading : sales.loading || expenseRecords.loading || purchaseRecords.loading;
+    const error = tab === 'balance' ? position.error : sales.error || expenseRecords.error || purchaseRecords.error;
 
-    useEffect(() => {
-        if (!tenantId) return;
-        setLoading(true);
-        Promise.all([
-            getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('invoiceDate', 'asc'))),
-            getDocs(query(getTenantCollection(db, tenantId, 'expenses'), orderBy('date', 'asc'))).catch(() => ({ docs: [] as any[] })),
-            getDocs(query(getTenantCollection(db, tenantId, 'supplierInvoices'), orderBy('invoiceDate', 'asc'))).catch(() => ({ docs: [] as any[] })),
-        ]).then(([orderSnap, expSnap, purchSnap]) => {
-            setOrders((orderSnap.docs.map(d => ({ id: d.id, ...d.data() })) as Order[])
-                .filter(o => o.invoiceDate >= from && o.invoiceDate <= to));
-            setExpenses(((expSnap as any).docs.map((d: any) => ({ id: d.id, ...d.data() })) as Expense[])
-                .filter(e => e.date >= from && e.date <= to));
-            setPurchases(((purchSnap as any).docs.map((d: any) => ({ id: d.id, ...d.data() })) as Purchase[])
-                .filter(p => p.invoiceDate >= from && p.invoiceDate <= to));
-        }).catch(console.error).finally(() => setLoading(false));
-    }, [tenantId, from, to]);
+    const orders = useMemo(() => sales.docs.flatMap(doc => {
+        const raw = doc.data();
+        const bill = resolveSalesBill(doc.id, raw);
+        if (!bill || bill.date < from || bill.date > to) return [];
+        const tax = salesFigures(raw);
+        return [{ ...bill, taxable: tax.taxable, tax: tax.totalTax }];
+    }), [sales.docs, from, to]);
+
+    const expenses = useMemo(() => expenseRecords.docs.flatMap(doc => {
+        const raw = doc.data();
+        const date = erpRecordDate(raw.date) ?? erpRecordDate(raw.createdAt);
+        if (!date || date < from || date > to) return [];
+        return [{ ...raw, id: doc.id, date, amount: Number(raw.amount) || 0 } as Expense];
+    }), [expenseRecords.docs, from, to]);
+
+    const purchases = useMemo(() => purchaseRecords.docs.flatMap(doc => {
+        const raw = doc.data();
+        const date = erpRecordDate(raw.invoiceDate) ?? erpRecordDate(raw.createdAt);
+        if (!date || date < from || date > to) return [];
+        return [{ ...raw, id: doc.id, invoiceDate: date, totalAmount: Number(raw.netAmount ?? raw.totalAmount) || 0 } as Purchase];
+    }), [purchaseRecords.docs, from, to]);
 
     // ── Derived metrics ──────────────────────────────────────────────────────
     const metrics = useMemo(() => {
-        const validOrders  = orders.filter(o => o.status !== 'cancelled');
-        const totalSales   = validOrders.reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0);
-        const totalTaxable = validOrders.reduce((s, o) => s + (o.taxableValue || 0), 0);
-        const totalGst     = validOrders.reduce((s, o) => s + (o.totalTax || 0), 0);
+        const totalSales   = orders.reduce((s, o) => s + o.billAmount, 0);
+        const totalTaxable = orders.reduce((s, o) => s + o.taxable, 0);
+        const totalGst     = orders.reduce((s, o) => s + o.tax, 0);
         const totalExpenses = expenses.reduce((s, e) => s + (e.amount || 0), 0);
         const totalPurchases = purchases.reduce((s, p) => s + (p.totalAmount || 0), 0);
 
-        const cashIn  = validOrders.filter(o => o.paymentMethod === 'Cash' || !o.paymentMethod).reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0);
+        const cashIn  = orders.filter(o => o.paymentMode?.trim().toLowerCase() === 'cash').reduce((s, o) => s + o.amountPaid, 0);
         const cashOut = expenses.reduce((s, e) => s + (e.amount || 0), 0);
-        const paymentsReceived = validOrders.filter(o => o.status === 'paid' || o.paymentMethod !== 'Khata').reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0);
-        const paymentsMade = totalPurchases + totalExpenses;
+        const paymentsReceived = orders.reduce((s, o) => s + o.amountPaid, 0);
+        const purchasesAndExpenses = totalPurchases + totalExpenses;
 
-        const grossProfit = totalSales - totalPurchases - totalExpenses;
-        const netProfit   = grossProfit - totalGst;
+        const billedLessCosts = totalSales - totalPurchases - totalExpenses;
+        const billedLessTaxAndCosts   = billedLessCosts - totalGst;
 
         const expByCategory: Record<string, number> = {};
         for (const e of expenses) {
@@ -124,17 +123,17 @@ export default function FinancialReportsPage() {
 
         return {
             totalSales, totalTaxable, totalGst, totalExpenses, totalPurchases,
-            cashIn, cashOut, paymentsReceived, paymentsMade,
-            grossProfit, netProfit, expByCategory,
-            orderCount: validOrders.length,
+            cashIn, cashOut, paymentsReceived, purchasesAndExpenses,
+            billedLessCosts, billedLessTaxAndCosts, expByCategory,
+            orderCount: orders.length,
         };
     }, [orders, expenses, purchases]);
 
     // ── Day Book entries ────────────────────────────────────────────────────
     const dayBook = useMemo(() => {
         const entries: { date: string; description: string; debit: number; credit: number; type: string; ref: string }[] = [];
-        for (const o of orders.filter(o => o.status !== 'cancelled')) {
-            entries.push({ date: o.invoiceDate, description: `Sale — ${o.retailerName || 'Customer'}`, debit: 0, credit: o.grandTotal || o.netAmount || 0, type: 'sale', ref: o.orderNumber || o.id });
+        for (const o of orders) {
+            entries.push({ date: o.date, description: `Sale — ${o.customerName}`, debit: 0, credit: o.billAmount, type: 'sale', ref: o.billNumber });
         }
         for (const p of purchases) {
             entries.push({ date: p.invoiceDate, description: `Purchase — ${p.supplierName || 'Supplier'}`, debit: p.totalAmount || 0, credit: 0, type: 'purchase', ref: p.invoiceNumber || p.id });
@@ -160,38 +159,29 @@ export default function FinancialReportsPage() {
                 ['Total Expenses', String(metrics.totalExpenses)],
                 ['Cash In', String(metrics.cashIn)],
                 ['Cash Out', String(metrics.cashOut)],
-                ['Payments Received', String(metrics.paymentsReceived)],
-                ['Payments Made', String(metrics.paymentsMade)],
-                ['Gross Profit', String(metrics.grossProfit)],
-                ['Net Profit', String(metrics.netProfit)],
+                ['Payments on Selected Bills', String(metrics.paymentsReceived)],
+                ['Purchases and Expenses', String(metrics.purchasesAndExpenses)],
+                ['Billed less purchases and expenses', String(metrics.billedLessCosts)],
+                ['Billed less sales GST, purchases and expenses', String(metrics.billedLessTaxAndCosts)],
             ];
         } else if (tab === 'pl') {
             rows = [
-                [`P&L Statement — ${periodStr}`], [''],
+                [`Sales and Expenses — ${periodStr}`], [''],
                 ['INCOME', ''], ['Total Revenue', String(metrics.totalSales)],
                 ['  Taxable (Ex-GST)', String(metrics.totalTaxable)],
-                ['  GST Collected', String(metrics.totalGst)], [''],
+                ['  GST on Sales', String(metrics.totalGst)], [''],
                 ['EXPENSES', ''],
                 ...Object.entries(metrics.expByCategory).map(([k, v]) => [k, String(v)]),
                 ['Total Expenses', String(metrics.totalExpenses)], [''],
-                ['Gross Profit', String(metrics.grossProfit)],
-                ['Net Profit', String(metrics.netProfit)],
+                ['Billed less purchases and expenses', String(metrics.billedLessCosts)],
+                ['Billed less sales GST, purchases and expenses', String(metrics.billedLessTaxAndCosts)],
             ];
         } else if (tab === 'daybook') {
             rows = [['Date', 'Description', 'Ref', 'Debit', 'Credit', 'Balance'],
                 ...dayBook.map(e => [e.date, e.description, e.ref, String(e.debit), String(e.credit), String(e.balance)])];
         } else if (tab === 'balance') {
-            rows = [
-                [`Balance Sheet — ${periodStr}`], [''],
-                ['ASSETS', ''],
-                ['Accounts Receivable', String(orders.filter(o => o.status !== 'paid').reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0))],
-                ['Cash Received', String(orders.filter(o => o.status === 'paid').reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0))],
-                ['TOTAL ASSETS', String(metrics.totalSales)], [''],
-                ['LIABILITIES & EQUITY', ''],
-                ['GST Payable', String(metrics.totalGst)],
-                ['Accounts Payable', String(metrics.totalExpenses)],
-                ['Net Profit', String(metrics.netProfit)],
-            ];
+            rows = [['Business Position — Current balances'], ['Metric', 'Amount'],
+                ...positionRows.map(([name, value]) => [name, String(value)])];
         }
         const blob = new Blob(['﻿' + rows.map(r => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8' });
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
@@ -205,7 +195,7 @@ export default function FinancialReportsPage() {
         </button>
     );
 
-    const profitColor = metrics.netProfit >= 0 ? '#10b981' : '#ef4444';
+    const periodResultColor = metrics.billedLessTaxAndCosts >= 0 ? '#10b981' : '#ef4444';
     const label = periodLabel(period, from, to);
 
     return (
@@ -217,9 +207,9 @@ export default function FinancialReportsPage() {
                     <h1 className="primary-gradient-text" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                         <BarChart3 size={32} /> Financial Reports
                     </h1>
-                    <p style={{ color: 'var(--text-secondary)', marginTop: '0.25rem' }}>Summary · P&L · Balance Sheet · Day Book</p>
+                    <p style={{ color: 'var(--text-secondary)', marginTop: '0.25rem' }}>Summary · Sales and Expenses · Business Position · Day Book</p>
                 </div>
-                <button onClick={exportCSV} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 1.5rem', background: 'var(--primary-light)', color: '#fff', border: 'none', borderRadius: '10px', cursor: 'pointer', fontWeight: 600, font: 'inherit' }}>
+                <button onClick={exportCSV} disabled={loading || Boolean(error)} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 1.5rem', background: 'var(--primary-light)', color: '#fff', border: 'none', borderRadius: '10px', cursor: 'pointer', fontWeight: 600, font: 'inherit' }}>
                     <Download size={17} /> Export CSV
                 </button>
             </div>
@@ -236,8 +226,8 @@ export default function FinancialReportsPage() {
                     ))}
                     <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.35rem', background: 'var(--surface-base)', borderRadius: '12px', padding: '0.2rem' }}>
                         {tabBtn('summary', 'Summary', <ArrowUpCircle size={15} />)}
-                        {tabBtn('pl', 'P&L', <TrendingUp size={15} />)}
-                        {tabBtn('balance', 'Balance Sheet', <FileText size={15} />)}
+                        {tabBtn('pl', 'Sales and Expenses', <TrendingUp size={15} />)}
+                        {tabBtn('balance', 'Business Position', <FileText size={15} />)}
                         {tabBtn('daybook', 'Day Book', <BookOpen size={15} />)}
                     </div>
                 </div>
@@ -253,7 +243,7 @@ export default function FinancialReportsPage() {
                 )}
             </div>
 
-            {loading ? (
+            {error ? <p role="alert">Financial report figures couldn’t be loaded.</p> : loading ? (
                 <div style={{ textAlign: 'center', padding: '4rem' }}><Loader2 className="animate-spin" size={36} style={{ margin: '0 auto' }} /></div>
             ) : (
                 <>
@@ -269,8 +259,8 @@ export default function FinancialReportsPage() {
                                     { label: 'Total Sales', value: metrics.totalSales, color: '#10b981', icon: <TrendingUp size={18} /> },
                                     { label: 'Total Purchases', value: metrics.totalPurchases, color: '#6366f1', icon: <ArrowDownCircle size={18} /> },
                                     { label: 'Total Expenses', value: metrics.totalExpenses, color: '#ef4444', icon: <TrendingDown size={18} /> },
-                                    { label: 'Gross Profit', value: metrics.grossProfit, color: metrics.grossProfit >= 0 ? '#10b981' : '#ef4444', icon: <BarChart3 size={18} /> },
-                                    { label: 'Net Profit', value: metrics.netProfit, color: profitColor, icon: metrics.netProfit >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
+                                    { label: 'Billed less purchases and expenses', value: metrics.billedLessCosts, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444', icon: <BarChart3 size={18} /> },
+                                    { label: 'Billed less sales GST, purchases and expenses', value: metrics.billedLessTaxAndCosts, color: periodResultColor, icon: metrics.billedLessTaxAndCosts >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
                                 ].map(s => (
                                     <div key={s.label} style={{ background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderLeft: `4px solid ${s.color}`, borderRadius: '14px', padding: '1.25rem' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: s.color, marginBottom: '0.4rem', fontSize: '0.73rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{s.icon}{s.label}</div>
@@ -284,9 +274,9 @@ export default function FinancialReportsPage() {
                                 {[
                                     { label: 'Cash In', value: metrics.cashIn, color: '#10b981', icon: <ArrowUpCircle size={18} /> },
                                     { label: 'Cash Out', value: metrics.cashOut, color: '#f59e0b', icon: <ArrowDownCircle size={18} /> },
-                                    { label: 'Payments Received', value: metrics.paymentsReceived, color: '#22c55e', icon: <ArrowUpCircle size={18} /> },
-                                    { label: 'Payments Made', value: metrics.paymentsMade, color: '#ec4899', icon: <ArrowDownCircle size={18} /> },
-                                    { label: 'GST Collected', value: metrics.totalGst, color: '#f59e0b', icon: <FileText size={18} /> },
+                                    { label: 'Payments on Selected Bills', value: metrics.paymentsReceived, color: '#22c55e', icon: <ArrowUpCircle size={18} /> },
+                                    { label: 'Purchases and Expenses', value: metrics.purchasesAndExpenses, color: '#ec4899', icon: <ArrowDownCircle size={18} /> },
+                                    { label: 'GST on Sales', value: metrics.totalGst, color: '#f59e0b', icon: <FileText size={18} /> },
                                 ].map(s => (
                                     <div key={s.label} style={{ background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderLeft: `4px solid ${s.color}`, borderRadius: '14px', padding: '1.25rem' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: s.color, marginBottom: '0.4rem', fontSize: '0.73rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{s.icon}{s.label}</div>
@@ -302,15 +292,15 @@ export default function FinancialReportsPage() {
                                         {[
                                             { label: 'Total Sales (Invoiced)', value: metrics.totalSales, color: '#10b981' },
                                             { label: '  Taxable Value (Ex-GST)', value: metrics.totalTaxable, color: undefined },
-                                            { label: '  GST Collected', value: metrics.totalGst, color: '#f59e0b' },
+                                            { label: '  GST on Sales', value: metrics.totalGst, color: '#f59e0b' },
                                             { label: 'Total Purchases', value: metrics.totalPurchases, color: '#6366f1' },
                                             { label: 'Total Expenses', value: metrics.totalExpenses, color: '#ef4444' },
-                                            { label: 'Cash In (Cash Sales)', value: metrics.cashIn, color: '#10b981' },
+                                            { label: 'Cash Payments on Selected Bills', value: metrics.cashIn, color: '#10b981' },
                                             { label: 'Cash Out (Expenses)', value: metrics.cashOut, color: '#f59e0b' },
-                                            { label: 'Payments Received', value: metrics.paymentsReceived, color: '#22c55e' },
-                                            { label: 'Payments Made', value: metrics.paymentsMade, color: '#ec4899' },
-                                            { label: 'Gross Profit', value: metrics.grossProfit, color: metrics.grossProfit >= 0 ? '#10b981' : '#ef4444' },
-                                            { label: 'Net Profit (after GST)', value: metrics.netProfit, color: profitColor },
+                                            { label: 'Payments on Selected Bills', value: metrics.paymentsReceived, color: '#22c55e' },
+                                            { label: 'Purchases and Expenses', value: metrics.purchasesAndExpenses, color: '#ec4899' },
+                                            { label: 'Billed less purchases and expenses', value: metrics.billedLessCosts, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444' },
+                                            { label: 'Billed less sales GST, purchases and expenses', value: metrics.billedLessTaxAndCosts, color: periodResultColor },
                                         ].map(({ label: l, value, color }) => (
                                             <tr key={l} style={{ borderBottom: '1px solid var(--surface-border)' }}>
                                                 <td style={{ padding: '0.65rem 1rem', color: 'var(--text-secondary)' }}>{l}</td>
@@ -323,33 +313,33 @@ export default function FinancialReportsPage() {
                         </div>
                     )}
 
-                    {/* ── P&L Tab ── */}
+                    {/* ── Sales and Expenses Tab ── */}
                     {tab === 'pl' && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: '1rem' }}>
                                 {[
                                     { label: 'Total Revenue', value: `₹${fmtINR(metrics.totalSales)}`, color: '#10b981', icon: <TrendingUp size={18} /> },
                                     { label: 'Taxable (Ex GST)', value: `₹${fmtINR(metrics.totalTaxable)}`, color: '#6366f1', icon: <BarChart3 size={18} /> },
-                                    { label: 'GST Collected', value: `₹${fmtINR(metrics.totalGst)}`, color: '#f59e0b', icon: <FileText size={18} /> },
+                                    { label: 'GST on Sales', value: `₹${fmtINR(metrics.totalGst)}`, color: '#f59e0b', icon: <FileText size={18} /> },
                                     { label: 'Total Expenses', value: `₹${fmtINR(metrics.totalExpenses)}`, color: '#ef4444', icon: <TrendingDown size={18} /> },
-                                    { label: 'Net Profit', value: `₹${fmtINR(metrics.netProfit)}`, color: profitColor, icon: metrics.netProfit >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
+                                    { label: 'Billed less sales GST, purchases and expenses', value: `₹${fmtINR(metrics.billedLessTaxAndCosts)}`, color: periodResultColor, icon: metrics.billedLessTaxAndCosts >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
                                 ].map(s => (
                                     <div key={s.label} style={{ background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderLeft: `4px solid ${s.color}`, borderRadius: '14px', padding: '1.25rem' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: s.color, marginBottom: '0.4rem', fontSize: '0.73rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{s.icon}{s.label}</div>
-                                        <div style={{ fontSize: '1.2rem', fontWeight: 800, color: s.label === 'Net Profit' ? profitColor : 'inherit' }}>{s.value}</div>
+                                        <div style={{ fontSize: '1.2rem', fontWeight: 800, color: s.label === 'Billed less sales GST, purchases and expenses' ? periodResultColor : 'inherit' }}>{s.value}</div>
                                     </div>
                                 ))}
                             </div>
                             <div style={card}>
                                 <h3 style={{ marginBottom: '1.25rem', fontWeight: 800, fontSize: '1.05rem' }}>
-                                    Profit & Loss — {label}
+                                    Sales and Expenses — {label}
                                 </h3>
                                 <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: '0.9rem' }}>
                                     <tbody>
                                         <tr style={{ background: 'hsla(152,60%,40%,0.06)' }}>
                                             <td colSpan={2} style={{ padding: '0.65rem 1rem', fontWeight: 800, fontSize: '0.82rem', textTransform: 'uppercase' as const, letterSpacing: '0.06em', color: '#10b981' }}>INCOME</td>
                                         </tr>
-                                        {[['Total Sales (Invoiced)', `₹${fmtINR(metrics.totalSales)}`], ['  Taxable Value (Ex-GST)', `₹${fmtINR(metrics.totalTaxable)}`], ['  GST Collected', `₹${fmtINR(metrics.totalGst)}`], [`  Invoices (${metrics.orderCount})`, '']].map(([k, v]) => (
+                                        {[['Total Sales (Invoiced)', `₹${fmtINR(metrics.totalSales)}`], ['  Taxable Value (Ex-GST)', `₹${fmtINR(metrics.totalTaxable)}`], ['  GST on Sales', `₹${fmtINR(metrics.totalGst)}`], [`  Invoices (${metrics.orderCount})`, '']].map(([k, v]) => (
                                             <tr key={k} style={{ borderBottom: '1px solid var(--surface-border)' }}>
                                                 <td style={{ padding: '0.65rem 1.25rem', color: 'var(--text-secondary)' }}>{k}</td>
                                                 <td style={{ padding: '0.65rem 1rem', textAlign: 'right', fontWeight: 600 }}>{v}</td>
@@ -372,15 +362,15 @@ export default function FinancialReportsPage() {
                                             <td style={{ padding: '0.65rem 1rem', textAlign: 'right', fontWeight: 700, color: '#ef4444' }}>₹{fmtINR(metrics.totalExpenses)}</td>
                                         </tr>
                                         <tr style={{ background: 'var(--surface-base)', borderTop: '3px solid var(--surface-border)' }}>
-                                            <td colSpan={2} style={{ padding: '0.65rem 1rem', fontWeight: 800, fontSize: '0.82rem', textTransform: 'uppercase' as const, letterSpacing: '0.06em', color: profitColor }}>PROFIT</td>
+                                            <td colSpan={2} style={{ padding: '0.65rem 1rem', fontWeight: 800, fontSize: '0.82rem', textTransform: 'uppercase' as const, letterSpacing: '0.06em', color: periodResultColor }}>Period totals</td>
                                         </tr>
                                         <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
-                                            <td style={{ padding: '0.65rem 1.25rem', color: 'var(--text-secondary)' }}>Gross Profit (Sales − Expenses)</td>
-                                            <td style={{ padding: '0.65rem 1rem', textAlign: 'right', fontWeight: 700, color: metrics.grossProfit >= 0 ? '#10b981' : '#ef4444' }}>₹{fmtINR(metrics.grossProfit)}</td>
+                                            <td style={{ padding: '0.65rem 1.25rem', color: 'var(--text-secondary)' }}>Billed less purchases and expenses</td>
+                                            <td style={{ padding: '0.65rem 1rem', textAlign: 'right', fontWeight: 700, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444' }}>₹{fmtINR(metrics.billedLessCosts)}</td>
                                         </tr>
-                                        <tr style={{ background: metrics.netProfit >= 0 ? 'hsla(160,84%,39%,0.08)' : 'hsla(0,84%,60%,0.08)' }}>
-                                            <td style={{ padding: '1rem 1.25rem', fontWeight: 900, fontSize: '1rem' }}>NET PROFIT (after GST)</td>
-                                            <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 900, fontSize: '1.15rem', color: profitColor }}>₹{fmtINR(metrics.netProfit)}</td>
+                                        <tr style={{ background: metrics.billedLessTaxAndCosts >= 0 ? 'hsla(160,84%,39%,0.08)' : 'hsla(0,84%,60%,0.08)' }}>
+                                            <td style={{ padding: '1rem 1.25rem', fontWeight: 900, fontSize: '1rem' }}>Billed less sales GST, purchases and expenses</td>
+                                            <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 900, fontSize: '1.15rem', color: periodResultColor }}>₹{fmtINR(metrics.billedLessTaxAndCosts)}</td>
                                         </tr>
                                     </tbody>
                                 </table>
@@ -388,54 +378,20 @@ export default function FinancialReportsPage() {
                         </div>
                     )}
 
-                    {/* ── Balance Sheet Tab ── */}
                     {tab === 'balance' && (
                         <div style={card}>
-                            <h3 style={{ marginBottom: '1.5rem', fontWeight: 800, fontSize: '1.05rem' }}>Balance Sheet — {label}</h3>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem' }}>
-                                <div>
-                                    <h4 style={{ color: '#10b981', fontWeight: 700, marginBottom: '1rem', padding: '0.5rem 0', borderBottom: '2px solid #10b981', fontSize: '0.88rem', textTransform: 'uppercase', letterSpacing: '0.06em' }}>ASSETS</h4>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: '0.9rem' }}>
-                                        <tbody>
-                                            {[
-                                                ['Current Assets', ''],
-                                                ['  Accounts Receivable (Outstanding)', `₹${fmtINR(orders.filter(o => o.status !== 'paid').reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0))}`],
-                                                ['  Cash / Bank (Received)', `₹${fmtINR(orders.filter(o => o.status === 'paid').reduce((s, o) => s + (o.grandTotal || o.netAmount || 0), 0))}`],
-                                                ['  GST Input Credit (ITC)', '₹0.00'],
-                                                ['TOTAL ASSETS', `₹${fmtINR(metrics.totalSales)}`],
-                                            ].map(([k, v], i) => (
-                                                <tr key={i} style={{ borderBottom: '1px solid var(--surface-border)', background: k.startsWith('TOTAL') || k.startsWith('Current') ? 'var(--surface-base)' : 'transparent' }}>
-                                                    <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-secondary)', fontWeight: k.startsWith('TOTAL') ? 800 : 400 }}>{k}</td>
-                                                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', fontWeight: k.startsWith('TOTAL') ? 800 : 600, color: k.startsWith('TOTAL') ? '#10b981' : 'inherit' }}>{v}</td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div>
-                                    <h4 style={{ color: '#ef4444', fontWeight: 700, marginBottom: '1rem', padding: '0.5rem 0', borderBottom: '2px solid #ef4444', fontSize: '0.88rem', textTransform: 'uppercase', letterSpacing: '0.06em' }}>LIABILITIES & EQUITY</h4>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: '0.9rem' }}>
-                                        <tbody>
-                                            {[
-                                                ['Current Liabilities', ''],
-                                                ['  GST Payable', `₹${fmtINR(metrics.totalGst)}`],
-                                                ['  Accounts Payable (Expenses)', `₹${fmtINR(metrics.totalExpenses)}`],
-                                                ['Equity', ''],
-                                                ['  Retained Earnings (Net Profit)', `₹${fmtINR(metrics.netProfit)}`],
-                                                ['TOTAL LIABILITIES + EQUITY', `₹${fmtINR(metrics.totalSales)}`],
-                                            ].map(([k, v], i) => (
-                                                <tr key={i} style={{ borderBottom: '1px solid var(--surface-border)', background: k.startsWith('TOTAL') || k === 'Current Liabilities' || k === 'Equity' ? 'var(--surface-base)' : 'transparent' }}>
-                                                    <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-secondary)', fontWeight: k.startsWith('TOTAL') ? 800 : 400 }}>{k}</td>
-                                                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', fontWeight: k.startsWith('TOTAL') ? 800 : 600, color: k.startsWith('TOTAL') ? '#ef4444' : 'inherit' }}>{v}</td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                            <div style={{ marginTop: '1.5rem', padding: '0.9rem 1rem', background: 'hsla(45,93%,47%,0.08)', borderRadius: '10px', border: '1px solid hsla(45,93%,47%,0.2)', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                                ⚠️ Simplified balance sheet based on invoice and expense data. Verify with your CA for formal accounting.
-                            </div>
+                            <h3 style={{ marginBottom: '1rem', fontWeight: 800 }}>Business Position</h3>
+                            <p style={{ marginBottom: '1rem', color: 'var(--text-secondary)' }}>Current balances from the tenant ledger and inventory.</p>
+                            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                <tbody>
+                                    {positionRows.map(([name, value]) => (
+                                        <tr key={name} style={{ borderBottom: '1px solid var(--surface-border)' }}>
+                                            <th scope="row" style={{ padding: '0.65rem', textAlign: 'left' }}>{name}</th>
+                                            <td style={{ padding: '0.65rem', textAlign: 'right' }}>₹{fmtINR(value)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
                         </div>
                     )}
 

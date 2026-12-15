@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { X, LocateFixed, CheckCircle, AlertCircle, Loader2, ChevronDown } from 'lucide-react';
 import { getUserLocation } from '../../app/utils/geolocation';
 import type { Dealer, DealerInput } from '../../app/sales/dealers/dealers-service';
-import { PREDEFINED_STATUSES, STATUS_LABELS } from '../../app/sales/dealers/dealer-status';
+import { DEALER_STATUSES, normalizeDealerStatus } from '../../app/sales/dealers/dealer-status';
 
 interface DealerFormProps {
   open: boolean;
@@ -21,7 +21,7 @@ const EMPTY: DealerInput = {
   geo: null,
   type: 'retailer',
   interest: '',
-  status: '',
+  status: 'Pitching',
 };
 
 const DEALER_TYPES = [
@@ -57,7 +57,7 @@ export default function DealerForm({ open, initial, onClose, onSubmit }: DealerF
             : null,
           type:     initial.type     ?? 'retailer',
           interest: initial.interest ?? '',
-          status:   initial.status   ?? '',
+          status:   initial.status   ?? 'Pitching',
         });
         setGeoStatus(initial.geo ? 'ok' : 'idle');
       } else {
@@ -93,6 +93,8 @@ export default function DealerForm({ open, initial, onClose, onSubmit }: DealerF
       return 'Enter a valid 10-digit phone number.';
     if (!form.address.trim()) return 'Address is required.';
     if (!form.geo) return 'Location is required. Tap "Use Current Location".';
+    if (!initial && (!normalizeDealerStatus(form.status) || normalizeDealerStatus(form.status).length > 50))
+      return 'Enter a dealer status of up to 50 characters.';
     return '';
   };
 
@@ -204,6 +206,22 @@ export default function DealerForm({ open, initial, onClose, onSubmit }: DealerF
             />
           </div>
 
+          {/* Initial status */}
+          {!isEdit && (
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                Dealer Status <span className="text-red-500">*</span>
+              </label>
+              <input list="dealer-create-statuses" maxLength={50} value={form.status ?? ''}
+                onChange={(e) => set('status', e.target.value)}
+                placeholder="Choose or type a status"
+                className="w-full rounded-xl border border-outline/30 bg-surface-container-low px-4 py-3 text-sm text-on-surface" />
+              <datalist id="dealer-create-statuses">
+                {DEALER_STATUSES.map((choice) => <option key={choice} value={choice} />)}
+              </datalist>
+            </div>
+          )}
+
           {/* Location */}
           <div>
             <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
@@ -260,26 +278,6 @@ export default function DealerForm({ open, initial, onClose, onSubmit }: DealerF
                   {t.label}
                 </button>
               ))}
-            </div>
-          </div>
-
-          {/* Dealer Status */}
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              Status <span className="text-outline font-normal normal-case">(optional)</span>
-            </label>
-            <div className="relative">
-              <select
-                value={form.status ?? ''}
-                onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
-                className="w-full appearance-none rounded-xl border border-outline/30 bg-surface-container-low px-4 py-3 pr-10 text-sm text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-              >
-                <option value="">— Select status —</option>
-                {PREDEFINED_STATUSES.map((s) => (
-                  <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
             </div>
           </div>
 

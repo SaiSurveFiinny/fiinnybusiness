@@ -600,13 +600,9 @@ class _MarketplaceScreenState extends ConsumerState<MarketplaceScreen> {
       userLocation: userLocation,
     );
 
-    if (state.isLoading && state.products.isEmpty) {
-      // Skeleton grid instead of a lone spinner — the page keeps its shape
-      // while loading, which reads as fast even when the network isn't.
-      return const ShimmerProductGrid(itemCount: 9);
-    }
+    final initialLoading = state.isLoading && products.isEmpty;
 
-    if (state.error != null && products.isEmpty) {
+    if (!initialLoading && state.error != null && products.isEmpty) {
       return ErrorView(
         message: state.error!,
         onRetry: () =>
@@ -614,7 +610,7 @@ class _MarketplaceScreenState extends ConsumerState<MarketplaceScreen> {
       );
     }
 
-    if (products.isEmpty) {
+    if (!initialLoading && products.isEmpty) {
       final seller = state.seller;
       if (seller != null && state.category == null && state.searchQuery.isEmpty) {
         // The scoped store genuinely has nothing listed — offer the way out,
@@ -644,33 +640,53 @@ class _MarketplaceScreenState extends ConsumerState<MarketplaceScreen> {
       );
     }
 
-    return GridView.builder(
-      controller: _scrollController,
-      padding: const EdgeInsets.all(12),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        // A little taller than before (was 0.54) so the Buy Now button on the
-        // photo leaves room for the product picture.
-        childAspectRatio: 0.5,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-      ),
-      itemCount: products.length + (state.isLoadingMore ? 3 : 0),
-      itemBuilder: (context, index) {
-        if (index >= products.length) {
-          return const ShimmerProductCard();
-        }
-        final product = products[index];
-        return ProductCard(
-          product: product,
-          onTap: () => context.push('/product/${product.id}'),
-          onAddToCart: canQuickBuy(product)
-              ? () => quickAddToCart(context, ref, product)
-              : null,
-          onBuyNow: canQuickBuy(product)
-              ? () => quickBuyNow(context, ref, product)
-              : null,
-          buyNowLabel: needsSizeChoice(product) ? 'Choose size' : 'Buy Now',
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const padding = 12.0;
+        const gap = 10.0;
+        const minCardWidth = 92.0;
+        final contentWidth = constraints.maxWidth - 2 * padding;
+        final columns = ((contentWidth + gap) / (minCardWidth + gap))
+            .floor()
+            .clamp(2, constraints.maxWidth < 600 ? 3 : 5);
+        final cardWidth = (contentWidth - gap * (columns - 1)) / columns;
+        final extraTextHeight =
+            (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 70) * 6;
+        final orderFooterHeight = initialLoading || products.any(canQuickBuy)
+            ? ProductCard.orderFooterExtent
+            : 0.0;
+        return GridView.builder(
+          controller: _scrollController,
+          physics: initialLoading ? const NeverScrollableScrollPhysics() : null,
+          padding: const EdgeInsets.all(padding),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisExtent: cardWidth + 100 + extraTextHeight + orderFooterHeight,
+            crossAxisSpacing: gap,
+            mainAxisSpacing: gap,
+          ),
+          itemCount: initialLoading
+              ? columns * 3
+              : products.length + (state.isLoadingMore ? columns : 0),
+          itemBuilder: (context, index) {
+            if (index >= products.length) {
+              return const ShimmerProductCard();
+            }
+            final product = products[index];
+            final canOrder = canQuickBuy(product);
+            return ProductCard(
+              key: ValueKey(product.id),
+              product: product,
+              onTap: () => context.push('/product/${product.id}'),
+              onAddToCart: canOrder
+                  ? () => quickAddToCart(this.context, ref, product)
+                  : null,
+              onBuyNow: canOrder
+                  ? () => quickBuyNow(this.context, ref, product)
+                  : null,
+              buyNowLabel: needsSizeChoice(product) ? 'Choose size' : 'Buy Now',
+            );
+          },
         );
       },
     );

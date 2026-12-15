@@ -1,4 +1,3 @@
-import '../data/quick_buy.dart';
 import 'dart:async';
 import 'dart:math';
 
@@ -22,6 +21,7 @@ import '../../../core/widgets/product_card.dart';
 import '../../../core/widgets/section_header.dart';
 import '../../../core/widgets/shimmer_product_card.dart';
 import '../../notifications/notifications.dart';
+import '../data/quick_buy.dart';
 import '../providers/marketplace_provider.dart';
 import '../../hubs/widgets/shop_by_crop_section.dart';
 import '../../reels/providers/reels_provider.dart';
@@ -1155,29 +1155,42 @@ class _TopDealsRail extends ConsumerWidget {
 /// lazy ListView means the first time it actually scrolls into view — a
 /// product sitting off the right edge is not counted until the shopper
 /// reaches it. Dedup + batching live in ProductAnalyticsService.
-class _ProductRail extends StatelessWidget {
+class _ProductRail extends ConsumerWidget {
   final List<CatalogModel> products;
 
   const _ProductRail({required this.products});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final extraTextHeight =
+        (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 70) * 6;
+    final orderFooterHeight =
+        products.any(canQuickBuy) ? ProductCard.orderFooterExtent : 0.0;
     return SizedBox(
-      height: 250,
+      height: 238.0 + extraTextHeight + orderFooterHeight,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(vertical: 4),
         itemCount: products.length,
         separatorBuilder: (_, _) => const SizedBox(width: 12),
-        itemBuilder: (_, i) => SizedBox(
-          width: 160,
-          child: _TrackedProductCard(
-            product: products[i],
-            // 1-based, matching web's trackProductImpression(p.id, index + 1)
-            // so positionSum/avg-position means the same thing on both.
-            position: i + 1,
-          ),
-        ),
+        itemBuilder: (_, i) {
+          final product = products[i];
+          final canOrder = canQuickBuy(product);
+          return SizedBox(
+            key: ValueKey(product.id),
+            width: 160,
+            child: _TrackedProductCard(
+              product: product,
+              // 1-based, matching web's trackProductImpression(p.id, index + 1)
+              // so positionSum/avg-position means the same thing on both.
+              position: i + 1,
+              onAddToCart:
+                  canOrder ? () => quickAddToCart(context, ref, product) : null,
+              onBuyNow:
+                  canOrder ? () => quickBuyNow(context, ref, product) : null,
+            ),
+          );
+        },
       ),
     );
   }
@@ -1188,17 +1201,24 @@ class _ProductRail extends StatelessWidget {
 /// Stateful purely so the report fires once per mounted card in initState
 /// rather than on every rebuild; the service also dedups per session, so a
 /// rebuild or a scroll back and forth cannot double-count.
-class _TrackedProductCard extends ConsumerStatefulWidget {
+class _TrackedProductCard extends StatefulWidget {
   final CatalogModel product;
   final int position;
+  final Future<void> Function()? onAddToCart;
+  final Future<void> Function()? onBuyNow;
 
-  const _TrackedProductCard({required this.product, required this.position});
+  const _TrackedProductCard({
+    required this.product,
+    required this.position,
+    required this.onAddToCart,
+    required this.onBuyNow,
+  });
 
   @override
-  ConsumerState<_TrackedProductCard> createState() => _TrackedProductCardState();
+  State<_TrackedProductCard> createState() => _TrackedProductCardState();
 }
 
-class _TrackedProductCardState extends ConsumerState<_TrackedProductCard> {
+class _TrackedProductCardState extends State<_TrackedProductCard> {
   @override
   void initState() {
     super.initState();
@@ -1212,8 +1232,8 @@ class _TrackedProductCardState extends ConsumerState<_TrackedProductCard> {
     return ProductCard(
       product: p,
       onTap: () => context.push('/product/${p.id}'),
-      onAddToCart: canQuickBuy(p) ? () => quickAddToCart(context, ref, p) : null,
-      onBuyNow: canQuickBuy(p) ? () => quickBuyNow(context, ref, p) : null,
+      onAddToCart: widget.onAddToCart,
+      onBuyNow: widget.onBuyNow,
       buyNowLabel: needsSizeChoice(p) ? 'Choose size' : 'Buy Now',
     );
   }

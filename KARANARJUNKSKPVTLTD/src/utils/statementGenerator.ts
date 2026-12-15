@@ -31,7 +31,19 @@ export interface StatementPayment {
     createdAt?: { toDate?: () => Date; seconds?: number };
 }
 
+/** A B2B Sales Return (credit note) — posted as a credit, like a payment, but labelled as such. */
+export interface StatementCreditNote {
+    id: string;
+    returnNumber?: string;
+    returnDate?: string;
+    returnTotal?: number;
+    originalOrderNumber?: string;
+    createdAt?: { toDate?: () => Date; seconds?: number };
+}
+
 interface StatementOptions {
+    /** Optional; absent → statement is exactly as before. */
+    creditNotes?: StatementCreditNote[];
     retailer: {
         name: string;
         atPost?: string;
@@ -119,6 +131,23 @@ export function generateRetailerStatement(opts: StatementOptions): void {
             particulars: p.notes || `Payment${p.paymentMethod ? ` (${p.paymentMethod})` : ''}`,
             type: 'Payment',
             refNo: p.paymentId || p.orderNumber || p.id.slice(-8).toUpperCase(),
+            debit: 0,
+            credit: amount,
+        });
+    }
+
+    for (const cn of opts.creditNotes ?? []) {
+        const d = cn.returnDate ? new Date(cn.returnDate)
+            : cn.createdAt?.toDate ? cn.createdAt.toDate()
+            : cn.createdAt?.seconds ? new Date(cn.createdAt.seconds * 1000) : new Date(0);
+        const amount = Number(cn.returnTotal ?? 0);
+        if (amount === 0) continue;
+        allTx.push({
+            date: d,
+            dateStr: formatDateStr(d),
+            particulars: `Sales Return${cn.originalOrderNumber ? ` — against ${cn.originalOrderNumber}` : ''}`,
+            type: 'Credit Note',
+            refNo: cn.returnNumber || cn.id.slice(-8).toUpperCase(),
             debit: 0,
             credit: amount,
         });

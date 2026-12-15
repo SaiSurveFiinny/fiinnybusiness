@@ -225,15 +225,19 @@ class _SummaryCard extends ConsumerWidget {
               children: [
                 _MiniStat(
                   label: 'Received',
-                  value: loading ? '—' : fmtInrCompact(m.collected),
+                  value: loading || m.paymentAmountsMissing
+                      ? '—'
+                      : fmtInrCompact(m.collected),
                   color: AppColors.good,
                   icon: Icons.south_west_rounded,
-                  onTap: () => openBills(ref, status: BillStatusFilter.paid),
+                  onTap: () => openBills(ref, status: BillStatusFilter.received),
                 ),
                 VerticalDivider(width: 1, color: AppColors.border),
                 _MiniStat(
                   label: unpaidCount == 0 ? 'Unpaid' : 'Unpaid · $unpaidCount',
-                  value: loading ? '—' : fmtInrCompact(m.outstanding),
+                  value: loading || m.paymentAmountsMissing
+                      ? '—'
+                      : fmtInrCompact(m.outstanding),
                   color: AppColors.critical,
                   icon: Icons.schedule_rounded,
                   onTap: () => openBills(ref, status: BillStatusFilter.unpaid),

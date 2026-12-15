@@ -8,6 +8,13 @@ export interface InvoiceData {
     retailer: any;
     invoiceNumber?: string;
     isOutstanding?: boolean;
+    /** PDF only: colour of the total line. Black when absent. */
+    totalColor?: [number, number, number];
+    /**
+     * PDF only, Outstanding Statement: how many leading `orders` are real orders;
+     * the rest are account-level adjustments. Adds the total rows to the table.
+     */
+    orderCount?: number;
 }
 
 // ── Helpers ────────────────────────────────────────────────────
@@ -37,6 +44,147 @@ function pdfSafe(s: string): string {
         .replace(/[’‘]/g, "'")
         .replace(/[“”]/g, '"')
         .replace(/[–—]/g, '-');
+}
+
+// ── Outstanding Statement footer (PDF) ─────────────────────────
+const PAGE_LEFT = 14;
+const PAGE_RIGHT = 196;
+const PAGE_TOP = 20;
+const PAGE_BOTTOM = 283;
+
+/** Also turns a floating-point -0 into 0, so a cleared statement never prints "Rs. -0". */
+const round2 = (n: number) => Math.round(n * 100) / 100 + 0;
+
+/** A printed footer line: a label column with its text beside it, or full-width text when there is no label. */
+interface FooterRow { label: string; text: string }
+
+const textLines = (s?: string) => String(s ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+/**
+ * Bank details are free text (Invoice Settings), typed or pasted from a sheet:
+ * "Label: value", "Label - value" or "Label<tab>value". Lines in any other
+ * form are kept whole. A repeated "Bank Details" heading is dropped, as the
+ * section already has one.
+ */
+function bankRows(bankDetails?: string): FooterRow[] {
+    return textLines(bankDetails).flatMap((line): FooterRow[] => {
+        const rest = line.replace(/^bank details\s*(?::|-|\t|\s{2,}|$)\s*/i, '');
+        if (!rest) return [];
+        const m = rest.match(/^(.{1,60}?)\s*(?::|\t|\s{2,}|\s[-–—]\s)\s*(.+)$/);
+        return [m ? { label: pdfSafe(m[1]), text: pdfSafe(m[2]) } : { label: '', text: pdfSafe(rest.replace(/\s+/g, ' ')) }];
+    });
+}
+
+/**
+ * One row per term, keeping the numbers already typed. Text with no numbers at
+ * all is numbered per line, as on the B2B invoice (renderInvoice.ts); otherwise
+ * an unnumbered line continues the term above it.
+ */
+function termRows(terms?: string): FooterRow[] {
+    const lines = textLines(terms).filter(l => !/^terms\s*(&|and)\s*conditions\s*:?$/i.test(l));
+    const parsed = lines.map(l => l.match(/^(\(?\d{1,2}[.)])\s*(.+)$/));
+    if (!parsed.some(Boolean)) return lines.map((l, i) => ({ label: `${i + 1}.`, text: pdfSafe(l) }));
+    const rows: FooterRow[] = [];
+    lines.forEach((l, i) => {
+        const m = parsed[i];
+        if (m) rows.push({ label: m[1], text: pdfSafe(m[2]) });
+        else if (rows.length) rows[rows.length - 1].text += ` ${pdfSafe(l)}`;
+        else rows.push({ label: '', text: pdfSafe(l) });
+    });
+    return rows;
+}
+
+/**
+ * Bank Details (left) and Terms & Conditions (right), then the signatory.
+ * Every position follows the measured height of what is above it, and content
+ * that does not fit moves to the next page.
+ */
+function drawStatementFooter(doc: jsPDF, branding: InvoiceTemplateBranding, startY: number) {
+    const GAP = 10, LINE = 3.8, ROW_GAP = 1, HEAD = 5.5;
+    const sections = [
+        { title: 'Bank Details', rows: bankRows(branding.bankDetails) },
+        { title: 'Terms & Conditions', rows: termRows(branding.terms) },
+    ].filter(s => s.rows.length > 0);
+    const width = sections.length > 1 ? (PAGE_RIGHT - PAGE_LEFT - GAP) / 2 : PAGE_RIGHT - PAGE_LEFT;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const blocks = sections.map(({ title, rows }, i) => {
+        const labelWidth = Math.min(Math.max(...rows.map(r => r.label ? doc.getTextWidth(r.label) + 3 : 0)), width * 0.45);
+        const lines = rows.flatMap(r => {
+            const indent = r.label ? labelWidth : 0;
+            const label: string[] = r.label ? doc.splitTextToSize(r.label, labelWidth - 2) : [];
+            const text: string[] = doc.splitTextToSize(r.text, width - indent);
+            const count = Math.max(label.length, text.length);
+            return Array.from({ length: count }, (_, n) => ({
+                label: label[n] ?? '', text: text[n] ?? '', indent,
+                height: LINE + (n === count - 1 ? ROW_GAP : 0),
+            }));
+        });
+        return { title, lines, x: PAGE_LEFT + i * (width + GAP), height: HEAD + lines.reduce((s, l) => s + l.height, 0) };
+    });
+
+    let y = startY;
+    if (blocks.length > 0) {
+        const height = Math.max(...blocks.map(b => b.height));
+        // Keep the two columns together, unless they are taller than a whole page.
+        if (y + height > PAGE_BOTTOM && PAGE_TOP + height <= PAGE_BOTTOM) { doc.addPage(); y = PAGE_TOP; }
+
+        doc.setDrawColor(200, 200, 200);
+        doc.setLineWidth(0.2);
+        doc.line(PAGE_LEFT, y - 6, PAGE_RIGHT, y - 6);
+
+        const startPage = doc.getCurrentPageInfo().pageNumber;
+        let end = { page: startPage, y };
+        for (const b of blocks) {
+            let page = startPage;
+            let by = y;
+            doc.setPage(page);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(9);
+            doc.setTextColor(0, 0, 0);
+            doc.text(b.title, b.x, by);
+            by += HEAD;
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(8);
+            for (const l of b.lines) {
+                if (by > PAGE_BOTTOM) {
+                    if (page === doc.getNumberOfPages()) doc.addPage();
+                    doc.setPage(++page);
+                    by = PAGE_TOP;
+                }
+                doc.setTextColor(110, 110, 110);
+                if (l.label) doc.text(l.label, b.x, by);
+                doc.setTextColor(50, 50, 50);
+                if (l.text) doc.text(l.text, b.x + l.indent, by);
+                by += l.height;
+            }
+            if (page > end.page || (page === end.page && by > end.y)) end = { page, y: by };
+        }
+        doc.setPage(end.page);
+        y = end.y;
+    }
+
+    if (branding.signatureName) {
+        const SIGN_WIDTH = 56;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        const name: string[] = doc.splitTextToSize(pdfSafe(branding.signatureName), SIGN_WIDTH);
+        // Room to sign, the line, then the label and name centred under it. The
+        // signing room shrinks a little before the block moves to a new page.
+        const below = 10 + (name.length - 1) * 4;
+        if (y + 12 + below > PAGE_BOTTOM) { doc.addPage(); y = PAGE_TOP; }
+        const lineY = Math.min(y + 20, PAGE_BOTTOM - below);
+        const centre = PAGE_RIGHT - SIGN_WIDTH / 2;
+        doc.setDrawColor(60, 60, 60);
+        doc.setLineWidth(0.3);
+        doc.line(PAGE_RIGHT - SIGN_WIDTH, lineY, PAGE_RIGHT, lineY);
+        doc.setTextColor(60, 60, 60);
+        doc.setFont('helvetica', 'normal');
+        doc.text('Authorised Signatory', centre, lineY + 5, { align: 'center' });
+        doc.setFont('helvetica', 'bold');
+        name.forEach((n, i) => doc.text(n, centre, lineY + 10 + i * 4, { align: 'center' }));
+    }
 }
 
 // ── PDF Generator ─────────────────────────────────────────────
@@ -92,42 +240,88 @@ export function generateInvoicePDF(
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(0, 0, 0);
     doc.text(retailer?.name || '—', 125, yOffset + 6, { maxWidth: 70 });
+    // On the statement, a wrapped name or address pushes the lines below it down instead of printing over them.
+    const wrapped = (s: string, lineHeight: number) => isOutstanding ? (doc.splitTextToSize(s, 70).length - 1) * lineHeight : 0;
+    let billY = yOffset + wrapped(retailer?.name || '—', 4.1);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(80, 80, 80);
-    if (retailer?.number) doc.text(`Ph: ${retailer.number}`, 125, yOffset + 11);
+    if (retailer?.number) doc.text(`Ph: ${retailer.number}`, 125, billY + 11);
     const addr = [retailer?.atPost, retailer?.taluka, retailer?.district].filter(Boolean).join(', ');
-    if (addr) doc.text(addr, 125, yOffset + 16, { maxWidth: 70 });
-    if (retailer?.gstin) doc.text(`GSTIN: ${retailer.gstin}`, 125, yOffset + 22);
+    if (addr) doc.text(addr, 125, billY + 16, { maxWidth: 70 });
+    billY += wrapped(addr, 3.7);
+    if (retailer?.gstin) doc.text(`GSTIN: ${retailer.gstin}`, 125, billY + 22);
 
-    yOffset += 34;
+    yOffset = isOutstanding ? billY + (retailer?.gstin ? 30 : 25) : yOffset + 34;
 
     // ── Table ──
     const head = visibleFields.map(f => f.label);
-    const body = allOrders.map(ord =>
-        visibleFields.map(f => getFieldValue(f, ord, true))
-    );
+    const rows: { cells: string[]; amountColor?: [number, number, number]; isTotal?: boolean }[] = allOrders.map(ord => ({
+        // Non-breaking space: a wrapped statement label must not split "Rs." from its amount.
+        cells: visibleFields.map(f => isOutstanding ? getFieldValue(f, ord, true).replace(/Rs\. /g, 'Rs.\u00a0') : getFieldValue(f, ord, true)),
+        amountColor: ord.amountColor,
+    }));
+    const totalAmt = allOrders.reduce((s, o) => s + (Number(o.amount) || 0), 0);
+
+    // Statement totals: the orders' own totals right after them, then (only when
+    // account-level adjustments follow) the net amount. Display only: summed from
+    // the same rows as the total line below, which never sees these two rows.
+    const orderCount = isOutstanding ? data.orderCount ?? 0 : 0;
+    if (orderCount > 0) {
+        const sumOf = (key: string) => round2(allOrders.slice(0, orderCount).reduce((s, o) => s + (Number(o[key]) || 0), 0));
+        const totalRow = (label: string, valueOf: (key: string) => number | null) => visibleFields.map((f, i) => {
+            const value = f.isCurrency ? valueOf(f.sourceKey) : null;
+            return i === 0 ? label : value === null ? '' : getFieldValue(f, { [f.sourceKey]: value }, true);
+        });
+        rows.splice(orderCount, 0, { cells: totalRow(`Total (${orderCount} order${orderCount !== 1 ? 's' : ''})`, sumOf), isTotal: true });
+        if (allOrders.length > orderCount) {
+            rows.push({ cells: totalRow('Net Outstanding', key => key === 'amount' ? round2(totalAmt) : null), amountColor: data.totalColor, isTotal: true });
+        }
+    }
 
     autoTable(doc, {
         startY: yOffset,
         head: [head],
-        body,
+        body: rows.map(r => r.cells),
         theme: 'grid',
         headStyles: { fillColor: [40, 167, 69], fontStyle: 'bold' },
         margin: { left: 14, right: 14 },
         styles: { fontSize: 9 },
-        columnStyles: { [visibleFields.length - 1]: { fontStyle: 'bold' } }
+        rowPageBreak: isOutstanding ? 'avoid' : 'auto',
+        columnStyles: { [visibleFields.length - 1]: { fontStyle: 'bold' } },
+        didParseCell: (hook) => {
+            // Statement: dates and amounts stay on one line; a long adjustment label wraps in the first column instead.
+            if (isOutstanding && hook.column.index > 0) hook.cell.styles.cellWidth = 'wrap';
+            const row = hook.section === 'body' ? rows[hook.row.index] : undefined;
+            if (row?.isTotal) {
+                hook.cell.styles.fontStyle = 'bold';
+                hook.cell.styles.fillColor = [235, 246, 238];
+                hook.cell.styles.textColor = [0, 0, 0];
+            }
+            // Rows that carry an amountColor (Outstanding Statement adjustments) print their amount in it.
+            const color = visibleFields[hook.column.index]?.sourceKey === 'amount' ? row?.amountColor : undefined;
+            if (color) { hook.cell.styles.textColor = color; hook.cell.styles.fontStyle = 'bold'; }
+        }
     });
 
     const finalY = (doc as any).lastAutoTable?.finalY || yOffset + 20;
 
+    if (isOutstanding) {
+        let y = finalY + 12;
+        if (y > PAGE_BOTTOM) { doc.addPage(); y = PAGE_TOP; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13);
+        doc.setTextColor(...(data.totalColor ?? [0, 0, 0] as [number, number, number]));
+        doc.text(`TOTAL OUTSTANDING: Rs. ${round2(totalAmt).toLocaleString('en-IN')}`, PAGE_RIGHT, y, { align: 'right' });
+        drawStatementFooter(doc, branding, y + 16);
+        return doc;
+    }
+
     // ── Totals ──
-    const totalAmt = allOrders.reduce((s, o) => s + (Number(o.amount) || 0), 0);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(13);
-    doc.setTextColor(0, 0, 0);
-    const label = isOutstanding ? 'TOTAL OUTSTANDING' : 'GRAND TOTAL';
-    doc.text(`${label}: Rs. ${totalAmt.toLocaleString('en-IN')}`, 190, finalY + 14, { align: 'right' });
+    doc.setTextColor(...(data.totalColor ?? [0, 0, 0] as [number, number, number]));
+    doc.text(`GRAND TOTAL: Rs. ${totalAmt.toLocaleString('en-IN')}`, 190, finalY + 14, { align: 'right' });
 
     // ── Bank Details ──
     if (branding.bankDetails) {

@@ -30,6 +30,7 @@ class SalesMetrics {
     required this.pendingCount,
     required this.trend,
     required this.topCustomers,
+    required this.paymentAmountsMissing,
   });
 
   final double total;
@@ -43,6 +44,7 @@ class SalesMetrics {
   final int pendingCount;
   final List<DailyPoint> trend;
   final List<NamedAmount> topCustomers;
+  final bool paymentAmountsMissing;
 
   double get average => billCount == 0 ? 0 : total / billCount;
 
@@ -68,13 +70,18 @@ SalesMetrics computeMetrics(List<Bill> bills) {
 
   var total = 0.0, collected = 0.0, outstanding = 0.0;
   var paid = 0, partial = 0, pending = 0;
+  var paymentAmountsMissing = false;
 
   for (final b in bills) {
     total += b.amount;
     byChannel[b.channel] = byChannel[b.channel]! + b.amount;
     countByChannel[b.channel] = countByChannel[b.channel]! + 1;
-    collected += b.amountPaid;
-    outstanding += b.outstanding;
+    if (b.paymentAmountMissing) {
+      paymentAmountsMissing = true;
+    } else {
+      collected += b.amountPaid;
+      outstanding += b.outstanding;
+    }
 
     switch (b.paymentState) {
       case PaymentState.paid:
@@ -114,16 +121,17 @@ SalesMetrics computeMetrics(List<Bill> bills) {
     pendingCount: pending,
     trend: trend,
     topCustomers: topCustomers.take(5).toList(),
+    paymentAmountsMissing: paymentAmountsMissing,
   );
 }
 
-final filteredBillsProvider = Provider<List<Bill>>((ref) {
+final filteredBillsProvider = Provider.autoDispose<List<Bill>>((ref) {
   final bills = ref.watch(billsProvider).valueOrNull ?? const [];
   final window = ref.watch(dateWindowProvider);
   return bills.where((b) => window.contains(b.date)).toList();
 });
 
-final metricsProvider = Provider<SalesMetrics>(
+final metricsProvider = Provider.autoDispose<SalesMetrics>(
   (ref) => computeMetrics(ref.watch(filteredBillsProvider)),
 );
 
@@ -136,7 +144,7 @@ class SupplierFlowTotals {
   final double payments;
 }
 
-final supplierFlowProvider = Provider<SupplierFlowTotals>((ref) {
+final supplierFlowProvider = Provider.autoDispose<SupplierFlowTotals>((ref) {
   final position = ref.watch(positionProvider).valueOrNull;
   if (position == null) return const SupplierFlowTotals(0, 0);
   final window = ref.watch(dateWindowProvider);

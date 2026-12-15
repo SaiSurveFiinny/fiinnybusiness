@@ -34,6 +34,7 @@ import '../../../core/widgets/expandable_text.dart';
 import '../providers/marketplace_provider.dart';
 import '../widgets/review_sheet.dart';
 import '../widgets/store_selector_sheet.dart';
+import '../widgets/product_order_actions.dart';
 import '../widgets/delivery_estimate.dart';
 import '../../reels/providers/reels_provider.dart';
 import '../../reels/screens/shop_profile_screen.dart';
@@ -411,68 +412,36 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     );
     final canOrder = options != null && options.isNotEmpty;
 
-    return Material(
-      elevation: 12,
-      color: Colors.white,
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: AppColors.topBarBorder)),
+      ),
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: !canOrder
-              ? SizedBox(
-                  height: 48,
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
                   child: Center(
+                    heightFactor: 1,
                     child: Text(
                       listingsAsync.isLoading
                           ? 'Checking availability…'
                           : 'Not available for online order',
+                      textAlign: TextAlign.center,
                       style: AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.onSurfaceVariant,
                       ),
                     ),
                   ),
                 )
-              : Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () =>
-                            _startOrder(catalog, options, buyNow: false),
-                        icon: const Icon(Icons.add_shopping_cart, size: 18),
-                        label: const Text('Add to Cart'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.primary,
-                          side: const BorderSide(
-                            color: AppColors.primary,
-                            width: 1.5,
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          textStyle: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () =>
-                            _startOrder(catalog, options, buyNow: true),
-                        icon: const Icon(Icons.flash_on, size: 18),
-                        label: const Text('Buy Now'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.secondary,
-                          foregroundColor: AppColors.onSecondary,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          textStyle: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+              : ProductOrderActions(
+                  onAddToCart: () =>
+                      _startOrder(catalog, options, buyNow: false),
+                  onBuyNow: () =>
+                      _startOrder(catalog, options, buyNow: true),
                 ),
         ),
       ),
@@ -3011,52 +2980,9 @@ class _SellerTileState extends ConsumerState<_SellerTile> {
                     // ── Primary actions: Add to Cart + Buy Now (online) ────
                     if (listing.isInStock && listing.isOnline && _carriesSelectedSize) ...[
                       const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () => _addToCart(context),
-                              icon: const Icon(
-                                Icons.add_shopping_cart,
-                                size: 16,
-                              ),
-                              label: const Text('Add to Cart'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.primary,
-                                side: const BorderSide(
-                                  color: AppColors.primary,
-                                  width: 1.5,
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                textStyle: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: () => _buyNow(context),
-                              icon: const Icon(Icons.flash_on, size: 16),
-                              label: const Text('Buy Now'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: AppColors.secondary,
-                                foregroundColor: AppColors.onSecondary,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                textStyle: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                      ProductOrderActions(
+                        onAddToCart: () => _addToCart(context),
+                        onBuyNow: () => _buyNow(context),
                       ),
                     ],
                   ],

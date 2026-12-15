@@ -38,6 +38,7 @@ export interface OnlineOrder {
     paymentMethod: 'Prepaid' | 'Cash on Delivery';
     paymentStatus: 'Unpaid' | 'Partial' | 'Paid';
     amount: number; // Total Order Value
+    amountPaid?: number;
     paymentDate?: string;
     paymentTime?: string;
     // Fulfillment
@@ -72,6 +73,7 @@ export default function OnlineOrdersPage() {
         paymentMethod: 'Prepaid' as 'Prepaid' | 'Cash on Delivery',
         paymentStatus: 'Unpaid' as 'Unpaid' | 'Partial' | 'Paid',
         amount: 0,
+        partialPayment: '',
         paymentDate: '',
         paymentTime: '',
         courierSent: 'No' as 'Yes' | 'No',
@@ -123,6 +125,7 @@ export default function OnlineOrdersPage() {
                 paymentMethod: order.paymentMethod || 'Prepaid',
                 paymentStatus: order.paymentStatus || 'Unpaid',
                 amount: order.amount || 0,
+                partialPayment: order.amountPaid == null ? '' : String(order.amountPaid),
                 paymentDate: order.paymentDate || '',
                 paymentTime: order.paymentTime || '',
                 courierSent: order.courierSent || 'No',
@@ -146,6 +149,7 @@ export default function OnlineOrdersPage() {
                 paymentMethod: 'Prepaid',
                 paymentStatus: 'Unpaid',
                 amount: 0,
+                partialPayment: '',
                 paymentDate: '',
                 paymentTime: '',
                 courierSent: 'No',
@@ -160,8 +164,15 @@ export default function OnlineOrdersPage() {
         e.preventDefault();
         if (!tenantId) return;
 
+        const { partialPayment, ...fields } = formData;
+        const paid = Number(partialPayment);
+        if (fields.paymentStatus === 'Partial' && (!Number.isFinite(paid) || paid <= 0 || paid >= fields.amount)) {
+            alert('Enter a payment amount greater than zero and less than the order total.');
+            return;
+        }
         const orderData = {
-            ...formData,
+            ...fields,
+            amountPaid: fields.paymentStatus === 'Paid' ? fields.amount : fields.paymentStatus === 'Partial' ? paid : 0,
             updatedAt: serverTimestamp()
         };
 
@@ -207,6 +218,8 @@ export default function OnlineOrdersPage() {
                     for (const row of results.data as any[]) {
                         const customerName = row['Customer Name']?.trim();
                         if (!customerName) continue;
+                        const amount = Number(row['Amount']) || 0;
+                        const paid = Number(row['Amount Paid']);
 
                         const orderData = {
                             customerName,
@@ -224,7 +237,8 @@ export default function OnlineOrdersPage() {
                             packageHeight: '',
                             paymentMethod: 'Prepaid',
                             paymentStatus: (row['Payment Status']?.trim() || 'Unpaid') as any,
-                            amount: Number(row['Amount']) || 0,
+                            amount,
+                            ...(paid > 0 && paid <= amount ? { amountPaid: paid } : {}),
                             paymentDate: row['Payment Date']?.trim() || '',
                             paymentTime: row['Payment time']?.trim() || '',
                             courierSent: (row['Courier Sent']?.trim() || 'No') as any,
@@ -647,6 +661,13 @@ export default function OnlineOrdersPage() {
                                             <input type="time" className="input-field" value={formData.paymentTime} onChange={e => setFormData({ ...formData, paymentTime: e.target.value })} />
                                         </div>
                                     </div>
+                                )}
+                                {formData.paymentStatus === 'Partial' && (
+                                    <label className="input-label" style={{ display: 'block', marginTop: '1rem' }}>
+                                        Amount Received (₹)
+                                        <input type="number" min="0.01" step="0.01" required className="input-field"
+                                            value={formData.partialPayment} onChange={e => setFormData({ ...formData, partialPayment: e.target.value })} />
+                                    </label>
                                 )}
                             </section>
 

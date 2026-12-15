@@ -6,6 +6,7 @@ import {
     Users, Building2, UserPlus, Calendar,
     Bell, ShoppingCart, Truck, Mail, MessageSquare,
     X, Copy, CheckSquare, FileText, ChevronDown, ChevronRight, Phone, Clock, Columns3,
+    FileSpreadsheet, FileType, Loader2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getDocs, orderBy, query, where, collection } from 'firebase/firestore';
@@ -19,8 +20,13 @@ import { useColumnLayout } from '../hooks/useColumnLayout';
 import { computePromiseDate } from '../utils/paymentTerms';
 import {
     HDR_COL_STYLE, SortLabel, ColumnTextFilter, ColumnNumFilter, ColumnMultiSelectFilter,
-    EMPTY_NUM, isNumActive, matchNum, type NumFilter,
+    EMPTY_NUM, isNumActive, matchNum, type NumFilter, NUM_OPS,
 } from '../components/tableFilters';
+import { useToast } from '../contexts/ToastContext';
+import {
+    downloadPartnerWorklist, displayIsoDate,
+    type PartnerExportColumn, type PartnerExportRow,
+} from '../utils/partnerWorklistExport';
 
 // Import sub-pages directly (WorklistPage itself is lazy-loaded by App.tsx)
 import PaymentRemindersPage from './PaymentRemindersPage';
@@ -32,7 +38,7 @@ import DispatchBoardPage from './DispatchBoardPage';
 // its own PurchaseOrderModal component and is unaffected by this change.
 // import PurchaseOrdersPage from './PurchaseOrdersPage';
 import B2BInvoiceWorklistPage from './B2BInvoiceWorklistPage';
-import { isLiveSalesOrder } from '../utils/retailerFinancials';
+import { isLiveSalesOrder, b2bReturnedAmount } from '../utils/retailerFinancials';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -148,6 +154,14 @@ const WORKLIST_DATE_FILTER_OPTIONS: [FinancialPeriod, string][] = [
 ];
 const WORKLIST_DATE_FILTER_LABELS: Record<FinancialPeriod, string> =
     Object.fromEntries(WORKLIST_DATE_FILTER_OPTIONS) as Record<FinancialPeriod, string>;
+
+// Partner Worklist export menu. CSV keeps the existing handleExportCSV.
+type PartnerExportMenuFormat = 'pdf' | 'excel' | 'csv';
+const PARTNER_EXPORT_OPTIONS: { format: PartnerExportMenuFormat; labelKey: string; Icon: typeof FileText }[] = [
+    { format: 'pdf',   labelKey: 'worklist.export_pdf',   Icon: FileText },
+    { format: 'excel', labelKey: 'worklist.export_excel', Icon: FileSpreadsheet },
+    { format: 'csv',   labelKey: 'worklist.export_csv',   Icon: FileType },
+];
 
 const MODULE_TABS: { id: ModuleTab; label: string; icon: React.ReactNode }[] = [
     { id: 'partners',      label: 'Partners',          icon: <Building2 size={16} /> },
@@ -497,7 +511,7 @@ function PartnersTab() {
                 });
 
                 // Group salesOrders by retailerId (include financial fields for outstanding calc).
-                type SOEntry = { invoiceDate?: string; status?: string; paymentStatus?: string; modeOfPayment?: string; dueDate?: string; grandTotal?: number; netAmount?: number; totalAmount?: number; amountPaid?: number; deleted?: boolean };
+                type SOEntry = { invoiceDate?: string; status?: string; paymentStatus?: string; modeOfPayment?: string; dueDate?: string; grandTotal?: number; netAmount?: number; totalAmount?: number; amountPaid?: number; deleted?: boolean; invoiceType?: string; returnTotal?: number };
                 const salesByRetailer = new Map<string, SOEntry[]>();
                 salesOrdersSnap.docs.forEach(doc => {
                     const so = doc.data() as { retailerId?: string } & SOEntry;
@@ -543,7 +557,8 @@ function PartnersTab() {
                     //   computedOutstanding = max(0, computedTotalSales - computedTotalPaid)
                     // Linked/unlinked status does not matter — every payment entry counts.
                     const soList = salesByRetailer.get(r.id) ?? [];
-                    const soTotalSales = soList.reduce((s, so) => s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0), 0);
+                    // Net of B2B Sales Returns (credit notes) — same as salesOrderTotal on the profile.
+                    const soTotalSales = soList.reduce((s, so) => s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0) - b2bReturnedAmount(so), 0);
                     const soTotalPaid  = paymentsByRetailer.get(r.id) ?? 0;
                     const computedOutstanding = Math.max(0, soTotalSales - soTotalPaid);
 
@@ -789,6 +804,99 @@ function PartnersTab() {
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+    };
+
+    // ── PDF / Excel / CSV export menu ────────────────────────────────────────────
+    // Every format reads processedRetailers (the rows the table renders, in table
+    // order) and PDF/Excel print worklistSummary as the total row. No filtering or
+    // financial maths here. Like the CSV, row checkboxes don't narrow the export —
+    // they only drive the bulk reminder action.
+    const { showToast } = useToast();
+    const [exportMenuOpen, setExportMenuOpen] = useState(false);
+    const [exporting, setExporting] = useState(false);
+    const exportingRef = useRef(false); // blocks a second click before React re-renders
+    const exportMenuRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!exportMenuOpen) return;
+        const onDown = (e: MouseEvent) => {
+            if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false);
+        };
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setExportMenuOpen(false); };
+        document.addEventListener('mousedown', onDown);
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('mousedown', onDown);
+            document.removeEventListener('keydown', onKey);
+        };
+    }, [exportMenuOpen]);
+
+    const warnNothingToExport = () => showToast(
+        retailers.length === 0 ? t('worklist.nothing_to_export') : t('worklist.nothing_to_export_filtered'),
+        'warning',
+    );
+
+    /** Active period / filters / sort, worded for the PDF heading (describes state only). */
+    const describeExportContext = () => {
+        const range = getFinancialDateRange(financialPeriod, customFrom, customTo);
+        const period = range
+            ? `${WORKLIST_DATE_FILTER_LABELS[financialPeriod] ?? financialPeriod} (${displayIsoDate(range[0])} to ${displayIsoDate(range[1])})`
+            : 'All Time';
+        const filters: string[] = [];
+        if (partnerView === 'active') filters.push('Outstanding: Active');
+        if (partnerView === 'cleared') filters.push('Outstanding: Cleared');
+        const text: [string, string][] = [
+            ['Retailer Name', fName], ['Contact', fContact], ['District', fDistrict],
+            ['Last Payment', fLastPayment], ['Last Bill Date', fLastBill], ['Promise Date', fPromise],
+        ];
+        for (const [label, v] of text) if (v.trim()) filters.push(`${label} contains "${v.trim()}"`);
+        if (fSalespersons.length) filters.push(`Salesperson: ${fSalespersons.map(s => (s === UNASSIGNED_SP ? 'Unassigned' : s)).join(', ')}`);
+        if (fPortfolios.length) filters.push(`Portfolio: ${fPortfolios.join(', ')}`);
+        const nums: [string, NumFilter][] = [
+            ['Total Invoice Amount', fTotalInvoice], ['Payment Received', fPayment], ['Outstanding', fOutstanding],
+        ];
+        for (const [label, f] of nums) {
+            if (isNumActive(f)) filters.push(`${label} ${NUM_OPS.find(o => o.key === f.op)?.label ?? '='} ${parseFloat(f.value)}`);
+        }
+        const sort = sortCol ? `${PARTNER_LABELS[sortCol]} (${sortDir === 'asc' ? 'ascending' : 'descending'})` : null;
+        return { period, filters, sort };
+    };
+
+    const runExport = async (format: PartnerExportMenuFormat) => {
+        setExportMenuOpen(false);
+        if (exportingRef.current) return;
+        if (processedRetailers.length === 0) { warnNothingToExport(); return; }
+        if (format === 'csv') { handleExportCSV(); return; } // unchanged CSV
+
+        exportingRef.current = true;
+        setExporting(true);
+        try {
+            await new Promise(resolve => setTimeout(resolve, 0)); // let the spinner paint
+            // Same values the table cells read (see renderBodyTd).
+            const rows: PartnerExportRow[] = processedRetailers.map(r => ({
+                name: r.name || '',
+                contact: r.number || '',
+                district: r.district || '',
+                salespersons: r.assignedSalespersons ?? [],
+                portfolio: r.portfolioSize || '',
+                totalInvoice: r.computedTotalSales ?? 0,
+                paymentReceived: r.computedTotalPaid ?? 0,
+                outstanding: r.computedOutstanding ?? 0,
+                lastPaymentDate: r.lastPaymentDate || '',
+                lastBillDate: r.lastBillDate || '',
+                promiseDate: r.promiseDate || '',
+            }));
+            // Visible columns in on-screen order (Columns menu + drag order).
+            const columns = layout.visibleOrder.filter(
+                (k): k is PartnerExportColumn => k !== 'select' && k !== 'expand',
+            );
+            await downloadPartnerWorklist(format, rows, columns, worklistSummary, describeExportContext());
+        } catch (e) {
+            console.error('Partner Worklist export failed', e);
+            showToast(t('worklist.export_failed'), 'error');
+        } finally {
+            exportingRef.current = false;
+            setExporting(false);
+        }
     };
 
     // Measure the header row so the grand-total row sticks directly beneath it.
@@ -1089,7 +1197,37 @@ function PartnersTab() {
                         )}
                     </div>
                     {can('worklist.partners.export') && (
-                        <button className="btn btn-secondary" onClick={handleExportCSV} disabled={processedRetailers.length === 0}><Download size={16} /> {t('worklist.export_csv')}</button>
+                        <div ref={exportMenuRef} style={{ position: 'relative' }}>
+                            <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => (processedRetailers.length === 0 ? warnNothingToExport() : setExportMenuOpen(o => !o))}
+                                disabled={loading || exporting}
+                                aria-haspopup="menu"
+                                aria-expanded={exportMenuOpen}
+                            >
+                                {exporting
+                                    ? <><Loader2 size={16} className="animate-spin" /> {t('worklist.exporting')}</>
+                                    : <><Download size={16} /> {t('worklist.export')} <ChevronDown size={14} style={{ opacity: 0.7 }} /></>}
+                            </button>
+                            {exportMenuOpen && (
+                                <div role="menu" style={{ position: 'absolute', right: 0, top: 'calc(100% + 0.4rem)', zIndex: 200, minWidth: '180px', padding: '0.35rem', background: 'var(--surface-solid)', border: '1px solid var(--surface-border)', borderRadius: '10px', boxShadow: '0 12px 34px rgba(0,0,0,0.18)' }}>
+                                    {PARTNER_EXPORT_OPTIONS.map(({ format, labelKey, Icon }) => (
+                                        <button
+                                            key={format}
+                                            type="button"
+                                            role="menuitem"
+                                            onClick={() => runExport(format)}
+                                            onMouseOver={e => (e.currentTarget.style.backgroundColor = 'var(--surface-raised)')}
+                                            onMouseOut={e => (e.currentTarget.style.backgroundColor = 'transparent')}
+                                            style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', width: '100%', padding: '0.55rem 0.7rem', background: 'transparent', border: 'none', borderRadius: '7px', cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', textAlign: 'left', whiteSpace: 'nowrap' }}
+                                        >
+                                            <Icon size={15} /> {t(labelKey)}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
                     )}
                     {can('worklist.partners.create') && !isViewOnly && (
                         <button className="btn btn-primary" onClick={() => navigate('/onboarding')}><UserPlus size={16} /> {t('worklist.add_new')}</button>

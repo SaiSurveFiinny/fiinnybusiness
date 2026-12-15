@@ -4,6 +4,7 @@
  */
 
 import { LatLng } from './haversine';
+import { cleanAddressLine } from '../../functions/src/shipping/pure';
 
 /** Default fallback: Pune, Maharashtra */
 export const DEFAULT_LOCATION: LatLng = { lat: 18.5204, lng: 73.8567 };
@@ -116,8 +117,9 @@ function pickFormattedFromResults(results: { formatted_address?: string; types?:
     const types = r.types || [];
     if (types.some((t) => preferTypes.includes(t))) return fa.trim();
   }
-  const first = results[0]?.formatted_address;
-  return typeof first === 'string' && first.trim() ? first.trim() : null;
+  // Last resort is often a bare Plus Code ("QR75+PM6, Kajla, ..."): drop it.
+  const first = cleanAddressLine(results[0]?.formatted_address);
+  return first || null;
 }
 
 /**

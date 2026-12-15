@@ -1,15 +1,16 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
 import '../auth/auth_repository.dart';
-import 'business_type.dart';
+import '../customers/customer.dart';
+import '../subscription/subscription_repository.dart';
 import 'models.dart';
 
-/// Same read windows as the web Master Analytics, so the app can never show a
-/// different total than the ERP for the same period.
-const _salesLimit = 500;
-const _onlineLimit = 300;
+typedef _Records = List<QueryDocumentSnapshot<Map<String, dynamic>>>;
 
 class AnalyticsRepository {
   AnalyticsRepository(this._db, this._tenantId,
@@ -24,72 +25,77 @@ class AnalyticsRepository {
   /// permission-denied) fetching it.
   final bool fetchOnlineChannel;
 
-  Future<List<Bill>> fetchBills() async {
-    final sales = await tenantCollection(_db, _tenantId, 'salesOrders')
-        .orderBy('invoiceDate', descending: true)
-        .limit(_salesLimit)
-        .get();
-
-    final bills = [
-      for (final doc in sales.docs)
-        if (!_isDeleted(doc.data())) Bill.fromSalesOrder(doc.id, doc.data()),
-    ];
-
-    // onlineOrders is optional per tenant; a missing/denied collection must not
-    // blank out the whole dashboard.
-    if (fetchOnlineChannel) {
-      try {
-        final online = await tenantCollection(_db, _tenantId, 'onlineOrders')
-            .orderBy('createdAt', descending: true)
-            .limit(_onlineLimit)
-            .get();
-        bills.addAll([
-          for (final doc in online.docs)
-            if (!_isDeleted(doc.data()))
+  Stream<List<Bill>> watchBills() => _watchCollections([
+        'salesOrders',
+        if (fetchOnlineChannel) 'onlineOrders',
+      ]).map((records) {
+        final bills = [
+          for (final doc in records['salesOrders']!)
+            if (isLiveBill(doc.data()) && salesBusinessDay(doc.data()) != null)
+              Bill.fromSalesOrder(doc.id, doc.data()),
+          for (final doc in records['onlineOrders'] ?? const <Never>[])
+            if (isLiveBill(doc.data()) &&
+                recordBusinessDay(doc.data()['createdAt']) != null)
               Bill.fromOnlineOrder(doc.id, doc.data()),
-        ]);
-      } on FirebaseException {
-        // tenant has no online channel — leave the list as-is
-      }
-    }
+        ];
+        return bills..sort((a, b) => b.date.compareTo(a.date));
+      });
 
-    bills.sort((a, b) => b.date.compareTo(a.date));
-    return bills;
-  }
+  Stream<PositionSnapshot> watchPosition() => _watchCollections([
+        'suppliers',
+        'retailers',
+        'salesOrders',
+        'products',
+        'purchaseOrders',
+        'supplierInvoices',
+        'supplierPayments',
+      ]).map(_positionFromRecords);
 
-  Future<PositionSnapshot> fetchPosition() async {
-    final results = await Future.wait([
-      tenantCollection(_db, _tenantId, 'suppliers').get(),
-      tenantCollection(_db, _tenantId, 'retailers').get(),
-      tenantCollection(_db, _tenantId, 'products').get(),
-      _optional('purchaseOrders'),
-      _optional('supplierInvoices'),
-      _optional('supplierPayments'),
-    ]);
-
-    final suppliers = results[0]!.docs;
-    final retailers = results[1]!.docs;
-    final products = results[2]!.docs;
+  PositionSnapshot _positionFromRecords(Map<String, _Records> records) {
+    final suppliers = records['suppliers']!;
+    final retailers = records['retailers']!;
+    final products = records['products']!;
 
     final supplierOutstanding = suppliers.fold<double>(
       0,
       (s, d) => s + asDouble(d.data()['outstandingBalance']),
     );
 
-    // Retailer dues: totalSales − totalPaid, denormalized on each retailer doc
-    // and kept in sync by every invoice/payment mutation in the web ERP.
+    // Manual Khata payments update bills without touching retailer counters.
+    final customers = [
+      for (final d in retailers)
+        if (d.data()['deleted'] != true) Customer.fromDoc(d.id, d.data()),
+    ];
+    final index = CustomerIndex(customers);
+    final ids = customers.map((c) => c.id).toSet();
+    var unassignedDue = 0.0;
+    final counterDues = <String, double>{};
+    for (final doc in records['salesOrders']!) {
+      final data = doc.data();
+      if (!isLiveBill(data) || isB2bOrder(data)) continue;
+      final id = index.owner(data);
+      final outstanding = Bill.fromSalesOrder(doc.id, data).outstanding;
+      if (id == null || !ids.contains(id)) {
+        unassignedDue += outstanding;
+      } else {
+        counterDues[id] = (counterDues[id] ?? 0) + outstanding;
+      }
+    }
     final dues = <NamedAmount>[];
-    var retailerOutstanding = 0.0;
+    var retailerOutstanding = unassignedDue;
     for (final d in retailers) {
       final data = d.data();
-      final due = asDouble(data['totalSales']) - asDouble(data['totalPaid']);
+      if (data['deleted'] == true) continue;
+      final due = data['channel'] == 'pos'
+          ? counterDues[d.id] ?? 0.0
+          : asDouble(data['totalSales']) - asDouble(data['totalPaid']);
       if (due <= 0) continue;
       retailerOutstanding += due;
       dues.add(NamedAmount(
-        (data['name'] as String?) ?? 'Unnamed',
+        (data['name'] == null ? 'Unnamed' : str(data['name'])),
         due,
         retailerId: d.id,
-        phone: ((data['number'] ?? data['phone']) as String?)?.trim() ?? '',
+        phone: str(data['number'] ?? data['phone']).trim(),
       ));
     }
     dues.sort((a, b) => b.amount.compareTo(a.amount));
@@ -103,36 +109,28 @@ class AnalyticsRepository {
               asDouble(d.data()['sellingPrice']),
     );
 
-    // Kept per-record (not pre-summed) so the Position screen can re-total
-    // them for whichever time range is selected — same purchaseOrders +
-    // supplierInvoices split the web sums in AnalyticsPage.tsx.
     final purchaseFlow = [
-      for (final d in results[3]?.docs ??
-          <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-        DatedAmount(
-          _flowDate(d.data(), 'poDate') ?? DateTime.now(),
-          asDouble(d.data()['totalAmount'] ?? d.data()['amount']),
-        ),
-      for (final d in results[4]?.docs ??
-          <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-        DatedAmount(
-          _flowDate(d.data(), 'invoiceDate') ?? DateTime.now(),
-          asDouble(d.data()['netAmount']),
-        ),
+      ..._datedAmounts(
+        records['purchaseOrders']!,
+        (data) => data['poDate'] ?? data['date'],
+        (data) => data['totalAmount'] ?? data['amount'],
+      ),
+      ..._datedAmounts(
+        records['supplierInvoices']!,
+        (data) => data['invoiceDate'],
+        (data) => data['netAmount'],
+      ),
     ];
-
-    final paymentFlow = [
-      for (final d in results[5]?.docs ??
-          <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-        DatedAmount(
-          _flowDate(d.data(), 'date') ?? DateTime.now(),
-          asDouble(d.data()['amount']),
-        ),
-    ];
+    final paymentFlow = _datedAmounts(
+      records['supplierPayments']!,
+      (data) => data['date'],
+      (data) => data['amount'],
+    );
 
     return PositionSnapshot(
       supplierOutstanding: supplierOutstanding,
       retailerOutstanding: retailerOutstanding,
+      unassignedDue: unassignedDue,
       inventoryValue: inventoryValue,
       purchaseFlow: purchaseFlow,
       paymentFlow: paymentFlow,
@@ -140,43 +138,58 @@ class AnalyticsRepository {
     );
   }
 
-  /// A record's business date: its own dated field first (poDate/invoiceDate/
-  /// date, matching supplierAnalytics.ts's poDateVal/invDateVal/pmtDateVal),
-  /// falling back to createdAt for older documents that predate that field.
-  DateTime? _flowDate(Map<String, dynamic> d, String preferredField) =>
-      tsToDate(d[preferredField]) ?? tsToDate(d['createdAt']);
-
-  Future<QuerySnapshot<Map<String, dynamic>>?> _optional(String name) async {
-    try {
-      return await tenantCollection(_db, _tenantId, name).get();
-    } on FirebaseException {
-      return null;
+  List<DatedAmount> _datedAmounts(
+    _Records records,
+    Object? Function(Map<String, dynamic>) dateValue,
+    Object? Function(Map<String, dynamic>) amountValue,
+  ) {
+    final amounts = <DatedAmount>[];
+    for (final doc in records) {
+      final data = doc.data();
+      final day = recordBusinessDay(dateValue(data) ?? data['createdAt']);
+      if (day != null) {
+        amounts.add(DatedAmount(day, asDouble(amountValue(data))));
+      }
     }
+    return amounts;
   }
 
-  bool _isDeleted(Map<String, dynamic> d) =>
-      d['deleted'] == true || d['status'] == 'cancelled';
+  Stream<Map<String, _Records>> _watchCollections(List<String> names) =>
+      Stream.multi((listener) {
+        final current = <String, _Records>{};
+        final subscriptions = names.map((name) {
+          return tenantCollection(_db, _tenantId, name).snapshots().listen(
+            (snapshot) {
+              current[name] = snapshot.docs;
+              if (current.length == names.length) listener.add(Map.of(current));
+            },
+            onError: listener.addError,
+          );
+        }).toList();
+        listener.onCancel = () async {
+          await Future.wait(subscriptions.map((sub) => sub.cancel()));
+        };
+      });
 }
 
 final analyticsRepositoryProvider = Provider<AnalyticsRepository?>((ref) {
   final user = ref.watch(appUserProvider).valueOrNull;
   if (user == null) return null;
-  final visibleChannels = ref.watch(visibleChannelsProvider);
+  final subscription = ref.watch(subscriptionProvider).valueOrNull;
   return AnalyticsRepository(
     ref.watch(firestoreProvider),
     user.tenantId,
-    fetchOnlineChannel: visibleChannels.contains(Channel.online),
+    fetchOnlineChannel: user.canViewAnalytics &&
+        (subscription?.allowsScreen('online_orders') ?? false),
   );
 });
 
-final billsProvider = FutureProvider<List<Bill>>((ref) async {
+final billsProvider = StreamProvider.autoDispose<List<Bill>>((ref) {
   final repo = ref.watch(analyticsRepositoryProvider);
-  if (repo == null) return [];
-  return repo.fetchBills();
+  return repo?.watchBills() ?? Stream.value(const []);
 });
 
-final positionProvider = FutureProvider<PositionSnapshot?>((ref) async {
+final positionProvider = StreamProvider.autoDispose<PositionSnapshot?>((ref) {
   final repo = ref.watch(analyticsRepositoryProvider);
-  if (repo == null) return null;
-  return repo.fetchPosition();
+  return repo?.watchPosition() ?? Stream.value(null);
 });

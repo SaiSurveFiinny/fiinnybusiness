@@ -44,6 +44,19 @@ const statementTemplate = (compact: boolean): InvoiceTemplate => ({
     fields: compact ? STATEMENT_FIELDS.filter(f => f.id !== 'orderDate' && f.id !== 'paymentStatus') : STATEMENT_FIELDS,
 });
 
+/**
+ * What a summary line means, which decides its colour: .os-line[data-tone] on
+ * screen (index.css) and the same colours, as printed on white, in the PDF.
+ */
+type Tone = 'credit' | 'payment' | 'neutral';
+const PDF_COLORS: Record<Tone | 'owed' | 'cleared', [number, number, number] | undefined> = {
+    credit: [3, 105, 161],
+    payment: [4, 120, 87],
+    neutral: undefined,
+    owed: [220, 38, 38],
+    cleared: [4, 120, 87],
+};
+
 export default function OutstandingInvoice({ retailer, salesOrders, payments, ordersState, paymentsState, legacyUnpaid, onClose }: Props) {
     const { tenantId } = useAuth();
     const { showToast } = useToast();
@@ -52,11 +65,43 @@ export default function OutstandingInvoice({ retailer, salesOrders, payments, or
     const { rows, orderOutstanding, accountOutstanding } = statement;
     // Without the payment history the account balance is unknown, so don't reconcile against it.
     const paymentsKnown = paymentsState === 'ready';
-    const difference = paymentsKnown ? statement.difference : 0;
     const netOutstanding = paymentsKnown ? accountOutstanding : orderOutstanding;
-    const differenceLabel = difference > 0
-        ? 'Less: payments received but not applied to these orders'
-        : 'Add: amount shown as paid on orders with no payment entry';
+
+    // Account-level lines between "Due on N orders" and the account balance.
+    // Each is a separate item (they never overlap): Due + Σ amount = Total Sales − Total Paid.
+    const adjustments: { key: string; label: string; detail?: string; amount: number; tone: Tone }[] = [];
+    if (paymentsKnown) {
+        if (statement.returnCredit !== 0) {
+            adjustments.push({
+                key: 'returns',
+                label: 'Less: excess credit from sales returns',
+                detail: statement.returnCreditRows.map(r => `${r.orderNumber} ${money(r.amount)}`).join(' · '),
+                amount: -statement.returnCredit,
+                tone: 'credit',
+            });
+        }
+        if (statement.overpaidCredit !== 0) {
+            adjustments.push({ key: 'overpaid', label: 'Less: paid beyond the order value on orders', amount: -statement.overpaidCredit, tone: 'credit' });
+        }
+        if (statement.unappliedPayments !== 0) {
+            adjustments.push({
+                key: 'unapplied',
+                label: statement.unappliedPayments > 0
+                    ? 'Less: payments received but not applied to any order'
+                    : 'Add: amount shown as paid on orders with no payment entry',
+                amount: -statement.unappliedPayments,
+                tone: statement.unappliedPayments > 0 ? 'payment' : 'neutral',
+            });
+        }
+        if (statement.otherAdjustment !== 0) {
+            adjustments.push({ key: 'rounding', label: 'Rounding adjustment', amount: statement.otherAdjustment, tone: 'neutral' });
+        }
+    }
+    // Credit left on the account after every due is covered: kept on the
+    // account, never a refund (B2B returns and payments record no refunds).
+    const creditBalance = paymentsKnown ? statement.creditBalance : 0;
+    const CREDIT_LABEL = 'Credit balance held on account (not refunded)';
+    const signed = (n: number) => `${n < 0 ? '−' : '+'}${money(Math.abs(n))}`;
 
     const getEngineData = () => {
         const orders: any[] = rows.map(r => ({
@@ -70,12 +115,18 @@ export default function OutstandingInvoice({ retailer, salesOrders, payments, or
             quantity: `${formatOrderDate(r.date)}, billed ${money(r.total)}, paid ${money(r.paid)}`,
             unit: '',
         }));
-        // Keeps the printed total equal to the account balance on screen.
-        if (difference !== 0) {
-            orders.push({ productName: differenceLabel, amount: -difference, quantity: '', unit: '' });
+        // Keeps the printed total equal to TOTAL OUTSTANDING on screen: the same
+        // account-level lines, then any credit balance brought back to ₹0.
+        for (const a of adjustments) {
+            // "Rs." as in the PDF's amount columns: its built-in font has no ₹, and one ₹ garbles the whole label.
+            const detail = a.detail?.replace(/₹/g, 'Rs. ').replace(/ · /g, ', ');
+            orders.push({ productName: detail ? `${a.label} (${detail})` : a.label, amount: a.amount, amountColor: PDF_COLORS[a.tone], quantity: '', unit: '' });
+        }
+        if (creditBalance > 0) {
+            orders.push({ productName: CREDIT_LABEL, amount: creditBalance, amountColor: PDF_COLORS.credit, quantity: '', unit: '' });
         }
         const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        return { orders, retailer, isOutstanding: true, invoiceNumber: `STMT-${today}` };
+        return { orders, orderCount: rows.length, retailer, isOutstanding: true, invoiceNumber: `STMT-${today}`, totalColor: PDF_COLORS[netOutstanding > 0 ? 'owed' : 'cleared'] };
     };
 
     const handleThermal = async () => {
@@ -165,7 +216,16 @@ export default function OutstandingInvoice({ retailer, salesOrders, payments, or
                 {notices}
                 <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-tertiary)' }}>
                     {cleared ? (
-                        <p>🎉 No unpaid orders! All dues are cleared.</p>
+                        <>
+                            <p>🎉 No unpaid orders! All dues are cleared.</p>
+                            {creditBalance > 0 && (
+                                <p style={{ marginTop: '0.5rem', color: 'var(--text-secondary)' }}>
+                                    <strong style={{ color: '#38bdf8' }}>{money(creditBalance)}</strong> is held as credit on this account
+                                    {adjustments.length > 0 && <> ({adjustments.filter(a => a.amount < 0).map(a => `${a.label.replace(/^Less: /, '')} ${money(-a.amount)}`).join(', ')})</>}.
+                                    {' '}No refund has been recorded.
+                                </p>
+                            )}
+                        </>
                     ) : paymentsKnown && accountOutstanding > 0 ? (
                         <p>No sales order is marked unpaid, but the account balance shows <strong style={{ color: 'var(--danger)' }}>{money(accountOutstanding)}</strong> outstanding. Check this partner's payment entries.</p>
                     ) : (
@@ -179,7 +239,6 @@ export default function OutstandingInvoice({ retailer, salesOrders, payments, or
     const cell = { padding: '0.65rem 0.5rem', verticalAlign: 'top' as const };
     const numCell = { ...cell, textAlign: 'right' as const, whiteSpace: 'nowrap' as const };
     const sub = { fontSize: '0.72rem', marginTop: '0.15rem' };
-    const summaryLine = { display: 'flex', justifyContent: 'space-between', gap: '1rem', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.4rem' };
 
     return (
         <div style={{ padding: '1.5rem' }}>
@@ -214,17 +273,41 @@ export default function OutstandingInvoice({ retailer, salesOrders, payments, or
                 </table>
             </div>
 
-            {/* Total */}
-            <div style={{ padding: '1.25rem 1.5rem', background: 'hsla(0, 84%, 60%, 0.08)', border: '1px solid hsla(0,84%,60%,0.3)', borderRadius: '12px', marginBottom: '1.5rem' }}>
-                {difference !== 0 && (
-                    <>
-                        <div style={summaryLine}><span>Due on {rows.length} order{rows.length !== 1 ? 's' : ''}</span><span>{money(orderOutstanding)}</span></div>
-                        <div style={summaryLine}><span>{differenceLabel}</span><span>{difference > 0 ? '−' : '+'}{money(Math.abs(difference))}</span></div>
-                    </>
+            {/* Summary: styled by meaning, see .os-summary in index.css */}
+            <div className="os-summary">
+                {adjustments.length > 0 && (
+                    <div className="os-lines">
+                        <div className="os-line" data-tone="due">
+                            <span>Due on {rows.length} order{rows.length !== 1 ? 's' : ''}</span>
+                            <span className="os-amount">{money(orderOutstanding)}</span>
+                        </div>
+                        {adjustments.map(a => (
+                            <div key={a.key} className="os-line" data-tone={a.tone}>
+                                <span>
+                                    {a.label}
+                                    {a.detail && <span className="os-line-detail">{a.detail}</span>}
+                                </span>
+                                <span className="os-amount">{signed(a.amount)}</span>
+                            </div>
+                        ))}
+                        {creditBalance > 0 && (
+                            <div className="os-line os-line--balance" data-tone="credit">
+                                <span>{CREDIT_LABEL}</span>
+                                <span className="os-amount">{money(creditBalance)}</span>
+                            </div>
+                        )}
+                    </div>
                 )}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '1rem', color: 'var(--text-secondary)' }}>TOTAL OUTSTANDING</span>
-                    <span style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--danger)' }}>{money(netOutstanding)}</span>
+                <div className="os-total" data-cleared={netOutstanding <= 0}>
+                    <div className="os-total-row">
+                        <span className="os-total-label">TOTAL OUTSTANDING</span>
+                        <span className="os-total-amount">{money(netOutstanding)}</span>
+                    </div>
+                    {creditBalance > 0 && (
+                        <div className="os-total-note">
+                            The retailer is in credit by {money(creditBalance)}. It stays on the account and reduces what is owed on future orders. No refund has been recorded.
+                        </div>
+                    )}
                 </div>
             </div>
 

@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Link, useLocation, Navigate, useNavigate 
 import { Home, Users, UserPlus, LogOut, ReceiptText, ShieldAlert, Calculator, Settings, Package, ChevronDown, Layers, Truck, ShoppingCart, BarChart3, Activity, Bell, ClipboardList, Star, Link2, Bot, Loader2, Menu, X, Target, Sun, Moon, Receipt, HelpCircle, LifeBuoy, ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import LanguageSwitcher from './components/LanguageSwitcher';
+import GlobalNavSearch from './components/GlobalNavSearch';
 import EnvBadge from './components/EnvBadge';
 import OfflineBanner from './components/OfflineBanner';
 import PasswordResetPrompt from './components/PasswordResetPrompt';
@@ -363,6 +364,16 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
     adminItems.push({ path: '/super-admin', icon: <ShieldAlert size={17} />, label: '🛡️ Super Admin', screenKey: 'admin' });
   }
 
+  // Header page search: the drawer entries this user is shown below, in the same
+  // conditions (the top navbar's visible tabs are added by GlobalNavSearch).
+  const searchPages = [
+    ...((isOwner || isShopkeeper) ? navItems : []),
+    ...((userRole === 'admin' || isShopkeeper) ? adminItems : []),
+    ...(userRole === 'sales' ? [{ path: '/sales-targets', label: 'Sales Targets' }, { path: '/worklist', label: 'Worklist' }] : []),
+    ...(userRole === 'retailer' ? [{ path: '/worklist', label: 'My Orders' }, { path: '/settings', label: 'Settings' }] : []),
+    ...(currentUser ? [{ path: '/help', label: 'Help Center' }, { path: '/support', label: 'Support Tickets' }] : []),
+  ].map(({ path, label }) => ({ path, label }));
+
   const isAdminPath = adminItems.some(i => location.pathname === i.path || location.pathname.startsWith(i.path + '/'));
 
   const navLinkStyle = (path: string, accent = 'primary') => {
@@ -431,6 +442,7 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
           <EnvBadge />
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
+          <GlobalNavSearch pages={searchPages} />
           <LanguageSwitcher />
           {/* Light/Dark toggle */}
           <button

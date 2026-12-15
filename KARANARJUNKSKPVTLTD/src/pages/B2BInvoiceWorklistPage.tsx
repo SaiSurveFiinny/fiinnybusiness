@@ -18,6 +18,7 @@ import {
     partyKey, normalizeGstin, gstinStatus, formatIsoDate, toIsoDate, periodLabel, periodSlug,
 } from '../utils/billFilters';
 import { salesFigures, salesInvoiceIso } from '../utils/billFigures';
+import { isLiveSalesOrder, resolveAmountPaid, resolveBillAmount, resolveBillOutstanding, salesAmountAfterReturns } from '../utils/salesReport';
 import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
 
@@ -61,14 +62,14 @@ interface B2BInvoice {
     invoiceType?: string;
     buyerGstin?: string;
     deleted?: boolean;
+    returnTotal?: number;
     createdAt?: { toDate?: () => Date };
 }
 
 // Amounts can live under a few legacy field names — read whichever is present.
-const amountOf = (o: B2BInvoice) => Number(o.grandTotal ?? o.netAmount ?? o.totalAmount ?? 0);
-const paidOf = (o: B2BInvoice) =>
-    Number(o.amountPaid ?? (String(o.paymentStatus).toLowerCase() === 'paid' ? amountOf(o) : 0));
-const outstandingOf = (o: B2BInvoice) => Math.max(0, amountOf(o) - paidOf(o));
+const amountOf = resolveBillAmount;
+const paidOf = (o: B2BInvoice) => resolveAmountPaid(o, amountOf(o));
+const outstandingOf = (o: B2BInvoice) => isLiveSalesOrder(o) ? resolveBillOutstanding(salesAmountAfterReturns(o), paidOf(o)) : 0;
 
 const ORDER_STATUSES = ['confirmed', 'dispatched', 'delivered'];
 
@@ -242,8 +243,8 @@ export default function B2BInvoiceWorklistPage() {
     };
 
     const kpi = useMemo(() => ({
-        count: invoices.length,
-        totalInvoiced: invoices.reduce((s, o) => s + amountOf(o), 0),
+        count: invoices.filter(isLiveSalesOrder).length,
+        totalInvoiced: invoices.filter(isLiveSalesOrder).reduce((s, o) => s + amountOf(o), 0),
         totalOutstanding: invoices.reduce((s, o) => s + outstandingOf(o), 0),
         overdue: invoices.filter(o => outstandingOf(o) > 0 && o.dueDate && new Date(o.dueDate) < new Date()).length,
     }), [invoices]);
@@ -550,19 +551,9 @@ export default function B2BInvoiceWorklistPage() {
                                             )}
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
-                                            {isViewOnly ? (
-                                                <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.6rem', borderRadius: '8px', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', border: `1px solid ${out <= 0 ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.25)'}` }}>
-                                                    {out <= 0 ? 'Paid' : 'Pending'}
-                                                </span>
-                                            ) : (
-                                                <select
-                                                    value={out <= 0 ? 'Paid' : 'Pending'}
-                                                    onChange={e => markPayment(o, e.target.value as 'Paid' | 'Pending')}
-                                                    style={{ fontSize: '0.78rem', padding: '0.3rem 0.5rem', borderRadius: '8px', cursor: 'pointer', fontFamily: 'inherit', border: '1px solid var(--surface-border)', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', fontWeight: 600 }}>
-                                                    <option value="Pending">Pending</option>
-                                                    <option value="Paid">Paid</option>
-                                                </select>
-                                            )}
+                                            <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.6rem', borderRadius: '8px', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', border: `1px solid ${out <= 0 ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.25)'}` }}>
+                                                {out <= 0 ? 'Paid' : 'Pending'}
+                                            </span>
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
                                             <TrackingBadge status={o.status} />

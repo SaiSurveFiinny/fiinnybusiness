@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
-    getDocs, query, orderBy, limit,
+    onSnapshot, query, orderBy, limit,
     where, Timestamp,
 } from 'firebase/firestore';
+import { shiftCalendarDay } from '../utils/dateRanges';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection } from '../utils/tenantPath';
@@ -88,8 +89,8 @@ const MODULE_COLORS: Partial<Record<string, string>> = {
 function fmtTimestamp(ts: Timestamp | null): string {
     if (!ts) return '—';
     const d = ts.toDate();
-    const date = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-    const time = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const date = d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+    const time = d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true });
     return `${date}, ${time}`;
 }
 
@@ -97,8 +98,8 @@ function fmtTimestampShort(ts: Timestamp | null): { date: string; time: string }
     if (!ts) return { date: '—', time: '' };
     const d = ts.toDate();
     return {
-        date: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-        time: d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }),
+        date: d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }),
+        time: d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true }),
     };
 }
 
@@ -172,34 +173,25 @@ export default function AuditLogPage() {
     const [userFilter, setUser]       = useState('');   // userName value
     const [roleFilter, setRole]       = useState('');
 
-    const fetchEntries = async () => {
-        if (!tenantId) return;
+    const [refresh, setRefresh] = useState(0);
+    const [loadError, setLoadError] = useState(false);
+    const [pageSize, setPageSize] = useState(1000);
+    const [hasMore, setHasMore] = useState(false);
+    useEffect(() => {
+        setEntries([]);
         setLoading(true);
-        try {
-            let q = query(
-                getTenantCollection(db, tenantId, 'auditLogs'),
-                orderBy('timestamp', 'desc'),
-                limit(1000),
-            );
-            if (dateFrom) {
-                const from = new Date(dateFrom); from.setHours(0, 0, 0, 0);
-                q = query(q, where('timestamp', '>=', Timestamp.fromDate(from)));
-            }
-            if (dateTo) {
-                const to = new Date(dateTo); to.setHours(23, 59, 59, 999);
-                q = query(q, where('timestamp', '<=', Timestamp.fromDate(to)));
-            }
-            const snap = await getDocs(q);
-            setEntries(snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<AuditEntry, 'id'>) })));
-        } catch (err) {
-            console.error('AuditLog fetch error:', err);
-        } finally {
+        setLoadError(false);
+        if (!tenantId || !['admin', 'owner'].includes(userRole ?? '')) return;
+        let q = query(getTenantCollection(db, tenantId, 'auditLogs'), orderBy('timestamp', 'desc'), limit(pageSize + 1));
+        const midnight = (day: string) => Timestamp.fromDate(new Date(day + 'T00:00:00+05:30'));
+        if (dateFrom) q = query(q, where('timestamp', '>=', midnight(dateFrom)));
+        if (dateTo) q = query(q, where('timestamp', '<', midnight(shiftCalendarDay(dateTo, 1))));
+        return onSnapshot(q, snap => {
+            setHasMore(snap.size > pageSize);
+            setEntries(snap.docs.slice(0, pageSize).map(d => ({ ...d.data(), id: d.id } as AuditEntry)));
             setLoading(false);
-        }
-    };
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { fetchEntries(); }, [tenantId]);
+        }, () => { setLoadError(true); setLoading(false); });
+    }, [tenantId, userRole, dateFrom, dateTo, refresh, pageSize]);
 
     // Derive unique users and roles from loaded data for dropdowns
     const uniqueUsers = useMemo(() => {
@@ -269,7 +261,7 @@ export default function AuditLogPage() {
                         Append-only record of all system events · {entries.length} entries loaded
                     </p>
                 </div>
-                <button onClick={fetchEntries} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.9rem', fontSize: '0.82rem' }}>
+                <button onClick={() => setRefresh(n => n + 1)} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.9rem', fontSize: '0.82rem' }}>
                     <RefreshCw size={13} /> Refresh
                 </button>
             </div>
@@ -303,13 +295,13 @@ export default function AuditLogPage() {
                 <FilterSelect value={userFilter} onChange={setUser} placeholder="All Users" options={uniqueUsers} />
 
                 {/* Role dropdown */}
-                <FilterSelect value={roleFilter} onChange={setRole} placeholder="All Roles" options={uniqueRoles.map(cap)} />
+                <FilterSelect value={roleFilter} onChange={setRole} placeholder="All Roles" options={uniqueRoles} />
 
                 {/* Module */}
-                <FilterSelect value={moduleFilter} onChange={setModule} placeholder="All Modules" options={ALL_MODULES} />
+                <FilterSelect value={moduleFilter} onChange={setModule} placeholder="All Modules" options={[...new Set([...ALL_MODULES, ...entries.map(e => e.module)])].filter(Boolean)} />
 
                 {/* Action */}
-                <FilterSelect value={actionFilter} onChange={setAction} placeholder="All Actions" options={ALL_ACTIONS} />
+                <FilterSelect value={actionFilter} onChange={setAction} placeholder="All Actions" options={[...new Set([...ALL_ACTIONS, ...entries.map(e => e.action)])].filter(Boolean)} />
 
                 {/* Clear + count */}
                 {hasFilters && (
@@ -325,7 +317,10 @@ export default function AuditLogPage() {
             </div>
 
             {/* ── Table ── */}
-            {loading ? (
+            {!loading && !loadError && hasMore && <button className="btn btn-secondary" onClick={() => setPageSize(n => n + 1000)}>
+                Load older events · filters apply to loaded entries
+            </button>}
+            {loadError ? <p role="alert">Failed to load audit events. Please refresh.</p> : loading ? (
                 <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
                     <RefreshCw size={16} className="animate-spin" style={{ color: 'var(--primary-light)' }} /> Loading…
                 </div>
@@ -483,11 +478,6 @@ export default function AuditLogPage() {
                         <span style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)' }}>
                             Showing {filtered.length} of {entries.length} entries · sorted newest first
                         </span>
-                        {entries.length >= 1000 && (
-                            <span style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)' }}>
-                                Showing most recent 1,000 — narrow the date range to see older events
-                            </span>
-                        )}
                     </div>
                 </div>
             )}
