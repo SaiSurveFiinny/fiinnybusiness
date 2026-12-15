@@ -17,7 +17,7 @@ import { AGRI_CATEGORIES } from '../utils/constants';
 import Papa from 'papaparse';
 import {
   type NumFilter, EMPTY_NUM, matchNum, isNumActive,
-  HDR_COL_STYLE, SortLabel, ColumnTextFilter, ColumnNumFilter, ColumnSelectFilter,
+  HDR_COL_STYLE, SortLabel, ColumnTextFilter, ColumnNumFilter, ColumnSelectFilter, ColumnMultiSelectFilter,
 } from '../components/tableFilters';
 import { useColumnLayout } from '../hooks/useColumnLayout';
 
@@ -243,7 +243,7 @@ export default function RateSheetPage() {
 
   // ── Column filters + sort ─────────────────────────────────────────────────
   const [fBatch, setFBatch]       = useState('');
-  const [fCategory, setFCategory] = useState('');           // '' = all
+  const [fCategory, setFCategory] = useState<string[]>([]);  // [] = all
   const [fMfg, setFMfg]           = useState('');
   const [fUnit, setFUnit]         = useState('');           // '' = all
   const [fSize, setFSize]         = useState<NumFilter>(EMPTY_NUM);
@@ -747,7 +747,7 @@ export default function RateSheetPage() {
   );
 
   const anyColumnFilter =
-    fBatch.trim() !== '' || fCategory !== '' || fMfg.trim() !== '' || fUnit !== '' ||
+    fBatch.trim() !== '' || fCategory.length > 0 || fMfg.trim() !== '' || fUnit !== '' ||
     [fSize, fGst, fMrp, fPurch, fRetail, fSales, fStock].some(isNumActive);
 
   // ── Filter + sort ───────────────────────────────────────────────────────────
@@ -767,7 +767,7 @@ export default function RateSheetPage() {
       )) return false;
       // Column filters
       if (batchQ && !(p.batchNumber || '').toLowerCase().includes(batchQ)) return false;
-      if (fCategory && (p.type || '') !== fCategory) return false;
+      if (fCategory.length > 0 && !fCategory.includes((p.type || ''))) return false;
       if (mfgQ && !(p.mfgCompany || '').toLowerCase().includes(mfgQ)) return false;
       if (fUnit && (p.unitMeasure || p.baseUnit || '') !== fUnit) return false;
       if (!matchNum(p.unitSize ?? 0, fSize)) return false;
@@ -872,7 +872,12 @@ export default function RateSheetPage() {
       case 'category': inner = (
         <div style={HDR_COL_STYLE}>
           <SortLabel label="Category" active={sortCol === 'type'} dir={sortDir} onClick={() => toggleSort('type')} />
-          <ColumnSelectFilter value={fCategory} options={categoryOptions} onChange={setFCategory} allLabel="All Categories" />
+          <ColumnMultiSelectFilter
+            selected={fCategory}
+            options={categoryOptions.map(c => ({ value: c, label: c }))}
+            onChange={setFCategory}
+            allLabel="All Categories"
+          />
         </div>
       ); break;
       case 'mfg': inner = (
