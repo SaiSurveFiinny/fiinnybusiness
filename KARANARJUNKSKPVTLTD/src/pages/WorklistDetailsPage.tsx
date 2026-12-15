@@ -1,3 +1,5 @@
+import { billBalance } from '../utils/customerLedger';
+import { salesReportDate } from '../utils/salesReport';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -437,25 +439,12 @@ export default function WorklistDetailsPage() {
         if (soFStatus) rows = rows.filter(so => (so.status || '') === soFStatus);
         if (soFPayment) {
             rows = rows.filter(so => {
-                const invoiceTotal = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
-                const amountPaid = Number(so.amountPaid) || 0;
-                const outstanding = Math.max(0, salesOrderTotal(so) - amountPaid);
-                const fullyPaid = invoiceTotal > 0 && outstanding === 0 && (amountPaid > 0 || b2bReturnedAmount(so) > 0);
-                if (soFPayment === 'Paid') return fullyPaid;
-                if (soFPayment === 'Pending') return !fullyPaid && (so.paymentStatus || 'Pending') === 'Pending';
-                if (soFPayment === 'Partial') return (so.paymentStatus || '') === 'Partial';
-                return true;
+                const balance = billBalance(so);
+                return (balance.total === 0 ? 'Returned' : balance.paymentStatus) === soFPayment;
             });
         }
-        if (isNumActive(soFTotal)) {
-            rows = rows.filter(so => matchNum(Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0), soFTotal));
-        }
-        if (isNumActive(soFOs)) {
-            rows = rows.filter(so => {
-                const t = salesOrderTotal(so);
-                return matchNum(Math.max(0, t - Number(so.amountPaid || 0)), soFOs);
-            });
-        }
+        if (isNumActive(soFTotal)) rows = rows.filter(so => matchNum(salesOrderTotal(so), soFTotal));
+        if (isNumActive(soFOs)) rows = rows.filter(so => matchNum(billBalance(so).outstanding, soFOs));
 
         const dir = soSortDir === 'asc' ? 1 : -1;
         rows.sort((a, b) => {
@@ -463,11 +452,11 @@ export default function WorklistDetailsPage() {
                 case 'invoice': return dir * (a.orderNumber || a.invoiceNumber || a.id).localeCompare(b.orderNumber || b.invoiceNumber || b.id);
                 case 'date':    return dir * (a.invoiceDate || '').localeCompare(b.invoiceDate || '');
                 case 'status':  return dir * (a.status || '').localeCompare(b.status || '');
-                case 'payment': return dir * ((a.paymentStatus || 'Pending').localeCompare(b.paymentStatus || 'Pending'));
-                case 'total':   return dir * (Number(a.grandTotal ?? a.netAmount ?? a.totalAmount ?? 0) - Number(b.grandTotal ?? b.netAmount ?? b.totalAmount ?? 0));
+                case 'payment': return dir * billBalance(a).paymentStatus.localeCompare(billBalance(b).paymentStatus);
+                case 'total':   return dir * (salesOrderTotal(a) - salesOrderTotal(b));
                 case 'outstanding': {
-                    const oA = Math.max(0, salesOrderTotal(a) - Number(a.amountPaid || 0));
-                    const oB = Math.max(0, salesOrderTotal(b) - Number(b.amountPaid || 0));
+                    const oA = billBalance(a).outstanding;
+                    const oB = billBalance(b).outstanding;
                     return dir * (oA - oB);
                 }
                 default: return 0;
@@ -1576,10 +1565,10 @@ export default function WorklistDetailsPage() {
                 // Order trend: group salesOrders by month (last 6)
                 const monthMap: Record<string, number> = {};
                 liveSalesOrders.forEach((so: any) => {
-                    const d = so.createdAt?.toDate ? so.createdAt.toDate() : null;
-                    if (!d) return;
-                    const key = d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
-                    monthMap[key] = (monthMap[key] || 0) + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
+                    const day = salesReportDate(so);
+                    if (!day) return;
+                    const key = new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
+                    monthMap[key] = (monthMap[key] || 0) + salesOrderTotal(so);
                 });
                 const trendData = Object.entries(monthMap)
                     .map(([month, value]) => ({ month, value }))
@@ -2508,13 +2497,9 @@ export default function WorklistDetailsPage() {
                                                     const date = so.invoiceDate
                                                         ? new Date(so.invoiceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' })
                                                         : (so.createdAt?.toDate ? new Date(so.createdAt.toDate()).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
-                                                    const invoiceTotal = Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
-                                                    const amountPaid = Number(so.amountPaid) || 0;
-                                                    // B2B Sales Returns (credit notes) reduce what is owed; the
-                                                    // invoice total shown stays the original billed amount.
+                                                    const { total: invoiceTotal, paid: amountPaid, outstanding, paymentStatus } = billBalance(so);
                                                     const returnedAmt = b2bReturnedAmount(so);
-                                                    const outstanding = Math.max(0, salesOrderTotal(so) - amountPaid);
-                                                    const fullyPaid = invoiceTotal > 0 && outstanding === 0 && (amountPaid > 0 || returnedAmt > 0);
+                                                    const fullyPaid = outstanding === 0;
                                                     const rowBg = isSelected ? 'hsla(210,100%,70%,0.07)' : isExpanded ? 'var(--surface-raised)' : 'transparent';
                                                     return (
                                                         <>
@@ -2577,16 +2562,16 @@ export default function WorklistDetailsPage() {
                                                                 {/* Payment Status */}
                                                                 <td style={{ padding: '0.6rem 0.75rem', whiteSpace: 'nowrap' }}>
                                                                     {fullyPaid ? (
-                                                                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#10b981' }}>{amountPaid > 0 ? '✅ Paid' : '↩ Returned'}</span>
+                                                                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#10b981' }}>{invoiceTotal > 0 ? '✅ Paid' : '↩ Returned'}</span>
                                                                     ) : (
-                                                                        <span style={{ fontSize: '0.7rem', fontWeight: 600, color: so.paymentStatus === 'Partial' ? '#f59e0b' : '#ef4444' }}>
-                                                                            {so.paymentStatus || 'Pending'}
+                                                                        <span style={{ fontSize: '0.7rem', fontWeight: 600, color: paymentStatus === 'Partial' ? '#f59e0b' : '#ef4444' }}>
+                                                                            {paymentStatus}
                                                                         </span>
                                                                     )}
                                                                 </td>
                                                                 {/* Total */}
                                                                 <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 600, color: 'var(--text-primary)' }}>
-                                                                    ₹{invoiceTotal.toLocaleString()}
+                                                                    ₹{invoiceTotal.toLocaleString('en-IN')}
                                                                 </td>
                                                                 {/* Outstanding */}
                                                                 <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -2644,7 +2629,7 @@ export default function WorklistDetailsPage() {
                                                                                         <option value="delivered">🏠 Delivered</option>
                                                                                     </select>
                                                                                     <label style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', fontWeight: 600, whiteSpace: 'nowrap' }}>Payment Status</label>
-                                                                                    <select value={so.paymentStatus || 'Pending'} onChange={e => updateOrderStatus(so.id, 'paymentStatus', e.target.value, so)}
+                                                                                    <select value={paymentStatus} onChange={e => updateOrderStatus(so.id, 'paymentStatus', e.target.value, so)}
                                                                                         style={{ fontSize: '0.78rem', padding: '0.25rem 0.5rem', borderRadius: '8px', border: '1px solid var(--surface-border)', background: so.paymentStatus === 'Paid' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: so.paymentStatus === 'Paid' ? '#10b981' : '#ef4444', cursor: 'pointer' }}>
                                                                                         <option value="Pending">💳 Payment Pending</option>
                                                                                         <option value="Paid">✅ Payment Done</option>

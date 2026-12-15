@@ -5,7 +5,7 @@ import { query, onSnapshot, orderBy, where, type QuerySnapshot } from 'firebase/
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection } from '../utils/tenantPath';
-import { resolveSalesBill } from '../utils/salesReport';
+import { netSaleLine, resolveSalesBill } from '../utils/salesReport';
 import { gstFromInclusive, resolveSaleLine, openingStock as calcOpeningStock } from '../utils/stockReport';
 import {
     Package2, Loader2, Search, X, Download,
@@ -589,11 +589,13 @@ export default function StockReportPage() {
                 const bill = resolveSalesBill(doc.id, o);
                 if (!bill || bill.date < dateFrom || bill.date > dateTo) continue;
                 const { billNumber: orderNum, date, channel: type } = bill;
-                for (const li of (o.lineItems || [])) {
+                for (const [index, li] of (o.lineItems || []).entries()) {
                     if (!li.productId) continue;
                     const prod = prodMap.get(li.productId);
                     const r = resolveSaleLine(li, prod);
-                    rows.push({ orderId: doc.id, orderNumber: orderNum, date, type, customerName: bill.customerName, productId: r.productId, productName: r.productName, qty: r.qty, unit: r.unit, rate: r.rate, amount: r.amount, gstPct: r.gstPct, batchNo: r.batchNo });
+                    const { qty, amount } = netSaleLine(bill, o.returnedQty, index, r.qty, r.amount);
+                    if (!qty) continue;
+                    rows.push({ orderId: doc.id, orderNumber: orderNum, date, type, customerName: bill.customerName, productId: r.productId, productName: r.productName, qty, unit: r.unit, rate: r.rate, amount, gstPct: r.gstPct, batchNo: r.batchNo });
                 }
             }
             setSaleRows(rows);

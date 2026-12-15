@@ -209,7 +209,7 @@ class _SummaryCard extends ConsumerWidget {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          fmtInr(m.total),
+                          fmtInrExact(m.total),
                           style: AppText.figure.copyWith(
                             fontSize: 30,
                             letterSpacing: -0.8,
@@ -224,20 +224,23 @@ class _SummaryCard extends ConsumerWidget {
             child: Row(
               children: [
                 _MiniStat(
-                  label: 'Received',
+                  label: 'Applied',
                   value: loading || m.paymentAmountsMissing
                       ? '—'
-                      : fmtInrCompact(m.collected),
+                      : fmtInrExact(m.collected),
                   color: AppColors.good,
                   icon: Icons.south_west_rounded,
-                  onTap: () => openBills(ref, status: BillStatusFilter.received),
+                  onTap: () =>
+                      openBills(ref, status: BillStatusFilter.received),
                 ),
                 VerticalDivider(width: 1, color: AppColors.border),
                 _MiniStat(
-                  label: unpaidCount == 0 ? 'Unpaid' : 'Unpaid · $unpaidCount',
+                  label: unpaidCount == 0
+                      ? 'Bill dues'
+                      : 'Bill dues · $unpaidCount',
                   value: loading || m.paymentAmountsMissing
                       ? '—'
-                      : fmtInrCompact(m.outstanding),
+                      : fmtInrExact(m.outstanding),
                   color: AppColors.critical,
                   icon: Icons.schedule_rounded,
                   onTap: () => openBills(ref, status: BillStatusFilter.unpaid),
@@ -247,7 +250,7 @@ class _SummaryCard extends ConsumerWidget {
                   label: 'Avg bill',
                   value: loading || m.billCount == 0
                       ? '—'
-                      : fmtInrCompact(m.average),
+                      : fmtInrExact(m.average),
                   color: AppColors.primary,
                   icon: Icons.receipt_outlined,
                   onTap: () => openBills(ref),
@@ -492,7 +495,7 @@ class _CollectMoney extends ConsumerWidget {
                           TextSpan(
                             children: [
                               TextSpan(
-                                text: fmtInr(p.retailerOutstanding),
+                                text: fmtInrExact(p.retailerOutstanding),
                                 style: AppText.amount.copyWith(
                                   fontSize: 17,
                                   color: AppColors.critical,
@@ -695,7 +698,7 @@ class _ChannelRow extends StatelessWidget {
                               .copyWith(fontWeight: FontWeight.w600),
                         ),
                       ),
-                      Text(fmtInr(amount), style: AppText.amount),
+                      Text(fmtInrExact(amount), style: AppText.amount),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -814,7 +817,7 @@ class _TopCustomers extends ConsumerWidget {
                                   ),
                                 ),
                                 const SizedBox(width: 10),
-                                Text(fmtInrCompact(items[i].amount),
+                                Text(fmtInrExact(items[i].amount),
                                     style: AppText.amount),
                               ],
                             ),

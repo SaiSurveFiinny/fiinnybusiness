@@ -19,7 +19,8 @@ import 'pos_screen.dart';
 final recentBillsProvider = StreamProvider.autoDispose<List<Bill>>((ref) {
   final user = ref.watch(appUserProvider).valueOrNull;
   if (user == null) return Stream.value(const []);
-  return tenantCollection(ref.watch(firestoreProvider), user.tenantId, 'salesOrders')
+  return tenantCollection(
+          ref.watch(firestoreProvider), user.tenantId, 'salesOrders')
       .orderBy('createdAt', descending: true)
       .limit(25)
       .snapshots()
@@ -41,8 +42,8 @@ class SellScreen extends ConsumerWidget {
     var total = 0.0, received = 0.0, due = 0.0, pos = 0, b2b = 0;
     for (final bill in bills.valueOrNull ?? const <Bill>[]) {
       if (bill.date != today || bill.channel == Channel.online) continue;
-      total += bill.amount;
-      received += bill.amountPaid;
+      total += bill.netSales;
+      received += bill.appliedPaid;
       due += bill.outstanding;
       if (bill.channel == Channel.b2b) {
         b2b++;
@@ -61,26 +62,37 @@ class SellScreen extends ConsumerWidget {
             Text('SELL', style: kMicro),
             const SizedBox(height: 4),
             Text(user?.businessName ?? '',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.ink)),
             const SizedBox(height: 14),
             Row(children: [
               Expanded(
                 child: KpiCard(
-                    label: 'Billed today', value: bills.hasValue ? fmtInrCompact(total) : '—', sub: bills.hasValue ? '$pos POS · $b2b B2B' : 'Sales figures unavailable'),
+                    label: 'Net sales today',
+                    value: bills.hasValue ? fmtInrExact(total) : '—',
+                    sub: bills.hasValue
+                        ? '$pos POS · $b2b B2B'
+                        : 'Sales figures unavailable'),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: KpiCard(
                   label: 'Credit today',
-                  value: bills.hasValue ? fmtInrCompact(due) : '—',
+                  value: bills.hasValue ? fmtInrExact(due) : '—',
                   accent: AppColors.warning,
-                  sub: bills.hasValue ? 'received ${fmtInrCompact(received)}' : 'Payment figures unavailable',
+                  sub: bills.hasValue
+                      ? 'applied ${fmtInrExact(received)}'
+                      : 'Payment figures unavailable',
                 ),
               ),
             ]),
             const SizedBox(height: 14),
             if (access == null || !access.planLoaded)
-              const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()))
+              const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()))
             else if (!access.anyBilling)
               EmptyNote(_whyNoBilling(access))
             else
@@ -92,8 +104,8 @@ class SellScreen extends ConsumerWidget {
                       title: 'POS bill',
                       sub: 'Counter sale · KA-',
                       color: AppColors.pos,
-                      onTap: () => Navigator.of(context)
-                          .push(MaterialPageRoute(builder: (_) => const PosScreen())),
+                      onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const PosScreen())),
                     ),
                   ),
                 if (access.pos && access.b2b) const SizedBox(width: 10),
@@ -104,14 +116,16 @@ class SellScreen extends ConsumerWidget {
                       title: 'B2B invoice',
                       sub: 'GST wholesale · SIPL/',
                       color: AppColors.b2b,
-                      onTap: () => Navigator.of(context)
-                          .push(MaterialPageRoute(builder: (_) => const B2bInvoiceScreen())),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const B2bInvoiceScreen())),
                     ),
                   ),
               ]),
             const SectionTitle('Recent bills'),
             recent.when(
-              loading: () => const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator())),
+              loading: () => const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Center(child: CircularProgressIndicator())),
               error: (_, __) => const EmptyNote('Could not load recent bills.'),
               data: (list) => list.isEmpty
                   ? const EmptyNote('No bills yet.')
@@ -169,12 +183,18 @@ class _BigAction extends StatelessWidget {
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: color.withValues(alpha: 0.4)),
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Icon(icon, color: color, size: 28),
             const SizedBox(height: 14),
-            Text(title, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.ink)),
+            Text(title,
+                style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                    color: AppColors.ink)),
             const SizedBox(height: 2),
-            Text(sub, style: TextStyle(fontSize: 11.5, color: AppColors.inkDim)),
+            Text(sub,
+                style: TextStyle(fontSize: 11.5, color: AppColors.inkDim)),
           ]),
         ),
       ),
@@ -191,6 +211,7 @@ class _RecentTile extends StatelessWidget {
     final b = bill;
     final color = switch (b.paymentState) {
       PaymentState.paid => AppColors.good,
+      PaymentState.returned => AppColors.warning,
       PaymentState.partial => AppColors.warning,
       PaymentState.pending => AppColors.critical,
     };
@@ -199,8 +220,8 @@ class _RecentTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: () => Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => BillDetailScreen(orderId: b.id))),
+        onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => BillDetailScreen(orderId: b.id))),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
@@ -209,18 +230,27 @@ class _RecentTile extends StatelessWidget {
           ),
           child: Row(children: [
             Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(b.customerName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: AppColors.ink)),
-                Text('${b.number}  ·  ${b.channel.label}  ·  ${fmtDayMonth(b.date)}',
-                    style: TextStyle(fontSize: 11.5, color: AppColors.inkMute)),
-              ]),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(b.customerName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                            color: AppColors.ink)),
+                    Text(
+                        '${b.number}  ·  ${b.channel.label}  ·  ${fmtDayMonth(b.date)}',
+                        style: TextStyle(
+                            fontSize: 11.5, color: AppColors.inkMute)),
+                  ]),
             ),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(fmtInr(b.amount), style: kTabular.copyWith(fontSize: 13.5)),
-              Text(b.paymentState.label.toUpperCase(), style: kMicro.copyWith(color: color)),
+              Text(fmtInrExact(b.netSales),
+                  style: kTabular.copyWith(fontSize: 13.5)),
+              Text(b.paymentState.label.toUpperCase(),
+                  style: kMicro.copyWith(color: color)),
             ]),
           ]),
         ),

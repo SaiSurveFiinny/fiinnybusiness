@@ -1,3 +1,4 @@
+import { useReceivables } from '../hooks/useReceivables';
 import { useState, useEffect, useMemo } from 'react';
 import { query, orderBy, getDocs, limit, where, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -76,23 +77,24 @@ export default function DashboardPage() {
     const retailerRecords = useAnalyticsCollection(tenantId, 'retailers');
     const loading = retailerRecords.loading;
     const { retailers, stats } = useMemo(() => {
-        let big = 0, medium = 0, small = 0, outstandingKhata = 0;
-        for (const doc of retailerRecords.docs) {
+        let big = 0, medium = 0, small = 0;
+        const partners = retailerRecords.docs.filter(doc => doc.data().channel !== 'pos' && !doc.data().deleted);
+        for (const doc of partners) {
             const data = doc.data();
             if (data.portfolioSize === 'Big') big++;
             else if (data.portfolioSize === 'Medium') medium++;
             else small++;
-            outstandingKhata += Math.max(0, (Number(data.totalSales) || 0) - (Number(data.totalPaid) || 0));
         }
-        const recent = [...retailerRecords.docs].sort((a, b) =>
+        const recent = partners.sort((a, b) =>
             (parseReportDate(b.data().createdAt)?.getTime() ?? 0) - (parseReportDate(a.data().createdAt)?.getTime() ?? 0)
         );
         return {
             retailers: recent.slice(0, 15).map(doc => ({ ...doc.data(), id: doc.id } as Retailer)),
-            stats: { total: recent.length, big, medium, small, outstandingKhata },
+            stats: { total: recent.length, big, medium, small },
         };
     }, [retailerRecords.docs]);
     const sales = useAnalyticsCollection(tenantId, 'salesOrders');
+    const accounts = useReceivables(tenantId, retailerRecords, sales);
     const todayKey = erpDateKey();
     const { salesKpi, totalRevenue, chartData } = useMemo(() => {
         const monthStart = todayKey.slice(0, 7) + '-01';
@@ -101,15 +103,15 @@ export default function DashboardPage() {
         let totalRevenue = 0;
         for (const doc of sales.docs) {
             const bill = resolveSalesBill(doc.id, doc.data());
-            if (!bill || bill.date > todayKey) continue;
-            totalRevenue += bill.billAmount;
-            daily.set(bill.date, (daily.get(bill.date) ?? 0) + bill.billAmount);
+            if (!bill || bill.channel !== 'sale_b2b' || bill.date > todayKey) continue;
+            totalRevenue += bill.netSales;
+            daily.set(bill.date, (daily.get(bill.date) ?? 0) + bill.netSales);
             if (bill.date === todayKey) {
-                salesKpi.today += bill.billAmount;
+                salesKpi.today += bill.netSales;
                 salesKpi.todayCount++;
             }
             if (bill.date >= monthStart) {
-                salesKpi.thisMonth += bill.billAmount;
+                salesKpi.thisMonth += bill.netSales;
                 salesKpi.monthCount++;
             }
             if (bill.outstanding > 0) {
@@ -211,13 +213,7 @@ export default function DashboardPage() {
         }
     };
 
-    /** Compact Indian number formatter: ₹999 / ₹19K / ₹8.54L / ₹1.2Cr */
-    const fmtINR = (n: number): string => {
-        if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(1).replace(/\.0$/, '')}Cr`;
-        if (n >= 1_00_000)    return `₹${(n / 1_00_000).toFixed(2).replace(/\.?0+$/, '')}L`;
-        if (n >= 1_000)       return `₹${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-        return `₹${Math.round(n).toLocaleString('en-IN')}`;
-    };
+    const fmtINR = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
     const displayName = userName ? userName.split(' ')[0] : (currentUser?.displayName ? currentUser.displayName.split(' ')[0] : 'there');
 
@@ -404,7 +400,7 @@ export default function DashboardPage() {
                 <div className="glass-panel" style={{ padding: '1.25rem 1.5rem', borderLeft: '4px solid #f59e0b', background: 'linear-gradient(120deg, rgba(245,158,11,0.08), transparent)', overflow: 'hidden' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
-                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Pending Dues</p>
+                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Unpaid on individual invoices</p>
                             <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#f59e0b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sales.error || sales.loading ? '—' : fmtINR(salesKpi.pendingDues)}</h2>
                             <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>{salesKpi.pendingCount} unpaid invoices</p>
                         </div>
@@ -414,13 +410,13 @@ export default function DashboardPage() {
                     </div>
                 </div>
 
-                {/* Gross Revenue (all time) */}
+                {/* Net Revenue (all time) */}
                 <div className="glass-panel" style={{ padding: '1.25rem 1.5rem', borderLeft: '4px solid #0ea5e9', background: 'linear-gradient(120deg, rgba(14,165,233,0.08), transparent)', overflow: 'hidden' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
-                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Gross Business Value</p>
+                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Net B2B Sales</p>
                             <h2 style={{ margin: 0, fontSize: 'clamp(1.1rem, 2.5vw, 1.55rem)', fontWeight: 800, color: '#38bdf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sales.error || sales.loading ? '—' : fmtINR(totalRevenue)}</h2>
-                            <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>All-time B2B and POS bills</p>
+                            <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>{accounts.loading || accounts.error ? 'All-time B2B after returns' : `${fmtINR(accounts.balances.linkedSales)} partners + ${fmtINR(accounts.balances.unlinkedSales)} unlinked`}</p>
                         </div>
                         <div style={{ background: 'rgba(14,165,233,0.15)', borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
                             <TrendingUp size={20} color="#38bdf8" />
@@ -460,7 +456,7 @@ export default function DashboardPage() {
                                 <TrendingUp size={24} color="var(--primary-light)" />
                             </div>
                             <div>
-                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>{t('dashboard.gross_revenue')}</p>
+                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>{'Net sales after returns'}</p>
                                 <h2 style={{ margin: 0, color: 'var(--primary-light)' }}>
                                     {sales.error || sales.loading ? '—' : fmtINR(totalRevenue)}
                                 </h2>
@@ -471,9 +467,9 @@ export default function DashboardPage() {
                                 <ShieldAlert size={24} color="var(--danger)" />
                             </div>
                             <div>
-                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Outstanding Khata</p>
+                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Partner Worklist dues</p>
                                 <h2 style={{ margin: 0, color: 'var(--danger)' }}>
-                                    {retailerRecords.error || loading ? '—' : fmtINR(stats.outstandingKhata)}
+                                    {accounts.error || accounts.loading ? '—' : fmtINR(accounts.balances.partnerDue)}
                                 </h2>
                             </div>
                         </div>

@@ -21,10 +21,11 @@ export type { SaleChannel };
 
 // Payment classification surfaced in the report — derived from paid vs. total,
 // NOT from the raw paymentMethod string (which can be UPI/Card/Khata/etc.).
-export type PaymentType = 'cash' | 'credit' | 'partial';
+export type PaymentType = 'cash' | 'credit' | 'partial' | 'returned';
 
 export const PAYMENT_TYPE_LABEL: Record<PaymentType, string> = {
     cash:    'Paid',
+    returned: 'Returned',
     credit:  'Pending',
     partial: 'Partial',
 };
@@ -69,7 +70,9 @@ export interface SalesBillRow {
     channel: SaleChannel;        // sale_pos (B2C) | sale_b2b
     customerName: string;
     address: string;
-    billAmount: number;
+    billAmount: number; // immutable invoice value
+    netSales: number;
+    appliedPaid: number; // excludes excess payments credited or refunded
     amountPaid: number;
     outstanding: number;         // credit / outstanding remaining on the bill
     paymentType: PaymentType;
@@ -102,7 +105,8 @@ export function resolveAmountPaid(o: RawSalesOrder, billAmount: number): number 
 }
 
 export const isLiveSalesOrder = (order: { status?: string; deleted?: boolean }): boolean =>
-    order.deleted !== true && String(order.status ?? '').trim().toLowerCase() !== 'cancelled';
+    order.deleted !== true && !['cancelled', 'canceled', 'draft', 'void', 'voided', 'rejected', 'deleted']
+        .includes(String(order.status ?? '').trim().toLowerCase());
 
 export function salesReportDate(order: RawSalesOrder): string | null {
     return erpRecordDate(order.invoiceDate) ?? erpRecordDate(order.createdAt);
@@ -111,15 +115,29 @@ export function salesReportDate(order: RawSalesOrder): string | null {
 export function salesReportChannel(order: RawSalesOrder): SaleChannel {
     if (order.invoiceType === 'B2B_GST') return 'sale_b2b';
     const number = String(order.orderNumber ?? '').trim();
-    return /^(B2B[-/]|[A-Z][A-Z0-9]*\/\d{2}-\d{2}\/\d+$)/i.test(number) ? 'sale_b2b' : 'sale_pos';
+    return /^(SO-|B2B[-/]|[A-Z][A-Z0-9]*\/\d{2}-\d{2}\/\d+$)/i.test(number) ? 'sale_b2b' : 'sale_pos';
 }
 
-export function resolveOnlineAmount(order: { grandTotal?: unknown; finalTotal?: unknown; amount?: unknown }): number {
-    return num(order.amount ?? order.grandTotal ?? order.finalTotal);
+export function resolveOnlineAmount(order: RawSalesOrder & { finalTotal?: unknown }): number {
+    return salesAmountAfterReturns(order, num(order.amount ?? order.grandTotal ?? order.finalTotal));
 }
 
 export function salesAmountAfterReturns(order: RawSalesOrder, gross = resolveBillAmount(order)): number {
-    return Math.max(0, gross - Math.max(0, num(order.returnTotal)));
+    // Both POS and B2B post cumulative credit notes on the original bill.
+    // Net against its invoice date once. Do not also subtract the returns collection.
+    if (['returned', 'refunded', 'fully_returned', 'fully_refunded'].includes(String(order.status).trim().toLowerCase())) return 0;
+    return Math.max(0, Math.round(gross * 100) - Math.max(0, Math.round(num(order.returnTotal) * 100))) / 100;
+}
+
+// Returned quantities use the original line index, before filtering products.
+// Legacy credits without quantities reduce value only, since quantities are unknown.
+export function netSaleLine(bill: Pick<SalesBillRow, 'netSales' | 'billAmount'>,
+    returnedQty: Record<string, number> | undefined, index: number, quantity: number, value: number) {
+    const qty = Math.max(0, quantity - Math.max(0, num(returnedQty?.[index])));
+    if (!qty || !bill.netSales) return { qty, amount: 0 };
+    const fraction = returnedQty && Object.keys(returnedQty).length
+        ? qty / quantity : bill.netSales / bill.billAmount;
+    return { qty, amount: Math.round(value * fraction * 100) / 100 };
 }
 
 export function resolveBillOutstanding(netBill: number, paid: number): number {
@@ -163,7 +181,7 @@ export function resolveSalesBill(orderId: string, o: RawSalesOrder): SalesBillRo
     const amountPaid = Math.min(Math.max(0, billAmount), resolveAmountPaid(o, billAmount));
     const netBill = salesAmountAfterReturns(o, billAmount);
     const outstanding = resolveBillOutstanding(netBill, amountPaid);
-    const paymentType = classifyPayment(netBill, amountPaid);
+    const paymentType = netBill === 0 && billAmount > 0 ? 'returned' : classifyPayment(netBill, amountPaid);
 
     return {
         orderId,
@@ -173,6 +191,8 @@ export function resolveSalesBill(orderId: string, o: RawSalesOrder): SalesBillRo
         customerName: o.retailerName || o.buyerName || 'Walk-in Customer',
         address: resolveAddress(o),
         billAmount,
+        netSales: netBill,
+        appliedPaid: Math.min(netBill, Math.round(amountPaid * 100) / 100),
         amountPaid,
         outstanding,
         paymentType,

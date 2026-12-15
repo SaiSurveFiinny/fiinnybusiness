@@ -96,6 +96,37 @@ export function salesFigures(o: AnyRec, sellerGstin?: string): BillFigures {
     return { taxable, cgst, sgst, igst, totalTax, discount, roundOff, total, interState, rateRows };
 }
 
+/** Analytics only. Keep original tax figures intact for invoice reprints.
+ * Returned quantities are indexed against the original, unfiltered line array.
+ * Older bills with only a monetary credit use a proportional tax estimate. */
+export function netSalesFigures(order: AnyRec, bill: { billAmount: number; netSales: number }) {
+    const { taxable, totalTax } = salesFigures(order);
+    if (bill.netSales <= 0) return { taxable: 0, totalTax: 0 };
+    if (bill.netSales >= bill.billAmount) return { taxable, totalTax };
+
+    let returnedTax = 0, returnedValue = 0;
+    const lines = Array.isArray(order.lineItems) ? order.lineItems : [];
+    for (const [index, raw] of lines.entries()) {
+        const qty = num(raw.quantity);
+        const returned = Math.min(qty, num(order.returnedQty?.[index]));
+        if (returned <= 0) continue;
+        const [line] = salesLines({ lineItems: [raw] });
+        if (!line) continue;
+        const value = line.amount * returned / qty;
+        returnedValue += value;
+        returnedTax += value * line.gstPct / (100 + line.gstPct);
+    }
+    const credit = bill.billAmount - bill.netSales;
+    if (!returnedValue || Math.abs(returnedValue - credit) > 0.01) {
+        const ratio = bill.netSales / bill.billAmount;
+        return { taxable: r2(taxable * ratio), totalTax: r2(totalTax * ratio) };
+    }
+    return {
+        taxable: Math.max(0, r2(taxable - (credit - returnedTax))),
+        totalTax: Math.max(0, r2(totalTax - returnedTax)),
+    };
+}
+
 export const salesInvoiceNo = (o: AnyRec) => String(o.orderNumber || o.invoiceNo || String(o.id || '').slice(-8).toUpperCase());
 /** Invoice date is what GST returns are filed on; createdAt is only the fallback. */
 export const salesInvoiceIso = (o: AnyRec) => toIsoDate(o.invoiceDate) ?? toIsoDate(o.createdAt);

@@ -1,0 +1,23 @@
+{
+  "orders": [
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":9700,"returnTotal":5320,"amountPaid":4850},
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":3900,"returnTotal":2340,"amountPaid":3900},
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":4400,"returnTotal":3100},
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":142},
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":720},
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":720},
+    {"retailerId":"b","invoiceType":"B2B_GST","grandTotal":10477},
+    {"retailerId":"c","invoiceType":"B2B_GST","grandTotal":1870},
+    {"retailerId":"d","invoiceType":"B2B_GST","grandTotal":6675},
+    {"retailerId":"e","invoiceType":"B2B_GST","grandTotal":11480},
+    {"retailerId":"f","invoiceType":"B2B_GST","grandTotal":4285},
+    {"retailerId":"c","invoiceType":"B2B_GST","grandTotal":260,"deleted":true},
+    {"retailerId":"a","invoiceType":"B2B_GST","grandTotal":999,"status":"cancelled"},
+    {"orderNumber":"B2B-1","grandTotal":4350},
+    {"orderNumber":"B2B-2","grandTotal":142},
+    {"orderNumber":"KA-1","grandTotal":290,"returnTotal":290},
+    {"orderNumber":"KA-2","grandTotal":480,"amountPaid":80},
+    {"orderNumber":"KA-3","grandTotal":595,"amountPaid":595}
+  ],
+  "payments": {"a":8750,"b":12980,"c":500,"d":2160,"e":3950,"f":3100}
+}

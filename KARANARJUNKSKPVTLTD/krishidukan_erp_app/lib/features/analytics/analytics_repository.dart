@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
 import '../auth/auth_repository.dart';
 import '../customers/customer.dart';
@@ -49,7 +48,8 @@ class AnalyticsRepository {
         'purchaseOrders',
         'supplierInvoices',
         'supplierPayments',
-      ]).map(_positionFromRecords);
+      ], watchPayments: true)
+          .map(_positionFromRecords);
 
   PositionSnapshot _positionFromRecords(Map<String, _Records> records) {
     final suppliers = records['suppliers']!;
@@ -67,37 +67,23 @@ class AnalyticsRepository {
         if (d.data()['deleted'] != true) Customer.fromDoc(d.id, d.data()),
     ];
     final index = CustomerIndex(customers);
-    final ids = customers.map((c) => c.id).toSet();
-    var unassignedDue = 0.0;
-    final counterDues = <String, double>{};
-    for (final doc in records['salesOrders']!) {
-      final data = doc.data();
-      if (!isLiveBill(data) || isB2bOrder(data)) continue;
-      final id = index.owner(data);
-      final outstanding = Bill.fromSalesOrder(doc.id, data).outstanding;
-      if (id == null || !ids.contains(id)) {
-        unassignedDue += outstanding;
-      } else {
-        counterDues[id] = (counterDues[id] ?? 0) + outstanding;
-      }
-    }
-    final dues = <NamedAmount>[];
-    var retailerOutstanding = unassignedDue;
-    for (final d in retailers) {
-      final data = d.data();
-      if (data['deleted'] == true) continue;
-      final due = data['channel'] == 'pos'
-          ? counterDues[d.id] ?? 0.0
-          : asDouble(data['totalSales']) - asDouble(data['totalPaid']);
-      if (due <= 0) continue;
-      retailerOutstanding += due;
-      dues.add(NamedAmount(
-        (data['name'] == null ? 'Unnamed' : str(data['name'])),
-        due,
-        retailerId: d.id,
-        phone: str(data['number'] ?? data['phone']).trim(),
-      ));
-    }
+    final balances = customerReceivables(
+      orders: records['salesOrders']!.map((doc) => doc.data()),
+      index: index,
+      customerIds: customers.map((c) => c.id).toSet(),
+      payments: {
+        for (final c in customers)
+          if (!c.isPosCustomer)
+            c.id: records['payments/${c.id}']!.fold<double>(
+                0, (acc, p) => acc + asDouble(p.data()['amount'])),
+      },
+    );
+    final dues = [
+      for (final customer in customers)
+        if ((balances.byCustomer[customer.id] ?? 0) > 0)
+          NamedAmount(customer.name, balances.byCustomer[customer.id]!,
+              retailerId: customer.id, phone: customer.phone),
+    ];
     dues.sort((a, b) => b.amount.compareTo(a.amount));
 
     // Inventory value = farmer selling price × loose pieces (web parity).
@@ -129,8 +115,12 @@ class AnalyticsRepository {
 
     return PositionSnapshot(
       supplierOutstanding: supplierOutstanding,
-      retailerOutstanding: retailerOutstanding,
-      unassignedDue: unassignedDue,
+      retailerOutstanding: balances.total,
+      unassignedDue: balances.unmatchedPos,
+      partnerDue: balances.partner,
+      unlinkedDue: balances.unlinked,
+      posDue: balances.pos,
+      partnerCredit: balances.credit,
       inventoryValue: inventoryValue,
       purchaseFlow: purchaseFlow,
       paymentFlow: paymentFlow,
@@ -154,22 +144,121 @@ class AnalyticsRepository {
     return amounts;
   }
 
-  Stream<Map<String, _Records>> _watchCollections(List<String> names) =>
+  Stream<Map<String, _Records>> _watchCollections(List<String> names,
+          {bool watchPayments = false}) =>
       Stream.multi((listener) {
         final current = <String, _Records>{};
+        final partners =
+            <String, StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>{};
+        var active = true;
+
+        void publish() {
+          if (active && current.length == names.length + partners.length) {
+            listener.add(Map.of(current));
+          }
+        }
+
+        // Only the position view needs account payments. Keep a subscription
+        // while a partner is active, including across name and balance edits.
+        void syncPartners(_Records people) {
+          final ids = {
+            for (final p in people)
+              if (p.data()['deleted'] != true && p.data()['channel'] != 'pos')
+                p.id,
+          };
+          for (final id in partners.keys.toSet().difference(ids)) {
+            partners.remove(id)!.cancel();
+            current.remove('payments/$id');
+          }
+          for (final id in ids.difference(partners.keys.toSet())) {
+            partners[id] = tenantCollection(_db, _tenantId, 'retailers')
+                .doc(id)
+                .collection('payments')
+                .snapshots()
+                .listen((snapshot) {
+              current['payments/$id'] = snapshot.docs;
+              publish();
+            }, onError: listener.addError);
+          }
+        }
+
         final subscriptions = names.map((name) {
           return tenantCollection(_db, _tenantId, name).snapshots().listen(
             (snapshot) {
               current[name] = snapshot.docs;
-              if (current.length == names.length) listener.add(Map.of(current));
+              if (watchPayments && name == 'retailers') {
+                syncPartners(snapshot.docs);
+              }
+              publish();
             },
             onError: listener.addError,
           );
         }).toList();
         listener.onCancel = () async {
-          await Future.wait(subscriptions.map((sub) => sub.cancel()));
+          active = false;
+          await Future.wait([...subscriptions, ...partners.values]
+              .map((sub) => sub.cancel()));
         };
       });
+}
+
+/// Bills show the payment applied to each invoice. Partner balances instead
+/// include all account payments, even when a payment isn't assigned to a bill.
+({
+  double total,
+  double partner,
+  double pos,
+  double credit,
+  double unlinked,
+  double unmatchedPos,
+  Map<String, double> byCustomer
+}) customerReceivables({
+  required Iterable<Map<String, dynamic>> orders,
+  required CustomerIndex index,
+  required Set<String> customerIds,
+  required Map<String, double> payments,
+}) {
+  var partner = 0, pos = 0, credit = 0, unlinked = 0, unmatchedPos = 0;
+  final byCustomer = <String, int>{};
+  final sales = <String, int>{};
+  for (final order in orders) {
+    if (!isLiveBill(order)) continue;
+    final bill = Bill.fromSalesOrder('', order);
+    final due = (bill.outstanding * 100).round();
+    final id = index.owner(order);
+    if (bill.channel == Channel.b2b) {
+      if (id == null || !payments.containsKey(id)) {
+        unlinked += due;
+      } else {
+        sales[id] = (sales[id] ?? 0) + (bill.netSales * 100).round();
+      }
+    } else {
+      pos += due;
+      if (id == null || !customerIds.contains(id)) {
+        unmatchedPos += due;
+      } else {
+        byCustomer[id] = (byCustomer[id] ?? 0) + due;
+      }
+    }
+  }
+  for (final entry in payments.entries) {
+    final due = (sales[entry.key] ?? 0) - (entry.value * 100).round();
+    if (due < 0) {
+      credit -= due;
+    } else {
+      partner += due;
+      byCustomer[entry.key] = (byCustomer[entry.key] ?? 0) + due;
+    }
+  }
+  return (
+    total: (partner + pos + unlinked) / 100,
+    partner: partner / 100,
+    pos: pos / 100,
+    credit: credit / 100,
+    unlinked: unlinked / 100,
+    unmatchedPos: unmatchedPos / 100,
+    byCustomer: byCustomer.map((key, value) => MapEntry(key, value / 100))
+  );
 }
 
 final analyticsRepositoryProvider = Provider<AnalyticsRepository?>((ref) {
@@ -191,5 +280,8 @@ final billsProvider = StreamProvider.autoDispose<List<Bill>>((ref) {
 
 final positionProvider = StreamProvider.autoDispose<PositionSnapshot?>((ref) {
   final repo = ref.watch(analyticsRepositoryProvider);
+  if (ref.watch(appUserProvider).valueOrNull?.can.canViewPayments != true) {
+    return Stream.value(null);
+  }
   return repo?.watchPosition() ?? Stream.value(null);
 });

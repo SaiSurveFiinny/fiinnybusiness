@@ -14,11 +14,12 @@ import '../analytics/models.dart';
 import '../auth/auth_repository.dart';
 import 'invoice_pdf.dart';
 
-final _orderProvider = StreamProvider.autoDispose
-    .family<Map<String, dynamic>?, String>((ref, id) {
+final _orderProvider =
+    StreamProvider.autoDispose.family<Map<String, dynamic>?, String>((ref, id) {
   final user = ref.watch(appUserProvider).valueOrNull;
   if (user == null) return Stream.value(null);
-  return tenantCollection(ref.watch(firestoreProvider), user.tenantId, 'salesOrders')
+  return tenantCollection(
+          ref.watch(firestoreProvider), user.tenantId, 'salesOrders')
       .doc(id)
       .snapshots()
       .map((s) => s.data());
@@ -28,7 +29,8 @@ final _orderProvider = StreamProvider.autoDispose
 /// print / WhatsApp. Read-only — corrections stay in the web ERP, which owns
 /// the edit-and-reverse logic.
 class BillDetailScreen extends ConsumerStatefulWidget {
-  const BillDetailScreen({super.key, required this.orderId, this.portal = false});
+  const BillDetailScreen(
+      {super.key, required this.orderId, this.portal = false});
   final String orderId;
 
   /// Opened by a retailer portal user viewing their own bill: share / print
@@ -42,7 +44,8 @@ class BillDetailScreen extends ConsumerStatefulWidget {
 class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
   bool _busy = false;
 
-  Future<void> _withPdf(Map<String, dynamic> o, Future<void> Function(Uint8List bytes, String name) f) async {
+  Future<void> _withPdf(Map<String, dynamic> o,
+      Future<void> Function(Uint8List bytes, String name) f) async {
     final user = ref.read(appUserProvider).valueOrNull;
     if (user == null) return;
     setState(() => _busy = true);
@@ -50,7 +53,8 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
       final branding = await InvoiceBranding.load(
           ref.read(firestoreProvider), user.tenantId, user.businessName);
       final bytes = await buildInvoicePdf(o, branding);
-      final name = 'Invoice-${str(o['orderNumber']).replaceAll(RegExp(r'[^A-Za-z0-9-]'), '_')}.pdf';
+      final name =
+          'Invoice-${str(o['orderNumber']).replaceAll(RegExp(r'[^A-Za-z0-9-]'), '_')}.pdf';
       await f(bytes, name);
     } catch (e) {
       if (mounted) showError(context, 'Could not create the PDF: $e');
@@ -72,8 +76,10 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
     if (due > 0) msg.writeln('Balance due: ${fmtInr2(due)}');
     msg.write('— ${user?.businessName ?? ''}');
     final to = phone.length == 10 ? '91$phone' : phone;
-    final uri = Uri.parse('https://wa.me/$to?text=${Uri.encodeComponent(msg.toString())}');
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication) && mounted) {
+    final uri = Uri.parse(
+        'https://wa.me/$to?text=${Uri.encodeComponent(msg.toString())}');
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
+        mounted) {
       showError(context, 'WhatsApp is not available on this device.');
     }
   }
@@ -85,7 +91,9 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
       appBar: AppBar(title: const Text('Invoice')),
       body: async.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Could not load this bill.\n$e', textAlign: TextAlign.center)),
+        error: (e, _) => Center(
+            child: Text('Could not load this bill.\n$e',
+                textAlign: TextAlign.center)),
         data: (o) => o == null
             ? const Center(child: Text('This bill no longer exists.'))
             : _body(o),
@@ -100,9 +108,11 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
         .whereType<Map>()
         .map((m) => m.cast<String, dynamic>())
         .toList();
-    final void_ = o['deleted'] == true || str(o['status']).toLowerCase() == 'cancelled';
+    final void_ =
+        o['deleted'] == true || str(o['status']).toLowerCase() == 'cancelled';
     final stateColor = switch (bill.paymentState) {
       PaymentState.paid => AppColors.good,
+      PaymentState.returned => AppColors.warning,
       PaymentState.partial => AppColors.warning,
       PaymentState.pending => AppColors.critical,
     };
@@ -113,19 +123,24 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
           children: [
             Row(children: [
-              Pill(isB2b ? 'B2B GST' : 'POS', color: isB2b ? AppColors.b2b : AppColors.pos),
+              Pill(isB2b ? 'B2B GST' : 'POS',
+                  color: isB2b ? AppColors.b2b : AppColors.pos),
               const SizedBox(width: 8),
-              Pill(void_ ? 'Cancelled' : bill.paymentState.label,
+              Pill(void_ ? 'Cancelled' : bill.statusLabel,
                   color: void_ ? AppColors.inkMute : stateColor),
             ]),
             const SizedBox(height: 10),
             Text(bill.customerName,
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.ink)),
             const SizedBox(height: 3),
             Text('${bill.number}  ·  ${str(o['invoiceDate'])}',
                 style: TextStyle(color: AppColors.inkMute, fontSize: 12.5)),
             if (bill.phone.isNotEmpty)
-              Text('Ph ${bill.phone}', style: TextStyle(color: AppColors.inkMute, fontSize: 12.5)),
+              Text('Ph ${bill.phone}',
+                  style: TextStyle(color: AppColors.inkMute, fontSize: 12.5)),
             const SectionTitle('Items'),
             Panel(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -133,21 +148,35 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
                 for (final li in items)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 7),
-                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(str(isB2b ? li['itemDescription'] : li['productName']),
-                              style: TextStyle(fontWeight: FontWeight.w600, color: AppColors.ink, fontSize: 13)),
-                          Text(
-                            '${fmtQty(dbl(li['quantity']))} ${str(isB2b ? li['per'] : li['unit'])} × ${fmtInr2(dbl(isB2b ? li['rate'] : li['mrp']))}'
-                            '${str(li['batchNo']).isNotEmpty ? '  ·  B ${str(li['batchNo'])}' : ''}',
-                            style: TextStyle(fontSize: 11.5, color: AppColors.inkMute),
+                    child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                      str(isB2b
+                                          ? li['itemDescription']
+                                          : li['productName']),
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.ink,
+                                          fontSize: 13)),
+                                  Text(
+                                    '${fmtQty(dbl(li['quantity']))} ${str(isB2b ? li['per'] : li['unit'])} × ${fmtInr2(dbl(isB2b ? li['rate'] : li['mrp']))}'
+                                    '${str(li['batchNo']).isNotEmpty ? '  ·  B ${str(li['batchNo'])}' : ''}',
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.inkMute),
+                                  ),
+                                ]),
                           ),
+                          Text(
+                              fmtInr2(dbl(
+                                  isB2b ? li['grossAmount'] : li['amount'])),
+                              style: kTabular.copyWith(fontSize: 13)),
                         ]),
-                      ),
-                      Text(fmtInr2(dbl(isB2b ? li['grossAmount'] : li['amount'])),
-                          style: kTabular.copyWith(fontSize: 13)),
-                    ]),
                   ),
               ]),
             ),
@@ -157,24 +186,35 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
                 if (isB2b) ...[
                   KvRow('Taxable value', fmtInr2(dbl(o['taxableValue']))),
                   KvRow('CGST + SGST', fmtInr2(dbl(o['totalTax']))),
-                  if (dbl(o['discountAmount']) > 0) KvRow('Discount', '− ${fmtInr2(dbl(o['discountAmount']))}'),
-                  if (dbl(o['roundOff']) != 0) KvRow('Round off', fmtInr2(dbl(o['roundOff']))),
+                  if (dbl(o['discountAmount']) > 0)
+                    KvRow('Discount', '− ${fmtInr2(dbl(o['discountAmount']))}'),
+                  if (dbl(o['roundOff']) != 0)
+                    KvRow('Round off', fmtInr2(dbl(o['roundOff']))),
                 ] else ...[
                   KvRow('Bill total', fmtInr2(dbl(o['subtotal']))),
-                  if (dbl(o['transportCharges']) > 0) KvRow('Transport', fmtInr2(dbl(o['transportCharges']))),
-                  if (dbl(o['laborCharges']) > 0) KvRow('Labour', fmtInr2(dbl(o['laborCharges']))),
-                  if (dbl(o['discount']) > 0) KvRow('Discount', '− ${fmtInr2(dbl(o['discount']))}'),
+                  if (dbl(o['transportCharges']) > 0)
+                    KvRow('Transport', fmtInr2(dbl(o['transportCharges']))),
+                  if (dbl(o['laborCharges']) > 0)
+                    KvRow('Labour', fmtInr2(dbl(o['laborCharges']))),
+                  if (dbl(o['discount']) > 0)
+                    KvRow('Discount', '− ${fmtInr2(dbl(o['discount']))}'),
                 ],
                 const Divider(height: 16),
-                KvRow('Bill amount', fmtInr2(bill.amount), bold: true, size: 15),
-                if (bill.returnedAmount > 0) KvRow('Returns', fmtInr2(bill.returnedAmount)),
-                KvRow('Received', fmtInr2(bill.amountPaid)),
+                KvRow('Bill amount', fmtInr2(bill.amount),
+                    bold: true, size: 15),
+                if (bill.returnedAmount > 0)
+                  KvRow('Returns', fmtInr2(bill.returnedAmount)),
+                if (bill.returnedAmount > 0)
+                  KvRow('Net sales', fmtInr2(bill.netSales)),
+                KvRow('Original payment', fmtInr2(bill.amountPaid)),
                 KvRow('Outstanding on this bill', fmtInr2(bill.outstanding),
                     color: bill.outstanding > 0 ? AppColors.critical : null),
                 if (dbl(o['previousBalance']) > 0)
-                  KvRow('Previous balance (at billing)', fmtInr2(dbl(o['previousBalance']))),
+                  KvRow('Previous balance (at billing)',
+                      fmtInr2(dbl(o['previousBalance']))),
                 KvRow('Payment', bill.paymentMode),
-                if (str(o['salesmanName']).isNotEmpty) KvRow('Salesperson', str(o['salesmanName'])),
+                if (str(o['salesmanName']).isNotEmpty)
+                  KvRow('Salesperson', str(o['salesmanName'])),
               ]),
             ),
             const SizedBox(height: 12),
@@ -190,10 +230,14 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
         child: Row(children: [
           Expanded(
             child: FilledButton.icon(
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48)),
               onPressed: _busy
                   ? null
-                  : () => _withPdf(o, (bytes, name) => Printing.sharePdf(bytes: bytes, filename: name)),
+                  : () => _withPdf(
+                      o,
+                      (bytes, name) =>
+                          Printing.sharePdf(bytes: bytes, filename: name)),
               icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
               label: Text(_busy ? 'Preparing…' : 'Share PDF'),
             ),
@@ -203,8 +247,10 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
             tooltip: 'Print',
             onPressed: _busy
                 ? null
-                : () => _withPdf(o, (bytes, name) => Printing.layoutPdf(
-                    name: name, onLayout: (_) async => bytes)),
+                : () => _withPdf(
+                    o,
+                    (bytes, name) => Printing.layoutPdf(
+                        name: name, onLayout: (_) async => bytes)),
             icon: const Icon(Icons.print_rounded),
           ),
           if (bill.phone.isNotEmpty && !widget.portal)

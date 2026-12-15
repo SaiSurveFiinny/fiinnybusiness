@@ -12,7 +12,7 @@
  * allocation flows already keep up to date. Retailer payments are never
  * subtracted from an individual order a second time.
  */
-import { isLiveSalesOrder, resolveAmountPaid, resolveBillAmount, type RawSalesOrder } from './salesReport';
+import { isLiveSalesOrder, salesAmountAfterReturns, resolveAmountPaid, resolveBillAmount, type RawSalesOrder } from './salesReport';
 
 export type RetailerSalesOrder = RawSalesOrder & {
     id: string;
@@ -48,7 +48,7 @@ export const b2bReturnedAmount = (so: { invoiceType?: string; returnTotal?: numb
  * the return is netted here, the same way POS / Khata net B2C returns.
  */
 export const salesOrderTotal = (so: RawSalesOrder & { invoiceType?: string; returnTotal?: number | string }): number =>
-    Math.max(0, round2(salesOrderGrossTotal(so) - b2bReturnedAmount(so)));
+    salesAmountAfterReturns({ status: so.status, returnTotal: b2bReturnedAmount(so) }, salesOrderGrossTotal(so));
 
 export function computeRetailerFinancials<T extends RetailerSalesOrder>(
     salesOrders: T[],

@@ -8,12 +8,7 @@ import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
 import { Link } from 'react-router-dom';
 import type { OnlineOrder } from './OnlineOrdersPage';
 
-const fmtINR = (n: number) => {
-    if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(1).replace(/\.0$/, '')}Cr`;
-    if (n >= 1_00_000)    return `₹${(n / 1_00_000).toFixed(2).replace(/\.?0+$/, '')}L`;
-    if (n >= 1_000)       return `₹${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-    return `₹${Math.round(n).toLocaleString('en-IN')}`;
-};
+const fmtINR = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 interface DailyBucket { date: string; revenue: number; orders: number; }
 
@@ -46,7 +41,9 @@ export function OnlineDashboardPage() {
 
         if (o.courierSent === 'Yes') dispatched++; else pendingDispatch++;
         if (o.paymentMethod === 'Cash on Delivery') codRev += amt; else prepaidRev += amt;
-        if (o.paymentStatus === 'Paid') paidCount++; else unpaidCount++;
+        if (amt > 0) {
+            if (o.paymentStatus === 'Paid' || Number(o.amountPaid) >= amt) paidCount++; else unpaidCount++;
+        }
         if (o.source === 'Website') websiteCount++; else phoneCount++;
 
         if (!dailyMap.has(dateStr)) dailyMap.set(dateStr, { date: dateStr, revenue: 0, orders: 0 });
@@ -105,7 +102,7 @@ export function OnlineDashboardPage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
                 <KpiCard label="Today's Revenue" value={fmtINR(todayRevenue)} sub={`${todayCount} orders today`} icon={IndianRupee} border="#10b981" bg="rgba(16,185,129,0.07)" />
                 <KpiCard label="This Month" value={fmtINR(monthRevenue)} sub={`${monthCount} orders`} icon={Calendar} border="#818cf8" bg="rgba(99,102,241,0.07)" />
-                <KpiCard label="Gross Revenue" value={fmtINR(totalRevenue)} sub={`${orders.length} total orders`} icon={TrendingUpIcon} border="#38bdf8" bg="rgba(14,165,233,0.07)" />
+                <KpiCard label="Net Revenue" value={fmtINR(totalRevenue)} sub={`${orders.length} total orders`} icon={TrendingUpIcon} border="#38bdf8" bg="rgba(14,165,233,0.07)" />
                 <KpiCard label="Dispatched" value={String(dispatched)} sub={`${fulfillRate}% fulfillment rate`} icon={Truck} border="#34d399" bg="rgba(52,211,153,0.07)" />
                 <KpiCard label="Pending Dispatch" value={String(pendingDispatch)} sub="awaiting courier" icon={Clock} border="#f59e0b" bg="rgba(245,158,11,0.07)" />
                 <KpiCard label="Prepaid Orders" value={fmtINR(prepaidRev)} sub={`COD: ${fmtINR(codRev)}`} icon={CreditCard} border="#a78bfa" bg="rgba(167,139,250,0.07)" />

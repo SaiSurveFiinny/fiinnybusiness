@@ -32,7 +32,9 @@ import DispatchBoardPage from './DispatchBoardPage';
 // its own PurchaseOrderModal component and is unaffected by this change.
 // import PurchaseOrdersPage from './PurchaseOrdersPage';
 import B2BInvoiceWorklistPage from './B2BInvoiceWorklistPage';
-import { isLiveSalesOrder, b2bReturnedAmount } from '../utils/retailerFinancials';
+import { billBalance } from '../utils/customerLedger';
+import { salesReportDate } from '../utils/salesReport';
+import { isLiveSalesOrder, salesOrderTotal } from '../utils/retailerFinancials';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -107,7 +109,7 @@ const PARTNER_ALL_KEYS: PartnerColKey[] = [
 
 const PARTNER_LABELS: Record<PartnerColKey, string> = {
     select: 'Select', name: 'Retailer Name', contact: 'Contact', district: 'District',
-    salesperson: 'Salesperson', portfolio: 'Portfolio', totalInvoice: 'Total Invoice Amount',
+    salesperson: 'Salesperson', portfolio: 'Portfolio', totalInvoice: 'Net Invoice Amount',
     paymentReceived: 'Payment Received', outstanding: 'Outstanding',
     lastPayment: 'Last Payment', lastBillDate: 'Last Bill Date', promiseDate: 'Promise Date',
     expand: 'Details',
@@ -404,7 +406,7 @@ function PartnersTab() {
                     const pendingOrderCount = snap.docs
                         .filter(d => {
                             const so = d.data() as { paymentStatus?: string; status?: string; deleted?: boolean };
-                            return isLiveSalesOrder(so) && so.paymentStatus?.toLowerCase() !== 'paid';
+                            return isLiveSalesOrder(so) && billBalance(so).outstanding > 0;
                         })
                         .length;
                     // Use total outstanding (Total Sales − Total Payments Received).
@@ -506,6 +508,7 @@ function PartnersTab() {
                     // total sales, outstanding, due dates, invoice value — sees the
                     // same set of bills.
                     if (!isLiveSalesOrder(so)) return;
+                    so.invoiceDate = salesReportDate(so) ?? '';
                     const arr = salesByRetailer.get(so.retailerId);
                     if (arr) arr.push(so); else salesByRetailer.set(so.retailerId, [so]);
                 });
@@ -526,7 +529,7 @@ function PartnersTab() {
                     const r = { id: doc.id, ...doc.data() } as Retailer;
                     const salesOrders = salesByRetailer.get(r.id) ?? [];
 
-                    const pendingSOs = salesOrders.filter(so => so.paymentStatus?.toLowerCase() !== 'paid');
+                    const pendingSOs = salesOrders.filter(so => billBalance(so).outstanding > 0);
                     const dueDates = pendingSOs
                         .map(so => so.dueDate ? new Date(so.dueDate) : null)
                         .filter((d): d is Date => d !== null && !isNaN(d.getTime()));
@@ -544,7 +547,7 @@ function PartnersTab() {
                     // Linked/unlinked status does not matter — every payment entry counts.
                     const soList = salesByRetailer.get(r.id) ?? [];
                     // Net of B2B Sales Returns (credit notes) — same as salesOrderTotal on the profile.
-                    const soTotalSales = soList.reduce((s, so) => s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0) - b2bReturnedAmount(so), 0);
+                    const soTotalSales = soList.reduce((s, so) => s + salesOrderTotal(so), 0);
                     const soTotalPaid  = paymentsByRetailer.get(r.id) ?? 0;
                     const computedOutstanding = Math.max(0, soTotalSales - soTotalPaid);
 
@@ -632,7 +635,7 @@ function PartnersTab() {
             const pmtList = pmtsByRetailer.get(r.id) ?? [];
             const totalSales = soList
                 .filter(so => { const d = so.invoiceDate || ''; return d >= from && d <= to; })
-                .reduce((s, so) => s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0), 0);
+                .reduce((s, so) => s + salesOrderTotal(so), 0);
             const totalPaid = pmtList
                 .filter(p => { const d = p.paymentDate || ''; return d >= from && d <= to; })
                 .reduce((s, p) => s + Number(p.amount ?? 0), 0);
@@ -761,7 +764,7 @@ function PartnersTab() {
     // processedRetailers array (already filtered by Outstanding/Size/search/sort)
     // and the same per-cell values/formatting used in the <tbody> render.
     const handleExportCSV = () => {
-        const headers = ['Retailer Name', 'Contact', 'District', 'Salesperson', 'Portfolio', 'Total Invoice Amount', 'Payment Received', 'Outstanding', 'Last Payment', 'Last Bill Date', 'Promise Date'];
+        const headers = ['Retailer Name', 'Contact', 'District', 'Salesperson', 'Portfolio', 'Net Invoice Amount', 'Payment Received', 'Outstanding', 'Last Payment', 'Last Bill Date', 'Promise Date'];
         const csvRows = processedRetailers.map(r => {
             const outstanding = r.computedOutstanding ?? 0;
             const salesperson = (r.assignedSalespersons?.length ?? 0) > 0
@@ -853,7 +856,7 @@ function PartnersTab() {
             ); break;
             case 'totalInvoice': inner = (
                 <div style={HDR_COL_STYLE}>
-                    <SortLabel label="Total Invoice Amount" align="right" active={sortCol === 'totalInvoice'} dir={sortDir} onClick={() => toggleSort('totalInvoice')} />
+                    <SortLabel label="Net Invoice Amount" align="right" active={sortCol === 'totalInvoice'} dir={sortDir} onClick={() => toggleSort('totalInvoice')} />
                     <ColumnNumFilter state={fTotalInvoice} onChange={setFTotalInvoice} />
                 </div>
             ); break;

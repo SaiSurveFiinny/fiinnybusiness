@@ -1,3 +1,4 @@
+import { isLiveSalesOrder, resolveOnlineAmount } from '../utils/salesReport';
 import { useState, useEffect, useRef } from 'react';
 import { ShoppingCart, Plus, Edit2, Trash2, Loader2, Save, X, Download, FileSpreadsheet, FileText } from 'lucide-react';
 import { query, onSnapshot, addDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
@@ -18,6 +19,9 @@ export interface OnlineOrderProduct {
 }
 
 export interface OnlineOrder {
+    status?: string;
+    deleted?: boolean;
+    returnTotal?: number;
     id: string;
     // Delivery Details
     customerName: string;
@@ -90,7 +94,7 @@ export default function OnlineOrdersPage() {
                 ...doc.data()
             })) as OnlineOrder[];
             // Sort by creation date or just let it be
-            setOrders(ordersData);
+            setOrders(ordersData.filter(isLiveSalesOrder));
             setLoading(false);
         });
 
@@ -431,7 +435,7 @@ export default function OnlineOrdersPage() {
                                         </div>
                                     </td>
                                     <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 600, color: 'var(--primary-light)' }}>
-                                        ₹{order.amount}
+                                        ₹{resolveOnlineAmount(order).toLocaleString('en-IN')}
                                     </td>
                                     <td style={{ padding: '1rem' }}>
                                         {order.source === 'Website' ? (
@@ -447,7 +451,7 @@ export default function OnlineOrdersPage() {
                                     <td style={{ padding: '1rem' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                             <span className={`badge ${order.paymentStatus === 'Paid' ? 'badge-success' : order.paymentStatus === 'Partial' ? 'badge-warning' : 'badge-danger'}`}>
-                                                {order.paymentStatus}
+                                                {resolveOnlineAmount(order) === 0 && order.amount > 0 ? 'Returned' : order.paymentStatus}
                                             </span>
                                             <span style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', background: 'var(--surface-raised)', padding: '2px 6px', borderRadius: '4px' }}>
                                                 {order.paymentMethod}

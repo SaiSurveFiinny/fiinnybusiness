@@ -10,12 +10,7 @@ import {
     XAxis, YAxis, CartesianGrid, Tooltip, Legend
 } from 'recharts';
 
-const fmtINR = (n: number) => {
-    if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(1).replace(/\.0$/, '')}Cr`;
-    if (n >= 1_00_000)    return `₹${(n / 1_00_000).toFixed(2).replace(/\.?0+$/, '')}L`;
-    if (n >= 1_000)       return `₹${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-    return `₹${Math.round(n).toLocaleString('en-IN')}`;
-};
+const fmtINR = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 interface DailyBucket { date: string; revenue: number; orders: number; }
 
@@ -38,22 +33,22 @@ export default function B2CDashboardPage() {
             if (!bill || bill.channel !== 'sale_pos' || bill.date > todayKey) continue;
             bills.push(bill);
             if (bill.date === todayKey) {
-                stats.todayRevenue += bill.billAmount;
+                stats.todayRevenue += bill.netSales;
                 stats.todayCount++;
             }
             if (bill.date >= monthStart) {
-                stats.monthRevenue += bill.billAmount;
+                stats.monthRevenue += bill.netSales;
                 stats.monthCount++;
                 const mode = String(data.paymentMethod ?? data.modeOfPayment ?? '').trim().toLowerCase();
-                if (mode === 'cash') stats.cashRevenue += bill.billAmount;
-                else stats.creditRevenue += bill.billAmount;
+                if (mode === 'cash') stats.cashRevenue += bill.netSales;
+                else stats.creditRevenue += bill.netSales;
             }
             if (bill.outstanding > 0) {
                 stats.pendingCount++;
                 stats.pendingDues += bill.outstanding;
             }
             const bucket = daily.get(bill.date) ?? { date: bill.date, revenue: 0, orders: 0 };
-            bucket.revenue += bill.billAmount;
+            bucket.revenue += bill.netSales;
             bucket.orders++;
             daily.set(bill.date, bucket);
         }
@@ -102,7 +97,7 @@ export default function B2CDashboardPage() {
             <div style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '1rem' }}>
                 <div>
                     <h1 className="primary-gradient-text" style={{ fontSize: '2rem' }}>B2C Dashboard</h1>
-                    <p style={{ color: 'var(--text-secondary)' }}>Gross counter sales before returns · unpaid balances after returns.</p>
+                    <p style={{ color: 'var(--text-secondary)' }}>Counter sales after returns · grouped by original bill date.</p>
                 </div>
                 <Link to="/pos" className="btn btn-primary animate-pulse" style={{ textDecoration: 'none' }}>
                     <ShoppingCart size={20} /> New POS Bill
@@ -199,7 +194,7 @@ export default function B2CDashboardPage() {
             ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '1rem' }}>
                     {orders.map((o) => {
-                        const amt = o.billAmount;
+                        const amt = o.netSales;
                         const isPaid = o.outstanding === 0;
                         const dateLabel = new Date(o.date + 'T00:00:00').toLocaleDateString('en-IN');
                         return (
@@ -215,7 +210,7 @@ export default function B2CDashboardPage() {
                                     <span style={{ color: 'var(--text-secondary)' }}>{dateLabel}</span>
                                     <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                                         <span style={{ padding: '2px 8px', borderRadius: '99px', fontSize: '0.72rem', fontWeight: 600, background: isPaid ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)', color: isPaid ? '#10b981' : '#f59e0b' }}>
-                                            {isPaid ? 'Paid' : o.amountPaid > 0 ? 'Partial' : 'Pending'}
+                                            {o.paymentType === 'returned' ? 'Returned' : isPaid ? 'Paid' : o.amountPaid > 0 ? 'Partial' : 'Pending'}
                                         </span>
                                         <span style={{ padding: '2px 8px', borderRadius: '99px', fontSize: '0.72rem', fontWeight: 600, background: 'rgba(99,102,241,0.1)', color: '#818cf8' }}>
                                             {o.paymentMode || 'N/A'}
