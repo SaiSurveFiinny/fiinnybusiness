@@ -1,5 +1,7 @@
+import { erpDateKey } from '../utils/dateRanges';
+import { netSaleLine, resolveSalesBill } from '../utils/salesReport';
 import { useState, useEffect, useRef } from 'react';
-import { getDocs, query, orderBy, limit } from 'firebase/firestore';
+import { getDocs, query, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection } from '../utils/tenantPath';
@@ -27,26 +29,35 @@ const CLOUD_FN_URL = 'https://us-central1-lifemap-72b21.cloudfunctions.net/karan
 async function buildBusinessContext(tenantId: string): Promise<string> {
   try {
     const [invoicesSnap, inventorySnap, retailersSnap] = await Promise.all([
-      getDocs(query(getTenantCollection(db, tenantId, 'invoices'), orderBy('createdAt', 'desc'), limit(50))),
+      getDocs(getTenantCollection(db, tenantId, 'salesOrders')),
       getDocs(query(getTenantCollection(db, tenantId, 'ratesheetItems'), limit(50))),
       getDocs(query(getTenantCollection(db, tenantId, 'retailers'), limit(30))),
     ]);
 
-    const invoices = invoicesSnap.docs.map(d => d.data());
+    const today = erpDateKey();
+    const invoices = invoicesSnap.docs.flatMap(d => {
+      const raw = d.data();
+      const bill = resolveSalesBill(d.id, raw);
+      return bill && bill.date <= today ? [{ raw, bill }] : [];
+    });
     const inventory = inventorySnap.docs.map(d => d.data());
     const retailers = retailersSnap.docs.map(d => d.data());
 
-    const totalRevenue = invoices.reduce((s, i) => s + (i.grandTotal || i.totalAmount || 0), 0);
-    const unpaidInvoices = invoices.filter(i => i.paymentStatus !== 'Paid');
-    const totalOutstanding = unpaidInvoices.reduce((s, i) => s + (i.grandTotal || i.totalAmount || 0), 0);
+    const totalRevenue = invoices.reduce((s, i) => s + i.bill.netSales, 0);
+    const unpaidInvoices = invoices.filter(i => i.bill.outstanding > 0);
+    const totalOutstanding = unpaidInvoices.reduce((s, i) => s + i.bill.outstanding, 0);
 
-    const productSales: Record<string, { qty: number; revenue: number }> = {};
-    invoices.forEach(inv => {
-      (inv.lineItems || inv.items || []).forEach((item: any) => {
-        const name = item.productName || item.name || 'Unknown';
+    const productSales: Record<string, { qty: number; revenue: number }> = Object.create(null);
+    invoices.forEach(({ raw, bill }) => {
+      if (!bill.netSales) return;
+      (raw.lineItems || raw.items || []).forEach((item: any, index: number) => {
+        const name = item.productName || item.itemDescription || item.name || 'Unknown';
+        const line = netSaleLine(bill, raw.returnedQty, index, Number(item.quantity ?? item.qty ?? 0),
+          Number(item.grossAmount ?? item.amount ?? item.total ?? 0));
+        if (!line.qty) return;
         if (!productSales[name]) productSales[name] = { qty: 0, revenue: 0 };
-        productSales[name].qty += Number(item.quantity || item.qty || 0);
-        productSales[name].revenue += Number(item.amount || item.total || 0);
+        productSales[name].qty += line.qty;
+        productSales[name].revenue += line.amount;
       });
     });
 
@@ -71,7 +82,7 @@ Business Context (Live data from KaranArjun SaaS):
 
 FINANCIALS:
 - Total invoices: ${invoices.length}
-- Total revenue (recent 50 invoices): ₹${totalRevenue.toLocaleString('en-IN')}
+- Total revenue (B2B and POS after returns, all time): ₹${totalRevenue.toLocaleString('en-IN')}
 - Unpaid invoices: ${unpaidInvoices.length} totalling ₹${totalOutstanding.toLocaleString('en-IN')}
 
 TOP SELLING PRODUCTS (by revenue):
@@ -124,13 +135,13 @@ function getFallbackResponse(userMessage: string, context: string): string {
   }
   if (q.includes('outstanding') || q.includes('overdue') || q.includes('payment')) {
     const lines = context.match(/RETAILER OUTSTANDING[\s\S]*?(?=LOW STOCK|$)/)?.[0] || '';
-    const totalMatch = context.match(/totalling ₹([\d,]+)/);
+    const totalMatch = context.match(/totalling ₹([\d,.]+)/);
     return `## 💰 Outstanding Payments\n\n${lines.replace('RETAILER OUTSTANDING DUES:', '').trim() || 'No outstanding dues — great!'}\n\n${totalMatch ? `**Total Outstanding: ₹${totalMatch[1]}**` : ''}\n\n**💡 Tip:** Send WhatsApp reminders via the Payment Reminders page to collect dues faster.`;
   }
   if (q.includes('revenue') || q.includes('sales') || q.includes('month')) {
-    const revenueMatch = context.match(/Total revenue[^₹]*₹([\d,]+)/);
+    const revenueMatch = context.match(/Total revenue[^₹]*₹([\d,.]+)/);
     const invoiceMatch = context.match(/Total invoices: (\d+)/);
-    return `## 📈 Revenue Summary\n\n- **Total Invoices:** ${invoiceMatch?.[1] || '0'}\n- **Total Revenue (recent):** ₹${revenueMatch?.[1] || '0'}\n\n**💡 Tip:** Use Financial Reports → P&L Statement for a month-by-month breakdown.`;
+    return `## 📈 Revenue Summary\n\n- **Total Invoices:** ${invoiceMatch?.[1] || '0'}\n- **Net Sales (B2B and POS, all time):** ₹${revenueMatch?.[1] || '0'}\n\n**💡 Tip:** Use Financial Reports → P&L Statement for a month-by-month breakdown.`;
   }
   if (q.includes('stock') || q.includes('reorder') || q.includes('inventory')) {
     const lines = context.match(/LOW STOCK ALERTS[\s\S]*$/)?.[0] || '';

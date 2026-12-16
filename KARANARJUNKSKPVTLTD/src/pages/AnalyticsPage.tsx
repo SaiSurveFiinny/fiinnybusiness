@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useId, type ReactNode } from 'react';
+import './AnalyticsPage.css';
 import { useAuth } from '../contexts/AuthContext';
 import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
 import { useBusinessPosition } from '../hooks/useBusinessPosition';
@@ -12,7 +13,7 @@ import {
 import {
     Activity, IndianRupee, ShoppingCart, TrendingUp,
     Layers, BarChart3, Target, Zap, Truck, Building2, Receipt, Wallet, Package,
-    Scale, Archive,
+    Scale, Archive, ChevronRight, X, type LucideIcon,
 } from 'lucide-react';
 import {
     AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -25,18 +26,63 @@ interface RawOrder {
     id: string;
     channel: 'B2B' | 'B2C' | 'Online';
     amount: number;
+    returned: number;
+    manualKhata?: boolean;
     dateKey: string;     // YYYY-MM-DD for chart bucketing
 }
 
 const CH_COLORS = { B2B: '#0ea5e9', B2C: '#f59e0b', Online: '#8b5cf6' };
 const SUPPLIER_COLORS = { purchases: '#f97316', payments: '#10b981' };
 
-const fmtINR = (n: number) => {
-    if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(1).replace(/\.0$/, '')}Cr`;
-    if (n >= 1_00_000)    return `₹${(n / 1_00_000).toFixed(2).replace(/\.?0+$/, '')}L`;
-    if (n >= 1_000)       return `₹${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-    return `₹${Math.round(n).toLocaleString('en-IN')}`;
-};
+const fmtINR = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+const KpiCard = ({ label, value, sub, icon: Icon, border, bg, children }: {
+    label: string; value: string; sub?: string; icon: LucideIcon; border: string; bg: string; children?: ReactNode;
+}) => (
+    <div className="glass-panel" style={{ padding: '1.25rem 1.5rem', borderLeft: `4px solid ${border}`, background: bg, overflow: 'hidden' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>{label}</p>
+                <h2 style={{ margin: 0, fontSize: 'clamp(1rem, 2.2vw, 1.45rem)', fontWeight: 800, color: border, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</h2>
+                {sub && <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.72rem' }}>{sub}</p>}
+                {children}
+            </div>
+            <div style={{ background: `${border}22`, borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
+                <Icon size={20} color={border} />
+            </div>
+        </div>
+    </div>
+);
+
+function Breakdown({ title, period, children }: { title: string; period: string; children: ReactNode }) {
+    const dialog = useRef<HTMLDialogElement>(null);
+    const heading = useId();
+    return (
+        <>
+            <button type="button" className="analytics-detail-link" aria-haspopup="dialog"
+                aria-label={`View breakdown for ${title}`} onClick={() => dialog.current?.showModal()}>
+                View breakdown <ChevronRight size={14} aria-hidden />
+            </button>
+            <dialog ref={dialog} aria-labelledby={heading} className="analytics-detail"
+                onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+                <div>
+                    <header>
+                        <div>
+                            <h3 id={heading}>{title}</h3>
+                            <small>{period}</small>
+                        </div>
+                        <button type="button" aria-label="Close breakdown" onClick={() => dialog.current?.close()}><X size={18} /></button>
+                    </header>
+                    {children}
+                </div>
+            </dialog>
+        </>
+    );
+}
+
+function AmountRow({ label, amount }: { label: string; amount: number }) {
+    return <div><dt>{label}</dt><dd>{amount < 0 ? '−' : ''}{fmtINR(Math.abs(amount))}</dd></div>;
+}
 
 export function AnalyticsPage() {
     const { tenantId, userRole, hasPlanScreen } = useAuth();
@@ -45,9 +91,8 @@ export function AnalyticsPage() {
     const [customFrom, setCustomFrom] = useState('');
     const [customTo, setCustomTo] = useState('');
 
-    const sales = useAnalyticsCollection(tenantId, 'salesOrders');
     const online = useAnalyticsCollection(hasPlanScreen('online_orders') ? tenantId : null, 'onlineOrders');
-    const { suppliers, figures: positionData, loading: positionLoading, error: positionError } = useBusinessPosition(tenantId);
+    const { suppliers, sales, figures: positionData, loading: positionLoading, error: positionError } = useBusinessPosition(tenantId);
     const purchaseOrders = useAnalyticsCollection(tenantId, 'purchaseOrders');
     const payments = useAnalyticsCollection(tenantId, 'supplierPayments');
     const invoices = useAnalyticsCollection(tenantId, 'supplierInvoices');
@@ -63,13 +108,15 @@ export function AnalyticsPage() {
         const orders: RawOrder[] = [];
         for (const doc of sales.docs) {
             const bill = resolveSalesBill(doc.id, doc.data());
-            if (bill) orders.push({ id: bill.orderId, channel: bill.channel === 'sale_b2b' ? 'B2B' : 'B2C', amount: bill.billAmount, dateKey: bill.date });
+            if (bill) orders.push({ manualKhata: doc.data().source === 'khata', id: bill.orderId, channel: bill.channel === 'sale_b2b' ? 'B2B' : 'B2C', amount: bill.netSales, returned: bill.billAmount - bill.netSales, dateKey: bill.date });
         }
         for (const doc of online.docs) {
             const order = doc.data();
             const dateKey = erpRecordDate(order.createdAt);
             if (dateKey && isLiveSalesOrder(order)) {
-                orders.push({ id: doc.id, channel: 'Online', amount: resolveOnlineAmount(order), dateKey });
+                const amount = resolveOnlineAmount(order);
+                const gross = Number(order.amount ?? order.grandTotal ?? order.finalTotal) || 0;
+                orders.push({ id: doc.id, channel: 'Online', amount, returned: Math.max(0, gross - amount), dateKey });
             }
         }
         return orders;
@@ -95,10 +142,12 @@ export function AnalyticsPage() {
 
     // ── Compute metrics ──
     const metrics = useMemo(() => {
-        let total = 0, b2b = 0, b2c = 0, online = 0;
+        let total = 0, returned = 0, khata = 0, b2b = 0, b2c = 0, online = 0;
         let b2bCnt = 0, b2cCnt = 0, onlineCnt = 0;
         filteredOrders.forEach(o => {
             total += o.amount;
+            returned += o.returned;
+            if (o.manualKhata) khata += o.amount;
             if (o.channel === 'B2B') { b2b += o.amount; b2bCnt++; }
             if (o.channel === 'B2C') { b2c += o.amount; b2cCnt++; }
             if (o.channel === 'Online') { online += o.amount; onlineCnt++; }
@@ -107,7 +156,7 @@ export function AnalyticsPage() {
         const avg = cnt > 0 ? total / cnt : 0;
         const maxRev = Math.max(b2b, b2c, online);
         const topChannel = maxRev > 0 ? (maxRev === b2b ? 'B2B' : maxRev === b2c ? 'B2C' : 'Online') : 'N/A';
-        return { total, b2b, b2c, online, cnt, b2bCnt, b2cCnt, onlineCnt, avg, topChannel };
+        return { total, returned, khata, b2b, b2c, online, cnt, b2bCnt, b2cCnt, onlineCnt, avg, topChannel };
     }, [filteredOrders]);
 
     // ── Chart data ──
@@ -229,21 +278,6 @@ export function AnalyticsPage() {
 
     const netPosition = positionData.netPosition;
 
-    const KpiCard = ({ label, value, sub, icon: Icon, border, bg }: any) => (
-        <div className="glass-panel" style={{ padding: '1.25rem 1.5rem', borderLeft: `4px solid ${border}`, background: bg, overflow: 'hidden' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>{label}</p>
-                    <h2 style={{ margin: 0, fontSize: 'clamp(1rem, 2.2vw, 1.45rem)', fontWeight: 800, color: border, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</h2>
-                    {sub && <p style={{ margin: '0.2rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.72rem' }}>{sub}</p>}
-                </div>
-                <div style={{ background: `${border}22`, borderRadius: '12px', padding: '0.65rem', flexShrink: 0 }}>
-                    <Icon size={20} color={border} />
-                </div>
-            </div>
-        </div>
-    );
-
     const timeLabels: Record<TimeRange, string> = { today: 'Today', week: 'This Week', month: 'This Month', quarter: 'This Quarter', all: 'All Time', custom: 'Custom Range' };
 
     return (
@@ -283,13 +317,13 @@ export function AnalyticsPage() {
                     <Scale size={16} /> Current Position &nbsp;<span style={{ fontWeight: 400, fontSize: '0.72rem', color: 'var(--text-tertiary)', textTransform: 'none', letterSpacing: 0 }}>Balance-sheet snapshot · All time</span>
                 </h2>
                 {positionError ? <p role="alert">Business position figures couldn’t be loaded.</p> : positionLoading ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+                    <div className="analytics-kpis">
                         {[0, 1, 2, 3].map(i => (
                             <div key={i} className="glass-panel" style={{ padding: '1.25rem 1.5rem', height: '100px', opacity: 0.5, borderLeft: '4px solid var(--surface-border)' }} />
                         ))}
                     </div>
                 ) : (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+                    <div className="analytics-kpis">
                         <KpiCard
                             label="Supplier Outstanding"
                             value={'₹' + formatRupees(positionData.supplierOutstanding)}
@@ -299,13 +333,27 @@ export function AnalyticsPage() {
                             bg="rgba(239,68,68,0.07)"
                         />
                         <KpiCard
-                            label="Retailer Outstanding"
+                            label="Customer receivables"
                             value={'₹' + formatRupees(positionData.retailerOutstanding)}
-                            sub={positionData.unassignedDue ? `Includes ₹${formatRupees(positionData.unassignedDue)} in unmatched POS bills` : 'Total due from customers'}
                             icon={Building2}
                             border="#f97316"
                             bg="rgba(249,115,22,0.07)"
-                        />
+                        >
+                            <Breakdown title="Customer receivables" period="All time">
+                                <dl>
+                                    <AmountRow label="Partner Worklist" amount={positionData.partnerDue} />
+                                    <AmountRow label="POS Khata" amount={positionData.posDue} />
+                                    <AmountRow label="Unlinked B2B invoices" amount={positionData.unlinkedDue} />
+                                    <AmountRow label="Total due" amount={positionData.retailerOutstanding} />
+                                </dl>
+                                {positionData.unlinkedBills.length > 0 && (
+                                    <p>Invoices without a partner · {positionData.unlinkedBills.join(', ')}</p>
+                                )}
+                                {positionData.partnerCredit > 0 && (
+                                    <p>Unused partner credit · {fmtINR(positionData.partnerCredit)}</p>
+                                )}
+                            </Breakdown>
+                        </KpiCard>
                         <KpiCard
                             label="Inventory Value"
                             value={'₹' + formatRupees(positionData.inventoryValue)}
@@ -334,8 +382,26 @@ export function AnalyticsPage() {
             ) : (
                 <>
                     {/* 8 KPI Cards */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
-                        <KpiCard label="Total Blended Revenue" value={fmtINR(metrics.total)} sub={`${metrics.cnt} orders · ${timeLabels[timeRange]}`} icon={IndianRupee} border="#10b981" bg="rgba(16,185,129,0.07)" />
+                    <div className="analytics-kpis" style={{ marginBottom: '2rem' }}>
+                        <KpiCard label="Net Revenue · All Channels" value={fmtINR(metrics.total)} icon={IndianRupee} border="#10b981" bg="rgba(16,185,129,0.07)">
+                            <Breakdown title="Net revenue" period={timeRange === 'custom' ? `${rangeFrom || 'Start'} – ${rangeTo}` : timeLabels[timeRange]}>
+                                <dl>
+                                    <AmountRow label="Billed" amount={metrics.total + metrics.returned} />
+                                    <AmountRow label="Returns" amount={-metrics.returned} />
+                                    <AmountRow label="Net revenue" amount={metrics.total} />
+                                </dl>
+                                <dl>
+                                    <AmountRow label="Sales Report (B2B + POS)" amount={metrics.b2b + metrics.b2c} />
+                                    <AmountRow label="Online" amount={metrics.online} />
+                                    <AmountRow label="All channels" amount={metrics.total} />
+                                </dl>
+                                {metrics.khata > 0 && <p>POS includes {fmtINR(metrics.khata)} in manual Khata bills.</p>}
+                                {timeRange === 'all' && !positionLoading && !positionError && positionData.unlinkedSales > 0 && (
+                                    <p>B2B includes {fmtINR(positionData.linkedSales)} in partner sales and {fmtINR(positionData.unlinkedSales)} in unlinked invoices.</p>
+                                )}
+                                {metrics.returned > 0 && <p>Returns reduce sales on the original bill date.</p>}
+                            </Breakdown>
+                        </KpiCard>
                         <KpiCard label="Avg Order Value" value={fmtINR(metrics.avg)} sub="blended across all channels" icon={TrendingUp} border="#f59e0b" bg="rgba(245,158,11,0.07)" />
                         <KpiCard label="B2B Revenue" value={fmtINR(metrics.b2b)} sub={`${metrics.b2bCnt} invoices`} icon={Target} border="#0ea5e9" bg="rgba(14,165,233,0.07)" />
                         <KpiCard label="B2C / POS Revenue" value={fmtINR(metrics.b2c)} sub={`${metrics.b2cCnt} bills`} icon={ShoppingCart} border="#f59e0b" bg="rgba(245,158,11,0.07)" />
@@ -346,7 +412,7 @@ export function AnalyticsPage() {
                     </div>
 
                     {/* Charts row */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '1.5rem', marginBottom: '1.5rem', alignItems: 'start' }}>
+                    <div className="analytics-charts">
 
                         {/* Main Chart */}
                         <div className="glass-panel" style={{ padding: '1.5rem' }}>
@@ -520,7 +586,7 @@ export function AnalyticsPage() {
                             <KpiCard label="Avg Supplier Outstanding" value={fmtINR(supplierMetrics.avgOutstanding)} sub="across active suppliers" icon={TrendingUp} border="#f59e0b" bg="rgba(245,158,11,0.07)" />
                         </div>
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '1.5rem', marginBottom: '1.5rem', alignItems: 'start' }}>
+                        <div className="analytics-charts">
 
                             {/* Purchase & Payment Trend */}
                             <div className="glass-panel" style={{ padding: '1.5rem' }}>

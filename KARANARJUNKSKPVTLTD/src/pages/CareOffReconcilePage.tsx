@@ -1,3 +1,5 @@
+import { isLiveSalesOrder } from '../utils/salesReport';
+import { billBalance } from '../utils/customerLedger';
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getDocs, query, where, writeBatch, doc, serverTimestamp } from 'firebase/firestore';
@@ -32,8 +34,8 @@ function computeOutstanding(orders: any[], salesOrders: any[]): number {
     .filter(o => (o.paymentStatus || '').toLowerCase() !== 'paid')
     .reduce((s, o) => s + (Number(o.amount) || 0), 0);
   const fromSO = salesOrders
-    .filter(so => (so.paymentStatus || '').toLowerCase() !== 'paid')
-    .reduce((s, so) => s + Math.max(0, (Number(so.grandTotal) || 0) - (Number(so.amountPaid) || 0)), 0);
+    .filter(isLiveSalesOrder)
+    .reduce((s, so) => s + billBalance(so).outstanding, 0);
   return Math.round((fromOrders + fromSO) * 100) / 100;
 }
 

@@ -10,6 +10,7 @@ import 'ui.dart';
 
 Color paymentColor(PaymentState s) => switch (s) {
       PaymentState.paid => AppColors.good,
+      PaymentState.returned => AppColors.warning,
       PaymentState.partial => AppColors.warning,
       PaymentState.pending => AppColors.critical,
     };
@@ -72,9 +73,9 @@ class BillTile extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(fmtInr(bill.amount), style: AppText.amount),
+              Text(fmtInrExact(bill.netSales), style: AppText.amount),
               const SizedBox(height: 5),
-              StatusChip(bill.paymentState.label, color: status),
+              StatusChip(bill.statusLabel, color: status),
             ],
           ),
           _BillMenu(bill: bill),
@@ -150,9 +151,9 @@ class _BillDetailSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = paymentColor(bill.paymentState);
-    final paidShare = bill.amount <= 0
+    final paidShare = bill.netSales <= 0
         ? 0.0
-        : (bill.amountPaid / bill.amount).clamp(0.0, 1.0);
+        : (bill.appliedPaid / bill.netSales).clamp(0.0, 1.0);
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -180,7 +181,7 @@ class _BillDetailSheet extends StatelessWidget {
                     ],
                   ),
                 ),
-                StatusChip(bill.paymentState.label, color: status),
+                StatusChip(bill.statusLabel, color: status),
               ],
             ),
             const SizedBox(height: 18),
@@ -189,9 +190,13 @@ class _BillDetailSheet extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Bill amount', style: AppText.label),
+                  Text(
+                      bill.returnedAmount > 0
+                          ? 'Net after returns'
+                          : 'Bill amount',
+                      style: AppText.label),
                   const SizedBox(height: 4),
-                  Text(fmtInr(bill.amount),
+                  Text(fmtInrExact(bill.netSales),
                       style: AppText.figure.copyWith(fontSize: 26)),
                   const SizedBox(height: 12),
                   if (!bill.paymentAmountMissing)
@@ -209,8 +214,10 @@ class _BillDetailSheet extends StatelessWidget {
                     bill.paymentAmountMissing
                         ? 'Partial payment amount missing'
                         : bill.outstanding > 0
-                            ? '${fmtInr(bill.amountPaid)} received · ${fmtInr(bill.outstanding)} due'
-                            : 'Fully received',
+                            ? '${fmtInrExact(bill.appliedPaid)} applied · ${fmtInrExact(bill.outstanding)} due'
+                            : bill.netSales == 0 && bill.returnedAmount > 0
+                                ? 'Returned'
+                                : 'Fully settled',
                     style: AppText.small,
                   ),
                 ],
@@ -219,12 +226,16 @@ class _BillDetailSheet extends StatelessWidget {
             const SizedBox(height: 8),
             InfoRow('Date', fmtFullDate(bill.date)),
             const Divider(),
-            InfoRow('Received',
-                bill.paymentAmountMissing ? '—' : fmtInr(bill.amountPaid),
+            if (bill.returnedAmount > 0) ...[
+              InfoRow('Original bill', fmtInrExact(bill.amount)),
+              InfoRow('Returned', fmtInrExact(bill.amount - bill.netSales)),
+            ],
+            InfoRow('Applied',
+                bill.paymentAmountMissing ? '—' : fmtInrExact(bill.appliedPaid),
                 color: AppColors.good),
             const Divider(),
             InfoRow('Outstanding',
-                bill.paymentAmountMissing ? '—' : fmtInr(bill.outstanding),
+                bill.paymentAmountMissing ? '—' : fmtInrExact(bill.outstanding),
                 color: bill.outstanding > 0 ? AppColors.critical : null,
                 bold: true),
             if (bill.paymentMode.isNotEmpty) ...[

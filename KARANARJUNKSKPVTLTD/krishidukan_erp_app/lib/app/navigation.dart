@@ -97,21 +97,24 @@ final currentTabProvider = StateProvider<AppTab>((ref) {
 
 /// Payment-status filter on the Bills tab. "Unpaid" spans both pending and
 /// partly-paid bills — that's what an owner means by "who still owes me".
-enum BillStatusFilter { all, unpaid, paid, received }
+enum BillStatusFilter { all, unpaid, paid, received, returned }
 
 extension BillStatusFilterX on BillStatusFilter {
   String get label => switch (this) {
         BillStatusFilter.all => 'All',
         BillStatusFilter.unpaid => 'Unpaid',
         BillStatusFilter.paid => 'Paid',
-        BillStatusFilter.received => 'Received',
+        BillStatusFilter.received => 'Applied',
+        BillStatusFilter.returned => 'Returned',
       };
 
   bool matches(Bill b) => switch (this) {
         BillStatusFilter.all => true,
-        BillStatusFilter.unpaid => b.paymentState != PaymentState.paid,
+        BillStatusFilter.unpaid => b.paymentState == PaymentState.partial ||
+            b.paymentState == PaymentState.pending,
+        BillStatusFilter.returned => b.paymentState == PaymentState.returned,
         BillStatusFilter.paid => b.paymentState == PaymentState.paid,
-        BillStatusFilter.received => b.amountPaid > 0,
+        BillStatusFilter.received => b.appliedPaid > 0,
       };
 }
 

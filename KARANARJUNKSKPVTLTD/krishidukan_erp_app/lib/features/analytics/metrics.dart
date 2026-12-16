@@ -73,17 +73,19 @@ SalesMetrics computeMetrics(List<Bill> bills) {
   var paymentAmountsMissing = false;
 
   for (final b in bills) {
-    total += b.amount;
-    byChannel[b.channel] = byChannel[b.channel]! + b.amount;
+    total += b.netSales;
+    byChannel[b.channel] = byChannel[b.channel]! + b.netSales;
     countByChannel[b.channel] = countByChannel[b.channel]! + 1;
     if (b.paymentAmountMissing) {
       paymentAmountsMissing = true;
     } else {
-      collected += b.amountPaid;
+      collected += b.appliedPaid;
       outstanding += b.outstanding;
     }
 
     switch (b.paymentState) {
+      case PaymentState.returned:
+        break;
       case PaymentState.paid:
         paid++;
       case PaymentState.partial:
@@ -94,9 +96,9 @@ SalesMetrics computeMetrics(List<Bill> bills) {
 
     final day = DateTime(b.date.year, b.date.month, b.date.day);
     final slot = daily.putIfAbsent(day, () => [0, 0, 0]);
-    slot[b.channel.index] += b.amount;
+    slot[b.channel.index] += b.netSales;
 
-    customers[b.customerName] = (customers[b.customerName] ?? 0) + b.amount;
+    customers[b.customerName] = (customers[b.customerName] ?? 0) + b.netSales;
   }
 
   final trend = daily.entries

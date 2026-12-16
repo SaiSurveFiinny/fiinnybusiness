@@ -13,11 +13,12 @@ extension ChannelX on Channel {
       };
 }
 
-enum PaymentState { paid, partial, pending }
+enum PaymentState { paid, partial, pending, returned }
 
 extension PaymentStateX on PaymentState {
   String get label => switch (this) {
         PaymentState.paid => 'Paid',
+        PaymentState.returned => 'Returned',
         PaymentState.partial => 'Partial',
         PaymentState.pending => 'Pending',
       };
@@ -58,7 +59,14 @@ class Bill {
   final String? retailerId;
   final String phone;
 
-  double get outstanding => _outstanding(amount - returnedAmount, amountPaid);
+  // Keep the invoice and the original payment intact for receipts.
+  double get netSales =>
+      _outstanding(amount, returnedAmount.clamp(0, double.infinity).toDouble());
+  double get appliedPaid =>
+      ((amountPaid * 100).round() / 100).clamp(0, netSales).toDouble();
+  double get outstanding => _outstanding(netSales, appliedPaid);
+  String get statusLabel =>
+      returnedAmount > 0 && netSales == 0 ? 'Returned' : paymentState.label;
   bool get canCall => phone.trim().isNotEmpty;
   bool get canNote => (retailerId ?? '').isNotEmpty;
 
@@ -67,8 +75,7 @@ class Bill {
     final amount = _num(
         d['grandTotal'] ?? d['netAmount'] ?? d['totalAmount'] ?? d['amount']);
     final paid = _amountPaid(d, amount);
-    final returned =
-        _num(d['returnTotal']).clamp(0, double.infinity).toDouble();
+    final returned = _returnedAmount(d, amount);
     // str() rather than `as String`: imports stored phone numbers (and the
     // odd order number) as numbers, and one such doc used to throw here and
     // blank the whole bill list.
@@ -82,7 +89,7 @@ class Bill {
       amount: amount,
       amountPaid: paid,
       returnedAmount: returned,
-      paymentState: _paymentState(amount - returned, paid),
+      paymentState: _paymentState(amount, returned, paid),
       date: salesBusinessDay(d) ?? DateTime.utc(1),
       paymentMode: str(d['paymentMethod'] ?? d['modeOfPayment']),
       retailerId: retailerId.isNotEmpty ? retailerId : null,
@@ -94,8 +101,10 @@ class Bill {
   static Bill fromOnlineOrder(String id, Map<String, dynamic> d) {
     final amount = _num(d['amount'] ?? d['grandTotal'] ?? d['finalTotal']);
     final paid = _amountPaid(d, amount);
-    final paymentAmountMissing =
-        str(d['paymentStatus']).trim().toLowerCase() == 'partial' && paid == 0;
+    final returned = _returnedAmount(d, amount);
+    final paymentAmountMissing = _outstanding(amount, returned) > 0 &&
+        str(d['paymentStatus']).trim().toLowerCase() == 'partial' &&
+        paid == 0;
     final name = str(d['customerName'] ?? d['retailerName']).trim();
     final retailerId = str(d['retailerId']).trim();
     return Bill(
@@ -105,9 +114,10 @@ class Bill {
       channel: Channel.online,
       amount: amount,
       amountPaid: paid,
+      returnedAmount: returned,
       paymentState: paymentAmountMissing
           ? PaymentState.partial
-          : _paymentState(amount, paid),
+          : _paymentState(amount, returned, paid),
       paymentAmountMissing: paymentAmountMissing,
       date: recordBusinessDay(d['createdAt']) ?? DateTime.utc(1),
       paymentMode: str(d['paymentMethod']),
@@ -118,7 +128,7 @@ class Bill {
 }
 
 final _legacyB2bNumber = RegExp(
-  r'^(B2B[-/]|[A-Z][A-Z0-9]*/\d{2}-\d{2}/\d+$)',
+  r'^(SO-|B2B[-/]|[A-Z][A-Z0-9]*/\d{2}-\d{2}/\d+$)',
   caseSensitive: false,
 );
 final _dateOnly = RegExp(r'^\d{4}-\d{2}-\d{2}$');
@@ -129,7 +139,23 @@ bool isB2bOrder(Map<String, dynamic> order) =>
 
 bool isLiveBill(Map<String, dynamic> order) =>
     order['deleted'] != true &&
-    str(order['status']).trim().toLowerCase() != 'cancelled';
+    !const {
+      'cancelled',
+      'canceled',
+      'draft',
+      'void',
+      'voided',
+      'rejected',
+      'deleted'
+    }.contains(str(order['status']).trim().toLowerCase());
+
+double _returnedAmount(Map<String, dynamic> order, double amount) {
+  if (const {'returned', 'refunded', 'fully_returned', 'fully_refunded'}
+      .contains(str(order['status']).trim().toLowerCase())) {
+    return amount;
+  }
+  return _num(order['returnTotal']).clamp(0, double.infinity).toDouble();
+}
 
 DateTime? salesBusinessDay(Map<String, dynamic> order) =>
     recordBusinessDay(order['invoiceDate']) ??
@@ -178,7 +204,9 @@ double _outstanding(double net, double paid) =>
     ((net * 100).round() - (paid * 100).round()).clamp(0, double.infinity) /
     100;
 
-PaymentState _paymentState(double amount, double paid) {
+PaymentState _paymentState(double gross, double returned, double paid) {
+  final amount = _outstanding(gross, returned);
+  if (amount == 0 && gross > 0) return PaymentState.returned;
   if (_outstanding(amount, paid) == 0) return PaymentState.paid;
   return paid > 0.005 ? PaymentState.partial : PaymentState.pending;
 }
@@ -228,6 +256,10 @@ class PositionSnapshot {
     required this.supplierOutstanding,
     required this.retailerOutstanding,
     this.unassignedDue = 0,
+    this.partnerDue = 0,
+    this.posDue = 0,
+    this.unlinkedDue = 0,
+    this.partnerCredit = 0,
     required this.inventoryValue,
     required this.purchaseFlow,
     required this.paymentFlow,
@@ -237,6 +269,10 @@ class PositionSnapshot {
   final double supplierOutstanding;
   final double retailerOutstanding;
   final double unassignedDue;
+  final double partnerDue;
+  final double posDue;
+  final double unlinkedDue;
+  final double partnerCredit;
   final double inventoryValue;
   final List<DatedAmount> purchaseFlow;
   final List<DatedAmount> paymentFlow;
