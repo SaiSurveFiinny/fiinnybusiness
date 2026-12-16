@@ -34,6 +34,8 @@ export interface StatementPayment {
 /** A B2B Sales Return (credit note) — posted as a credit, like a payment, but labelled as such. */
 export interface StatementCreditNote {
     id: string;
+    /** 'value' = credit note without a goods return; absent on a Sales Return. */
+    noteKind?: string;
     returnNumber?: string;
     returnDate?: string;
     returnTotal?: number;
@@ -145,7 +147,7 @@ export function generateRetailerStatement(opts: StatementOptions): void {
         allTx.push({
             date: d,
             dateStr: formatDateStr(d),
-            particulars: `Sales Return${cn.originalOrderNumber ? ` — against ${cn.originalOrderNumber}` : ''}`,
+            particulars: `${cn.noteKind === 'value' ? 'Credit Note' : 'Sales Return'}${cn.originalOrderNumber ? ` — against ${cn.originalOrderNumber}` : ''}`,
             type: 'Credit Note',
             refNo: cn.returnNumber || cn.id.slice(-8).toUpperCase(),
             debit: 0,
