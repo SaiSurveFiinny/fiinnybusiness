@@ -7,6 +7,7 @@ import { useI18n } from "../../../i18n/I18nContext";
 import type { ManufacturerRetailerRow } from "../../_types/manufacturer-retailers";
 import { updateNetworkRetailer } from "../../_lib/manufacturer-retailers-firestore";
 import { parseGoogleMapsUrl } from "./add-retailer-form";
+import { bestAddressResult } from "../../../lib/geocode-address";
 
 declare global {
   interface Window { google?: any; }
@@ -142,8 +143,8 @@ export function EditRetailerModal({ row, onClose, onSaved }: {
           new window.google.maps.Geocoder().geocode(
             { location: { lat, lng } },
             (results: any, status: string) => {
-              if (status === "OK" && results?.[0]) {
-                const f = extractAddressFields(results[0] as Parameters<typeof extractAddressFields>[0]);
+              if (status === "OK" && bestAddressResult(results)) {
+                const f = extractAddressFields(bestAddressResult(results) as Parameters<typeof extractAddressFields>[0]);
                 if (f.line1)   setLine1(f.line1);
                 if (f.city)    setCity(f.city);
                 if (f.state)   setState(f.state);

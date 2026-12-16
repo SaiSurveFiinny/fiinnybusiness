@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/audit.dart';
 import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
-import '../analytics/models.dart' show tsToDate;
+import '../analytics/models.dart' show tsToDate, isB2bOrder;
 import '../auth/auth_repository.dart';
 import '../billing/billing_math.dart';
 import 'customer.dart';
@@ -123,7 +123,12 @@ class CustomersRepository {
   Future<String> save(CustomerDraft f, {Customer? existing}) async {
     if (existing != null) {
       // Profile fields only — balances are owned by billing and payments.
-      await _col('retailers').doc(existing.id).update(f.toFields());
+      await _col('retailers').doc(existing.id).update({
+        ...f.toFields(),
+        if (existing.isPosCustomer && (existing.name != f.name.trim() || existing.phone != f.number.trim()))
+          'previousContacts': FieldValue.arrayUnion([{'name': existing.name, 'number': existing.phone}]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
       logAudit(_db, _user,
           module: 'Manage Retailers',
           action: 'Update',
@@ -152,35 +157,11 @@ class CustomersRepository {
 
   // ── Ledgers ──────────────────────────────────────────────────────────────
 
-  Future<CustomerLedger> ledger(Customer c) async {
-    if (c.isPosCustomer) {
-      // fetchLiveOutstanding reads the latest 500 bills and matches by name /
-      // phone; bills explicitly linked by retailerId are added on top so an
-      // older linked bill is never missed.
-      final results = await Future.wait([
-        _col('salesOrders').orderBy('createdAt', descending: true).limit(500).get(),
-        _col('salesOrders').where('retailerId', isEqualTo: c.id).get(),
-      ]);
-      return buildKhataLedger([...results[0].docs, ...results[1].docs], c);
-    }
+  Stream<List<_Doc>> _watchOrders() =>
+      _col('salesOrders').snapshots().map((s) => s.docs);
 
-    final bills =
-        await _col('salesOrders').where('retailerId', isEqualTo: c.id).get();
-    if (!_user.can.canViewPayments) {
-      // Sales role: no access to payments — show bills, cached balance.
-      final b2b = buildB2bLedger(bills.docs, const []);
-      return CustomerLedger(
-        entries: b2b.entries,
-        outstanding: c.cachedDue,
-        totalBilled: b2b.totalBilled,
-        totalReceived: c.totalPaid,
-        paymentsVisible: false,
-      );
-    }
-    final payments =
-        await _col('retailers').doc(c.id).collection('payments').get();
-    return buildB2bLedger(bills.docs, payments.docs);
-  }
+  Stream<List<_Doc>> _watchPayments(String id) =>
+      _col('retailers').doc(id).collection('payments').snapshots().map((s) => s.docs);
 
   // ── Payments ─────────────────────────────────────────────────────────────
 
@@ -257,7 +238,9 @@ class CustomersRepository {
     String notes = '',
   }) async {
     if (!(amount > 0)) throw ArgumentError('Amount must be positive');
-    final ledger = await this.ledger(c);
+    final index = CustomerIndex(await watchCustomers().first);
+    final bills = await _watchOrders().first;
+    final ledger = buildKhataLedger(bills.where((d) => index.owner(d.data()) == c.id));
     return collectKhataOnBills(
       billIds: [
         for (final e in ledger.entries)
@@ -295,7 +278,7 @@ class CustomersRepository {
       for (final id in openIds) {
         final snap = await tx.get(_col('salesOrders').doc(id));
         final e = snap.data();
-        if (e == null || isVoidBill(e)) continue;
+        if (e == null || isVoidBill(e) || isB2bOrder(e)) continue;
         final bal = khataBillBalance(e);
         fresh.add((
           id: id,
@@ -312,8 +295,6 @@ class CustomersRepository {
         final settled = a.newAmountPaid >= (grandById[a.billId] ?? 0) - 0.005;
         tx.update(_col('salesOrders').doc(a.billId), {
           'amountPaid': round2(a.newAmountPaid),
-          // The web Khata leaves paymentStatus as it was, so a fully paid
-          // bill kept reading "Partial" in Order History. Keep it in step.
           'paymentStatus': settled ? 'Paid' : 'Partial',
           'paymentMethod': method,
           'paymentDate': isoDay(date),
@@ -363,6 +344,7 @@ class CustomersRepository {
       'pin': pin.trim(),
       'grandTotal': billAmount,
       'amountPaid': paid,
+      'paymentStatus': paid >= billAmount ? 'Paid' : paid > 0 ? 'Partial' : 'Pending',
       'note': note.trim().isEmpty ? null : note.trim(),
       'source': 'khata',
       'createdAt': Timestamp.fromDate(date),
@@ -429,15 +411,53 @@ final customersProvider = StreamProvider<List<Customer>>((ref) {
   return repo.watchCustomers();
 });
 
-/// Keyed by id, not by the Customer object: the customers stream emits new
-/// instances on every change, which would otherwise refetch the ledger (up
-/// to 500 bills) each time any retailer doc moved. Refresh with invalidate.
-final customerLedgerProvider =
-    FutureProvider.autoDispose.family<CustomerLedger, String>((ref, id) async {
-  final repo = ref.watch(customersRepositoryProvider);
-  if (repo == null) throw StateError('Not signed in');
-  final all = await ref.read(customersProvider.future);
-  final c = all.where((x) => x.id == id).firstOrNull;
-  if (c == null) throw StateError('Customer not found');
-  return repo.ledger(c);
+typedef _Doc = QueryDocumentSnapshot<Map<String, dynamic>>;
+
+// The list and open profile share a single sales subscription. Group each
+// bill once, including pre-import records missing createdAt.
+final _ordersProvider = StreamProvider.autoDispose<List<_Doc>>((ref) =>
+    ref.watch(customersRepositoryProvider)?._watchOrders() ?? Stream.value(const []));
+
+final _paymentsProvider = StreamProvider.autoDispose.family<List<_Doc>, String>((ref, id) =>
+    ref.watch(customersRepositoryProvider)?._watchPayments(id) ?? Stream.value(const []));
+
+final _booksProvider = Provider.autoDispose((ref) {
+  final people = ref.watch(customersProvider);
+  final orders = ref.watch(_ordersProvider);
+  return people.whenData((customers) {
+    final index = CustomerIndex(customers);
+    return orders.whenData((docs) {
+      final books = <String, List<_Doc>>{};
+      for (final d in docs) {
+        final id = index.owner(d.data());
+        if (id != null) (books[id] ??= []).add(d);
+      }
+      return books;
+    });
+  });
 });
+
+final customerLedgerProvider = Provider.autoDispose.family<AsyncValue<CustomerLedger>, String>((ref, id) {
+  final user = ref.watch(appUserProvider).valueOrNull;
+  final people = ref.watch(customersProvider);
+  final c = people.valueOrNull?.where((x) => x.id == id).firstOrNull;
+  final books = ref.watch(_booksProvider);
+  if (books.hasError) return AsyncError(books.error!, books.stackTrace!);
+  if (c == null || user == null) return const AsyncLoading();
+  final orders = books.valueOrNull;
+  if (orders == null || orders.isLoading) return const AsyncLoading();
+  if (orders.hasError) return AsyncError(orders.error!, orders.stackTrace!);
+  final bills = orders.requireValue[id] ?? const <_Doc>[];
+  if (c.isPosCustomer) return AsyncData(buildKhataLedger(bills));
+  if (!user.can.canViewPayments) {
+    final ledger = buildB2bLedger(bills, const []);
+    return AsyncData(CustomerLedger(entries: ledger.entries, outstanding: c.cachedDue,
+        totalBilled: ledger.totalBilled, totalReceived: c.totalPaid, paymentsVisible: false));
+  }
+  return ref.watch(_paymentsProvider(id)).whenData((payments) => buildB2bLedger(bills, payments));
+});
+
+void refreshCustomerLedger(WidgetRef ref, String id) {
+  ref.invalidate(_ordersProvider);
+  ref.invalidate(_paymentsProvider(id));
+}

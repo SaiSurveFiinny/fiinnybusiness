@@ -4,8 +4,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/audit.dart';
+import '../analytics/models.dart' show isLiveBill, Bill;
 import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
+import '../../core/time_range.dart';
 import '../auth/auth_repository.dart';
 import '../customers/customer.dart';
 import 'billing_math.dart';
@@ -84,7 +86,7 @@ class B2bHeader {
     this.transporterId = '',
     this.transporterName = '',
     this.transporterContact = '',
-  }) : invoiceDate = invoiceDate ?? DateTime.now();
+  }) : invoiceDate = invoiceDate ?? erpDay(DateTime.now());
 
   DateTime invoiceDate;
   String modeOfPayment;
@@ -165,24 +167,6 @@ class BillingRepository {
       await peekCounter('b2bInvoiceCounter', 'lastInvoiceNumber'),
       DateTime.now());
 
-  /// fetchLiveOutstanding (POSPage.tsx) — latest 500 bills, non-B2B,
-  /// matched by name else phone.
-  Future<double> khataOutstanding(String name, String phone) async {
-    if (name.trim().isEmpty && phoneKey(phone).isEmpty) return 0;
-    final s = await _col('salesOrders')
-        .orderBy('createdAt', descending: true)
-        .limit(500)
-        .get();
-    var total = 0.0;
-    for (final d in s.docs) {
-      final e = d.data();
-      if (str(e['invoiceType']) == 'B2B_GST' || isVoidBill(e)) continue;
-      if (!khataCustomerMatches(e, name, phone)) continue;
-      total += khataBillBalance(e).outstanding;
-    }
-    return total;
-  }
-
   /// applyRetailerBalance (B2BInvoicePage.tsx) — bills by retailerId minus
   /// the payments subcollection.
   Future<double> partnerOutstanding(String retailerId) async {
@@ -192,8 +176,8 @@ class BillingRepository {
     ]);
     var sales = 0.0, paid = 0.0;
     for (final d in results[0].docs) {
-      if (d.data()['deleted'] == true) continue;
-      sales += dbl(d.data()['grandTotal'] ?? d.data()['netAmount'] ?? d.data()['totalAmount']);
+      if (!isLiveBill(d.data())) continue;
+      sales += Bill.fromSalesOrder(d.id, d.data()).netSales;
     }
     for (final d in results[1].docs) {
       paid += dbl(d.data()['amount']);
@@ -348,7 +332,7 @@ class BillingRepository {
 
     final counterRef = _col('counters').doc('posBillCounter');
     final orderRef = _col('salesOrders').doc();
-    final today = isoDay(DateTime.now());
+    final today = isoDay(erpDay(DateTime.now()));
     late String number;
     late _StockStage stage;
 

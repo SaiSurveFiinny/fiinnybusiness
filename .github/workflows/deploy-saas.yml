@@ -8,6 +8,8 @@ on:
 
 jobs:
   build-and-deploy:
+    # Arjun's ERP website deploy: runs only in arjunfiinny/fiinnybusiness.
+    if: github.repository == 'arjunfiinny/fiinnybusiness'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

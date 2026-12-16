@@ -48,18 +48,17 @@ class PositionScreen extends ConsumerWidget {
               ),
               data: (p) {
                 if (p == null) return const SizedBox.shrink();
-                final net = p.retailerOutstanding - p.supplierOutstanding;
                 return ListView(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
                   children: [
-                    _NetCard(net: net),
+                    _NetCard(net: p.netPosition),
                     const SectionHeader('Balances'),
                     Row(
                       children: [
                         Expanded(
                           child: StatTile(
                             label: 'To collect',
-                            value: fmtInrCompact(p.retailerOutstanding),
+                            value: fmtInrExact(p.retailerOutstanding),
                             sub: 'From customers',
                             icon: Icons.south_west_rounded,
                             color: AppColors.good,
@@ -72,7 +71,7 @@ class PositionScreen extends ConsumerWidget {
                         Expanded(
                           child: StatTile(
                             label: 'To pay',
-                            value: fmtInrCompact(p.supplierOutstanding),
+                            value: fmtInrExact(p.supplierOutstanding),
                             sub: 'To suppliers',
                             icon: Icons.north_east_rounded,
                             color: AppColors.critical,
@@ -84,7 +83,7 @@ class PositionScreen extends ConsumerWidget {
                     const SizedBox(height: 10),
                     StatTile(
                       label: 'Stock value',
-                      value: fmtInr(p.inventoryValue),
+                      value: fmtInrExact(p.inventoryValue),
                       sub: 'Loose pieces × selling price · tap to view stock',
                       icon: Icons.inventory_2_outlined,
                       color: AppColors.b2b,
@@ -182,15 +181,13 @@ class _NetCard extends StatelessWidget {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(
-              fmtInr(net),
+              fmtInrExact(net),
               style: AppText.figure.copyWith(fontSize: 30, color: color),
             ),
           ),
           const SizedBox(height: 6),
           Text(
-            good
-                ? 'Customers owe you more than you owe suppliers.'
-                : 'You owe suppliers more than customers owe you.',
+            'Customer dues + stock value − supplier dues',
             style: TextStyle(fontSize: 13, color: AppColors.inkDim),
           ),
         ],

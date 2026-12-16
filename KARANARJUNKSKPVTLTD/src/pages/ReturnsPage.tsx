@@ -373,9 +373,9 @@ export default function ReturnsPage() {
           updatedAt: serverTimestamp(),
         } as any);
 
-        // 5) Customer financials — reduce totalSales; reduce outstanding only for
-        //    credit/Khata sales. Paid-sale refunds are handled via refundMethod
-        //    (recorded on the return doc); no negative salesOrders are created.
+        // 5) Customer/retailer financials — reduce totalSales; reduce outstanding
+        //    only when the original bill had a remaining balance (credit/Khata).
+        //    Paid-sale refunds are tracked via refundMethod on the return doc.
         if (retailerSnap && retailerSnap.exists()) {
           const rd = retailerSnap.data() as any;
           const wasCredit = order.paymentMethod === 'Khata';

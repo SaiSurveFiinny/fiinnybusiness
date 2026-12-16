@@ -14,6 +14,42 @@ export interface DateRange {
     end: Date;
 }
 
+const erpDateFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' });
+
+export function erpDateKey(date = new Date()): string {
+    return erpDateFormatter.format(date);
+}
+
+export function parseReportDate(value: unknown): Date | null {
+    if (typeof value === 'string' || typeof value === 'number' || value instanceof Date) {
+        const localDateTime = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value);
+        const date = new Date(localDateTime ? value.replace(' ', 'T') + '+05:30' : value);
+        if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+            && !isNaN(date.getTime()) && date.toISOString().slice(0, 10) !== value) return null;
+        return isNaN(date.getTime()) ? null : date;
+    }
+    if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
+        return parseReportDate(value.toDate());
+    }
+    return null;
+}
+
+export function erpRecordDate(value: unknown): string | null {
+    const date = parseReportDate(value);
+    return date ? erpDateKey(date) : null;
+}
+
+export function shiftCalendarDay(day: string, offset: number): string {
+    const d = new Date(day + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + offset);
+    return d.toISOString().slice(0, 10);
+}
+
+export function erpWeekStart(today: string): string {
+    const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
+    return shiftCalendarDay(today, -((weekday + 6) % 7));
+}
+
 const startOfDay = (d: Date) => { const c = new Date(d); c.setHours(0, 0, 0, 0); return c; };
 const endOfDay = (d: Date) => { const c = new Date(d); c.setHours(23, 59, 59, 999); return c; };
 
@@ -111,22 +147,17 @@ export function getFinancialDateRange(
     customTo: string,
 ): [string, string] | null {
     if (period === 'all') return null;
-    const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
+    const todayStr = erpDateKey();
     if (period === 'week') {
-        const day = now.getDay();
-        const diff = day === 0 ? -6 : 1 - day; // roll back to Monday
-        const monday = new Date(now);
-        monday.setDate(now.getDate() + diff);
-        return [monday.toISOString().slice(0, 10), todayStr];
+        return [erpWeekStart(todayStr), todayStr];
     }
     if (period === 'month') {
-        return [new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10), todayStr];
+        return [todayStr.slice(0, 7) + '-01', todayStr];
     }
     if (period === 'fy') {
         // Indian Financial Year: April 1 – March 31
-        const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-        return [new Date(fyStartYear, 3, 1).toISOString().slice(0, 10), todayStr];
+        const [year, month] = todayStr.split('-').map(Number);
+        return [String(month >= 4 ? year : year - 1) + '-04-01', todayStr];
     }
     if (period === 'custom') return customFrom && customTo ? [customFrom, customTo] : null;
     return null;

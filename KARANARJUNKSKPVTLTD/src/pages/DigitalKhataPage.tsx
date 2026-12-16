@@ -1,8 +1,10 @@
+import { billBalance } from '../utils/customerLedger';
+import { isLiveSalesOrder, resolveBillAmount, salesReportChannel } from '../utils/salesReport';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-    query, onSnapshot, orderBy, addDoc, updateDoc, setDoc, serverTimestamp, Timestamp, writeBatch,
-    where, limit, getDocs,
+    query, onSnapshot, addDoc, updateDoc, setDoc, serverTimestamp, Timestamp, runTransaction,
+    where, limit, getDocs, doc,
 } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import { db } from '../firebase';
@@ -40,6 +42,7 @@ interface KhataEntry {
     createdAt?: any;
     updatedAt?: any;
     invoiceNumber?: string;
+    invoiceDate?: string;
     orderNumber?: string;
     invoiceType?: string;
     address?: string;
@@ -154,14 +157,12 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
         // Fetch ALL salesOrders — filter B2C client-side.
         // Firestore `where invoiceType != B2B_GST` requires a composite index
         // AND silently drops docs where invoiceType is undefined (most POS bills).
-        const q = query(
-            getTenantCollection(db, tenantId, 'salesOrders'),
-            orderBy('createdAt', 'desc')
-        );
+        const q = getTenantCollection(db, tenantId, 'salesOrders');
         const unsub = onSnapshot(q, snap => {
             const b2cEntries = snap.docs
                 .map(d => ({ id: d.id, ...d.data() }) as KhataEntry)
-                .filter(e => e.invoiceType !== 'B2B_GST' && !(e as any).deleted); // keep POS + undefined (walk-in), exclude soft-deleted
+                .filter(e => salesReportChannel(e) === 'sale_pos' && isLiveSalesOrder(e))
+                .sort((a,b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
             setEntries(b2cEntries);
             setLoading(false);
         }, err => {
@@ -173,23 +174,10 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
 
     // Compute per-entry outstanding. Cancelled bills (superseded by a corrected
     // re-issue from POS) must not count towards anyone's dues.
-    const enriched = useMemo(() => entries.filter(e => String(e.status || '').toLowerCase() !== 'cancelled').map(e => {
-        // Net the bill down by any B2C sales returns booked against it (additive
-        // returnTotal linkage on the original salesOrder; 0/absent for bills with
-        // no return, so this leaves them unchanged and never mutates grandTotal).
-        const totalBase = Number(e.grandTotal || e.netAmount || e.totalAmount || e.amount || 0);
-        const total = Math.max(0, totalBase - Number(e.returnTotal || 0));
-        // POS writes amountPaid; other writers used paidAmount. Reading only the
-        // latter made every settled cash bill look like unpaid udhari.
-        const rawPaid = e.amountPaid ?? e.paidAmount;
-        // If neither field is present, fall back to the explicit payment status so a
-        // settled bill is never counted as outstanding.
-        const paid = rawPaid !== undefined && rawPaid !== null
-            ? Number(rawPaid) || 0
-            : (String(e.paymentStatus || '').toLowerCase() === 'paid' ? total : 0);
-        const outstanding = Math.max(0, total - paid);
-        const status = outstanding <= 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
-        const ts = e.createdAt?.toDate ? e.createdAt.toDate() : new Date(e.createdAt || 0);
+    const enriched = useMemo(() => entries.map(e => {
+        const { total, paid, outstanding, paymentStatus } = billBalance(e);
+        const status = total === 0 && resolveBillAmount(e) > 0 ? 'returned' : paymentStatus.toLowerCase();
+        const ts = e.createdAt?.toDate ? e.createdAt.toDate() : new Date(e.createdAt || e.invoiceDate || 0);
         // Last-activity timestamp for customer-list sorting — falls back to the
         // bill date when nothing (edit/payment) has touched the record since.
         const updatedTs = e.updatedAt?.toDate ? e.updatedAt.toDate() : ts;
@@ -226,7 +214,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
             .map(c => ({
                 ...c,
                 name: c.name || 'Walk-in Customer',
-                status: c.outstanding <= 0 ? 'paid' : c.paid > 0 ? 'partial' : 'pending',
+                status: c.bills.every(b => b.status === 'returned') ? 'returned' : c.outstanding <= 0 ? 'paid' : c.paid > 0 ? 'partial' : 'pending',
                 bills: c.bills.sort((a, b) => b.ts.getTime() - a.ts.getTime()),
             }))
             .sort((a, b) => b.lastTs.getTime() - a.lastTs.getTime());
@@ -340,6 +328,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
                 pin: addForm.pin.trim(),
                 grandTotal: billAmount,
                 amountPaid: paidAmount,
+                paymentStatus: billBalance({ grandTotal: billAmount, amountPaid: paidAmount }).paymentStatus,
                 note: addForm.note.trim() || null,
                 source: 'khata',
                 createdAt: Timestamp.fromDate(dateObj),
@@ -439,6 +428,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
                 pin: editForm.pin.trim(),
                 grandTotal: billAmount,
                 amountPaid: paidAmount,
+                paymentStatus: billBalance({ grandTotal: billAmount, amountPaid: paidAmount }).paymentStatus,
                 note: editForm.note.trim() || null,
                 createdAt: Timestamp.fromDate(dateObj),
                 updatedAt: serverTimestamp(),
@@ -478,42 +468,44 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
         setPaymentSaving(true);
         setPaymentError(null);
         try {
-            if (linkedBill) {
-                // Single-invoice allocation — updates only the selected document.
-                await updateDoc(getTenantDoc(db, tenantId, 'salesOrders', linkedBill.id), {
-                    amountPaid: linkedBill.paid + remaining,
-                    paymentMethod: paymentForm.method,
-                    paymentDate: paymentForm.date,
-                    transactionRef: paymentForm.ref.trim() || null,
-                    paymentNotes: paymentForm.notes.trim() || null,
-                    updatedAt: serverTimestamp(),
-                });
-            } else {
-                let toApply = remaining;
-                const batch = writeBatch(db);
-                const ordered = [...paymentFor.bills].sort((a, b) => a.ts.getTime() - b.ts.getTime());
-                for (const b of ordered) {
-                    if (toApply <= 0) break;
-                    if (b.outstanding <= 0) continue;
-                    const apply = Math.min(toApply, b.outstanding);
-                    batch.update(getTenantDoc(db, tenantId, 'salesOrders', b.id), {
-                        amountPaid: b.paid + apply,
-                        paymentMethod: paymentForm.method,
-                        paymentDate: paymentForm.date,
-                        transactionRef: paymentForm.ref.trim() || null,
-                        paymentNotes: paymentForm.notes.trim() || null,
+            // Re-read the selected bills on every retry. A mobile collection or
+            // return can change the available balance while the dialog is open.
+            const bills = linkedBill ? [linkedBill] : paymentFor.bills.filter(b => b.outstanding > 0)
+                .sort((a, b) => a.ts.getTime() - b.ts.getTime() || a.id.localeCompare(b.id));
+            await runTransaction(db, async tx => {
+                const docs = await Promise.all(bills.map(b => tx.get(getTenantDoc(db, tenantId, 'salesOrders', b.id))));
+                let left = Math.round(remaining * 100);
+                if (!left) throw new Error('Invalid amount');
+                for (const snap of docs) {
+                    if (!left) break;
+                    const data = snap.data();
+                    if (!data || !isLiveSalesOrder(data) || salesReportChannel(data) !== 'sale_pos'
+                        || customerKeyOf({ ...data, id: snap.id }) !== paymentFor.key) throw new Error('Customer changed');
+                    const { paid, outstanding } = billBalance(data);
+                    const apply = Math.min(left, Math.round(outstanding * 100));
+                    if (!apply) continue;
+                    const amountPaid = (Math.round(paid * 100) + apply) / 100;
+                    tx.update(snap.ref, {
+                        amountPaid, paymentStatus: billBalance({ ...data, amountPaid }).paymentStatus,
+                        paymentMethod: paymentForm.method, paymentDate: paymentForm.date,
+                        transactionRef: paymentForm.ref.trim() || null, paymentNotes: paymentForm.notes.trim() || null,
                         updatedAt: serverTimestamp(),
                     });
-                    toApply -= apply;
+                    left -= apply;
                 }
-                await batch.commit();
-            }
+                if (left) throw new Error('Balance changed. Reopen the payment dialog.');
+                tx.set(doc(getTenantCollection(db, tenantId, 'auditLogs')), {
+                    timestamp: serverTimestamp(), userId: currentUser?.uid ?? '', userName: userName || currentUser?.email || 'Unknown',
+                    userRole: userRole ?? 'unknown', module: 'Digital Khata', action: 'Record Payment', entityName: paymentFor.name,
+                    entityId: linkedBill?.id ?? paymentFor.key, description: `₹${remaining.toFixed(2)} · ${paymentForm.method}`,
+                });
+            });
             showToast('Payment recorded.', 'success');
             setPaymentFor(null);
             setPaymentForm(emptyPaymentForm());
         } catch (e) {
             console.error('Record payment failed:', e);
-            setPaymentError('Could not save payment. Please try again.');
+            setPaymentError(e instanceof Error && e.message.startsWith('Balance changed') ? e.message : 'Could not save payment. Please try again.');
         } finally {
             setPaymentSaving(false);
         }
@@ -1044,6 +1036,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
         const map: Record<string, { bg: string; color: string; label: string }> = {
             pending: { bg: '#ef444422', color: '#ef4444', label: 'Pending' },
             partial: { bg: '#f59e0b22', color: '#f59e0b', label: 'Partial' },
+            returned: { bg: '#f59e0b22', color: '#f59e0b', label: 'Returned' },
             paid:    { bg: '#10b98122', color: '#10b981', label: 'Paid' },
         };
         const s = map[status] || map.pending;

@@ -153,7 +153,7 @@ export type RetailerProfile = {
 import { MarketplaceProduct } from '../types/product';
 import type { CartItem, OrderDoc, OrderItem, OrderStatus, SellerType, StatusHistoryEntry } from '../types/order';
 import { CARDS_COLLECTION, cardToProduct } from './lib/marketplace-cards';
-import { STORE_DIRECTORY, sourcesFromDirectory, type StoreSources } from './lib/store-directory';
+import { STORE_DIRECTORY, checkoutOnlineDelivery, sourcesFromDirectory, type StoreSources } from './lib/store-directory';
 import { MergedPager, type PagerStream } from './lib/merged-pager';
 
 export async function saveRetailerApplication(payload: RetailerApplication) {
@@ -548,9 +548,20 @@ export async function fetchStores(): Promise<Store[]> {
       }
     }
 
+    // Online delivery as checkout reads it (lib/store-directory.ts): the record
+    // kept above can be an old duplicate without the flag, which made "Buy
+    // now" say no store delivers while checkout would take the order.
+    const onlineFlag = checkoutOnlineDelivery({
+      profiles: profilesSnap ?? { docs: [] },
+      retailers: retailersSnapshot,
+      manufacturers: manufacturersSnapshot,
+    });
+
     // Attach ratings computed from storeReviews, keyed by the store's phone
-    return Array.from(globalMap.values()).map((entry) => {
-      const phone = entry.phone || (/^\+?\d{10,13}$/.test(entry.id) ? entry.id : '');
+    return Array.from(globalMap.values()).map((merged) => {
+      const phone = merged.phone || (/^\+?\d{10,13}$/.test(merged.id) ? merged.id : '');
+      const online = phone ? onlineFlag(phone) : null;
+      const entry = online === null || online === merged.onlineDelivery ? merged : { ...merged, onlineDelivery: online };
       const slug = phone ? manufacturerSlugByPhone.get(phone) : undefined;
       const agg = phone ? storeRatingAgg.get(phone) : undefined;
       const withSlug = slug ? { ...entry, slug } : entry;
@@ -2775,10 +2786,11 @@ export async function adminDeleteProduct(productId: string): Promise<void> {
  * fields + updatedAt. It NEVER changes name, image, variants, price, stock,
  * availability, source or ownership, so no seller-specific listing data can be
  * overwritten, and no doc is deleted or renamed. The marketplace card pipeline
- * does not read canonicalId yet (see types/product.ts), so this changes no
- * storefront behaviour — grouping stays name-based until the separately
- * approved catalogId migration. Linking never happens automatically; it is only
- * ever called from an explicit admin confirmation in /admin/product-identity.
+ * now GROUPS by canonicalId (functions/src/marketplace: groupKeyOf), so the
+ * linked docs — and their seller copies, re-pointed here too — merge into one
+ * storefront card with unioned package-size variants and every seller as a
+ * retailer. Linking never happens automatically; it is only ever called from an
+ * explicit admin confirmation in /admin/product-identity.
  *
  * Idempotent: re-linking the same set to the same canonicalId is a no-op-ish
  * re-stamp. When the selection spans docs that already carry DIFFERENT
@@ -2797,21 +2809,67 @@ export async function adminLinkProductsToCanonical(
   if (!ids.includes(canonicalId)) {
     throw new Error('The authoritative product must be one of the selected products.');
   }
-  const batch = writeBatch(db);
-  for (const id of ids) {
-    batch.set(
-      doc(db, 'products', id),
-      {
-        canonicalId,
-        canonicalLinkedAt: serverTimestamp(),
-        canonicalLinkedBy: adminUid || 'admin',
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+  // Seller copies of a linked doc (admin_assigned / manufacturer_assigned /
+  // retailer_inventory_copy, tied back by originalProductId / manufacturerProductId)
+  // must share the group's canonicalId too — the marketplace merge now groups by
+  // canonicalId, so a copy left on its name key would split those retailers into a
+  // separate card and vanish from the merged product. New copies inherit it
+  // automatically (they are spread from the source doc at assignment time).
+  const copyIds = await findCopyProductIds(ids);
+  // Copies first, the selected docs last: see commitProductWritesInChunks.
+  const targetIds = Array.from(new Set([...copyIds.filter((id) => !ids.includes(id)), ...ids]));
+
+  await commitProductWritesInChunks(targetIds, {
+    canonicalId,
+    canonicalLinkedAt: serverTimestamp(),
+    canonicalLinkedBy: adminUid || 'admin',
+    updatedAt: serverTimestamp(),
+  });
+  return targetIds.length;
+}
+
+/**
+ * A write batch holds at most 500 writes, and a product with hundreds of
+ * seller copies (FASTER had 562) needs more than that. Commits in chunks of
+ * 450, in the order given. Callers put the selected docs LAST, so if a chunk
+ * fails the group's listable docs have not moved yet, and running the same
+ * link or unlink again finishes the job (each write is idempotent).
+ */
+const PRODUCT_WRITE_CHUNK = 450;
+async function commitProductWritesInChunks(
+  ids: string[],
+  data: Record<string, unknown>,
+): Promise<void> {
+  for (let i = 0; i < ids.length; i += PRODUCT_WRITE_CHUNK) {
+    const batch = writeBatch(db);
+    for (const id of ids.slice(i, i + PRODUCT_WRITE_CHUNK)) {
+      batch.set(doc(db, 'products', id), data, { merge: true });
+    }
+    await batch.commit();
   }
-  await batch.commit();
-  return ids.length;
+}
+
+/**
+ * Finds every seller-copy product doc rooted at any of `rootIds`, matched by the
+ * two back-reference fields copies carry (originalProductId for admin/retailer
+ * copies, manufacturerProductId for manufacturer-assigned ones). Chunked to
+ * respect Firestore's `in`-operator limit. Read-only.
+ */
+async function findCopyProductIds(rootIds: string[]): Promise<string[]> {
+  const roots = Array.from(new Set(rootIds.filter(Boolean)));
+  if (roots.length === 0) return [];
+  const found = new Set<string>();
+  const runField = async (field: 'originalProductId' | 'manufacturerProductId') => {
+    for (let i = 0; i < roots.length; i += 10) {
+      const chunk = roots.slice(i, i + 10);
+      const snap = await getDocs(query(collection(db, 'products'), where(field, 'in', chunk)));
+      for (const d of snap.docs) found.add(d.id);
+    }
+  };
+  await Promise.all([runField('originalProductId'), runField('manufacturerProductId')]);
+  // Never re-stamp a root as its own copy.
+  for (const r of roots) found.delete(r);
+  return Array.from(found);
 }
 
 /**
@@ -2822,16 +2880,17 @@ export async function adminLinkProductsToCanonical(
  */
 export async function adminUnlinkProductFromCanonical(productId: string): Promise<void> {
   if (!productId) throw new Error('A product id is required.');
-  await setDoc(
-    doc(db, 'products', productId),
-    {
-      canonicalId: deleteField(),
-      canonicalLinkedAt: deleteField(),
-      canonicalLinkedBy: deleteField(),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
+  // Clear the doc and every seller copy rooted at it, mirroring the propagation
+  // in adminLinkProductsToCanonical so the copies fall back to their name group
+  // instead of being stranded on a canonicalId whose root no longer carries it.
+  const copyIds = await findCopyProductIds([productId]);
+  const targetIds = Array.from(new Set([...copyIds.filter((id) => id !== productId), productId]));
+  await commitProductWritesInChunks(targetIds, {
+    canonicalId: deleteField(),
+    canonicalLinkedAt: deleteField(),
+    canonicalLinkedBy: deleteField(),
+    updatedAt: serverTimestamp(),
+  });
 }
 
 /**
@@ -4909,6 +4968,115 @@ export async function resolveWaUserByPhone(phone: string): Promise<WaResolvedUse
   }
 
   return null;
+}
+
+// ── WhatsApp Sent-Notification History (lazy-loaded per chat) ─────────────────
+//
+// The admin Support Inbox lazily pulls a customer's previously SENT WhatsApp
+// notifications (templates + generic texts) from the waNotifications queue when
+// a chat is opened, so an admin can see the context of a reply to an old
+// template. These are read-only here — nothing is copied into waConversations
+// or waIncomingMessages. waNotifications is the source of truth for outgoing
+// notification history.
+
+/** A single outgoing WhatsApp notification as shown in the inbox timeline. */
+export interface WaSentNotification {
+  id: string;
+  phone: string;
+  /** Human-readable body kept for audit at queue time (may be Marathi/Hindi). */
+  message: string | null;
+  /** "generic" for ad-hoc texts, otherwise the Meta template name. */
+  template: string;
+  /** Resolved variable values passed to the template ({{1}} etc.). */
+  payload: Record<string, any> | null;
+  /** Lifecycle status — only "sent" | "delivered" | "read" ever reach the UI. */
+  status: string;
+  /** Meta message id — used to dedupe against outgoing subcollection messages. */
+  metaMessageId: string | null;
+  /** sentAt when present, else createdAt — the timeline ordering key. */
+  timestamp: any;
+  type?: string;
+}
+
+export interface WaSentNotificationsPage {
+  items: WaSentNotification[];
+  /** Firestore cursor for the next (older) page; null when none fetched. */
+  cursor: QueryDocumentSnapshot | null;
+  /** True when more notifications likely exist beyond this page. */
+  hasMore: boolean;
+}
+
+// Only notifications that actually reached WhatsApp are shown. pending/sending
+// haven't been sent yet; failed/cancelled were never delivered.
+const WA_SENT_STATUSES = new Set(["sent", "delivered", "read"]);
+
+/** Candidate phone formats a notification may have been stored under. */
+function waPhoneCandidates(phone: string): string[] {
+  const digits = phone.replace(/\D/g, "");
+  const tenDigit = digits.startsWith("91") && digits.length === 12 ? digits.slice(2) : digits;
+  return Array.from(new Set([
+    phone,              // as given (Meta webhook format, e.g. "919876543210")
+    digits,             // digits only
+    `+${digits}`,       // "+919876543210" (toE164 output)
+    `91${tenDigit}`,    // "91" + 10-digit
+    `+91${tenDigit}`,   // "+91" + 10-digit
+    tenDigit,           // bare 10-digit
+  ].filter(Boolean)));
+}
+
+/**
+ * Fetches one page of SENT notifications for a recipient, newest first.
+ *
+ * Status is filtered client-side (to avoid a second disjunctive Firestore
+ * filter), so full batches are consumed each round to keep the cursor aligned
+ * for pagination — we fetch successive windows until `pageSize` valid docs are
+ * collected or the collection is exhausted. Pass the previous page's `cursor`
+ * to load older notifications. Requires the composite index
+ * waNotifications (phone ASC, createdAt DESC).
+ */
+export async function fetchSentWaNotifications(
+  phone: string,
+  cursor: QueryDocumentSnapshot | null,
+  pageSize = 3,
+): Promise<WaSentNotificationsPage> {
+  const candidates = waPhoneCandidates(phone);
+  if (candidates.length === 0) return { items: [], cursor: null, hasMore: false };
+
+  const base = collection(db, "waNotifications");
+  const collected: WaSentNotification[] = [];
+  let lastDoc: QueryDocumentSnapshot | null = cursor;
+  let exhausted = false;
+  // Guard against pathological all-failed runs — at most a few windows.
+  for (let round = 0; round < 5 && collected.length < pageSize && !exhausted; round++) {
+    const constraints: any[] = [
+      where("phone", "in", candidates),
+      orderBy("createdAt", "desc"),
+    ];
+    if (lastDoc) constraints.push(startAfter(lastDoc));
+    constraints.push(limit(pageSize));
+
+    const snap = await getDocs(query(base, ...constraints));
+    if (snap.size < pageSize) exhausted = true;
+    for (const d of snap.docs) {
+      lastDoc = d as QueryDocumentSnapshot;
+      const data = d.data() as any;
+      if (!WA_SENT_STATUSES.has(String(data.status))) continue;
+      collected.push({
+        id: d.id,
+        phone: String(data.phone ?? ""),
+        message: data.message ?? null,
+        template: String(data.template ?? "generic"),
+        payload: data.payload ?? null,
+        status: String(data.status),
+        metaMessageId: data.metaMessageId ?? null,
+        timestamp: data.sentAt ?? data.createdAt ?? null,
+        type: data.type,
+      });
+    }
+    if (snap.empty) exhausted = true;
+  }
+
+  return { items: collected, cursor: lastDoc, hasMore: !exhausted };
 }
 
 export async function fetchReels(limitCount = 10): Promise<any[]> {

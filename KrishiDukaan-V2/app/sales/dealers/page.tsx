@@ -7,6 +7,7 @@ import { ArrowLeft } from 'lucide-react';
 import { auth } from '../../firebase';
 import {
   fetchDealers,
+  watchDealersByExec,
   createDealer,
   updateDealer,
   deactivateDealer,
@@ -60,12 +61,21 @@ export default function DealersPage() {
     return () => unsub();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Keep the owner-scoped dealer list in sync with admin edits and removals.
+  useEffect(() => {
+    if (!user || pageState !== 'ready') return;
+    return watchDealersByExec(user.uid, setDealers, (error) => {
+      setLoadError(error.message);
+      setPageState('error');
+    });
+  }, [user?.uid, pageState]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const load = async (uid: string) => {
     setPageState('loading');
     setLoadError('');
     try {
       const [data, visitsMap, todayVis, session] = await Promise.all([
-        fetchDealers(),
+        fetchDealers(uid),
         fetchLastVisitsByExec(uid),
         fetchTodayVisits(uid),
         fetchTodaySession(uid),
@@ -124,13 +134,13 @@ export default function DealersPage() {
 
   const handleEditDealer = async (input: DealerInput) => {
     if (!editTarget) return;
-    await updateDealer(editTarget.id, input);
+    await updateDealer(user!.uid, editTarget, input);
     setEditTarget(null);
     await load(user!.uid);
   };
 
   const handleDeactivate = async (dealer: Dealer) => {
-    await deactivateDealer(dealer.id);
+    await deactivateDealer(user!.uid, dealer.id);
     setDealers((prev) => prev.filter((d) => d.id !== dealer.id));
   };
 

@@ -1,0 +1,125 @@
+name: KrishiDukan Android Bundle
+
+on:
+  push:
+    branches: [fix/captured-cart-orders]
+    paths:
+      - .github/workflows/krishidukan-android-aab.yml
+      - KrishiDukaan-V2/mobile/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: krishidukan-android-aab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Runs only in vinayfiinny/fiinnybusiness (the signing secrets live there);
+    # in arjunfiinny/fiinnybusiness it is skipped, not failed.
+    if: github.repository == 'vinayfiinny/fiinnybusiness'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+    defaults:
+      run:
+        working-directory: KrishiDukaan-V2/mobile
+    steps:
+      - name: Extract the mobile app from the source commit
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The source archive avoids initializing unrelated legacy Git submodules.
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" |
+            tar -xz --strip-components=1 --wildcards '*/KrishiDukaan-V2/mobile/*'
+          test -f KrishiDukaan-V2/mobile/pubspec.yaml
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Read the Android version
+        id: version
+        run: |
+          version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]
+          printf 'release=%s\n' "${version/+/-}" >> "$GITHUB_OUTPUT"
+      - run: flutter pub get
+      - name: Build unsigned production bundle
+        env:
+          KRISHIDUKAN_UNSIGNED_BUNDLE: 'true'
+        run: flutter build appbundle --release --flavor prod
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: krishidukan-android-intermediate-unsigned
+          path: KrishiDukaan-V2/mobile/build/app/outputs/bundle/prodRelease/app-prod-release.aab
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: build
+    if: github.repository == 'vinayfiinny/fiinnybusiness' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/captured-cart-orders')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: krishidukan-android-signing-151
+    steps:
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: krishidukan-android-intermediate-unsigned
+          path: unsigned
+      - name: Sign and verify the Play Store bundle
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+          UPLOAD_KEY: ${{ secrets.ANDROID_UPLOAD_KEY_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          : "${UPLOAD_KEY:?Missing Android upload key}"
+          : "${STORE_PASSWORD:?Missing Android upload store password}"
+          : "${KEY_ALIAS:?Missing Android upload key alias}"
+          : "${KEY_PASSWORD:?Missing Android upload key password}"
+
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/krishidukan.XXXXXX.p12")
+          trap 'rm -- "$keystore"' EXIT
+          printf '%s' "$UPLOAD_KEY" | base64 --decode > "$keystore"
+
+          # Verify the keystore itself before it ever touches the bundle -
+          # catches a wrong/rotated secret before producing a bad artifact.
+          keytool -list -v -keystore "$keystore" -storetype PKCS12 \
+              -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" |
+            grep -F 'PrivateKeyEntry'
+          keytool -list -v -keystore "$keystore" -storetype PKCS12 \
+              -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" |
+            grep -F 'B1:BA:34:C6:8B:FD:AF:65:1D:3A:D8:F3:95:53:52:2E:E6:86:AF:E4'
+
+          bundle="KrishiDukan-$RELEASE.aab"
+          jarsigner -keystore "$keystore" -storetype PKCS12 \
+            -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD \
+            -signedjar "$bundle" unsigned/app-prod-release.aab "$KEY_ALIAS"
+          jarsigner -verify "$bundle"
+
+          # Verify the fingerprint again on the signed output itself.
+          keytool -printcert -jarfile "$bundle" |
+            grep -F 'B1:BA:34:C6:8B:FD:AF:65:1D:3A:D8:F3:95:53:52:2E:E6:86:AF:E4'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: KrishiDukan-${{ needs.build.outputs.release }}-Play-Store-AAB
+          path: KrishiDukan-${{ needs.build.outputs.release }}.aab
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0

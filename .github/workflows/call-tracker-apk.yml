@@ -14,6 +14,9 @@ concurrency:
 
 jobs:
   apk:
+    # Runs only in vinayfiinny/fiinnybusiness (the signing secrets live there);
+    # in arjunfiinny/fiinnybusiness it is skipped, not failed.
+    if: github.repository == 'vinayfiinny/fiinnybusiness'
     runs-on: ubuntu-latest
     defaults:
       run:

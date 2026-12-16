@@ -34,6 +34,7 @@ import '../../../core/widgets/expandable_text.dart';
 import '../providers/marketplace_provider.dart';
 import '../widgets/review_sheet.dart';
 import '../widgets/store_selector_sheet.dart';
+import '../widgets/product_order_actions.dart';
 import '../widgets/delivery_estimate.dart';
 import '../../reels/providers/reels_provider.dart';
 import '../../reels/screens/shop_profile_screen.dart';
@@ -411,68 +412,36 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     );
     final canOrder = options != null && options.isNotEmpty;
 
-    return Material(
-      elevation: 12,
-      color: Colors.white,
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: AppColors.topBarBorder)),
+      ),
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: !canOrder
-              ? SizedBox(
-                  height: 48,
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
                   child: Center(
+                    heightFactor: 1,
                     child: Text(
                       listingsAsync.isLoading
                           ? 'Checking availability…'
                           : 'Not available for online order',
+                      textAlign: TextAlign.center,
                       style: AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.onSurfaceVariant,
                       ),
                     ),
                   ),
                 )
-              : Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () =>
-                            _startOrder(catalog, options, buyNow: false),
-                        icon: const Icon(Icons.add_shopping_cart, size: 18),
-                        label: const Text('Add to Cart'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.primary,
-                          side: const BorderSide(
-                            color: AppColors.primary,
-                            width: 1.5,
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          textStyle: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () =>
-                            _startOrder(catalog, options, buyNow: true),
-                        icon: const Icon(Icons.flash_on, size: 18),
-                        label: const Text('Buy Now'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.secondary,
-                          foregroundColor: AppColors.onSecondary,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          textStyle: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+              : ProductOrderActions(
+                  onAddToCart: () =>
+                      _startOrder(catalog, options, buyNow: false),
+                  onBuyNow: () =>
+                      _startOrder(catalog, options, buyNow: true),
                 ),
         ),
       ),
@@ -489,13 +458,17 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     if (options.isEmpty) return;
     if (!ensureSignedInForCart(context, ref)) return;
 
-    // Auto-select the best store instead of interrupting with a picker.
-    // buildStoreOptions has already dropped any store that cannot supply the
-    // SELECTED size and priced the rest at their own rate for it, so the
-    // cheapest here is genuinely the cheapest for the size being bought — it
-    // can never be a smaller size's price standing in for a bigger one.
-    // The buyer can still switch shops from the cart ("Change store").
-    final chosen = _bestOption(options);
+    final buyer = ref.read(currentUserProvider).value;
+    final pin = ref.read(deliverToProvider)?.pincode ??
+        (buyer?.deliveryAddress.pincode.isNotEmpty == true
+            ? buyer!.deliveryAddress.pincode
+            : buyer?.pincode);
+    final chosen = await bestDeliveredStoreOption(
+      catalog,
+      options,
+      pin,
+      _selectedVariantLabel(catalog) ?? '',
+    );
 
     if (!mounted) return;
     _addOptionToCart(catalog, chosen);
@@ -506,9 +479,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
       // Name the shop that was auto-picked. The buyer no longer chooses it up
       // front, so this plus the cart's "Change store" is how they stay in
       // control of who they're buying from.
-      final label = options.length > 1
-          ? 'Added ${catalog.name} — cheapest at ${chosen.listing.sellerName}'
-          : 'Added ${catalog.name} from ${chosen.listing.sellerName}';
+      final label = 'Added ${catalog.name} from ${chosen.listing.sellerName}';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           // A snackbar with an action stays until tapped unless told otherwise;
@@ -526,15 +497,6 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
       );
     }
   }
-
-  /// The store to buy from when the buyer doesn't pick one: the lowest price
-  /// they'd actually pay for the selected size, ties broken by proximity.
-  ///
-  /// Compares effectivePrice (post-discount) rather than the list price —
-  /// that's the number that reaches the cart, so a shop with a worse list
-  /// price but a live offer can still legitimately win.
-  static StoreOption _bestOption(List<StoreOption> options) =>
-      bestStoreOption(options);
 
   /// The package size the buyer currently has selected, or null when this
   /// product has no size chooser. Must match the `selectedVariant` computed in
@@ -2195,7 +2157,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 itemCount: reels.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 12),
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
                 itemBuilder: (context, index) {
                   final reel = reels[index];
                   return GestureDetector(
@@ -3018,52 +2980,9 @@ class _SellerTileState extends ConsumerState<_SellerTile> {
                     // ── Primary actions: Add to Cart + Buy Now (online) ────
                     if (listing.isInStock && listing.isOnline && _carriesSelectedSize) ...[
                       const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () => _addToCart(context),
-                              icon: const Icon(
-                                Icons.add_shopping_cart,
-                                size: 16,
-                              ),
-                              label: const Text('Add to Cart'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.primary,
-                                side: const BorderSide(
-                                  color: AppColors.primary,
-                                  width: 1.5,
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                textStyle: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: () => _buyNow(context),
-                              icon: const Icon(Icons.flash_on, size: 16),
-                              label: const Text('Buy Now'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: AppColors.secondary,
-                                foregroundColor: AppColors.onSecondary,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                textStyle: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                      ProductOrderActions(
+                        onAddToCart: () => _addToCart(context),
+                        onBuyNow: () => _buyNow(context),
                       ),
                     ],
                   ],

@@ -5,7 +5,7 @@ import {
     Receipt, IndianRupee, AlertCircle, Clock,
     CheckSquare, X, Trash2, BadgeCheck, CalendarDays, Lock, Download, AlertTriangle, SlidersHorizontal,
 } from 'lucide-react';
-import { query, onSnapshot, orderBy, updateDoc, writeBatch, serverTimestamp, getDocs, where } from 'firebase/firestore';
+import { onSnapshot, updateDoc, writeBatch, serverTimestamp, getDocs, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
@@ -18,6 +18,7 @@ import {
     partyKey, normalizeGstin, gstinStatus, formatIsoDate, toIsoDate, periodLabel, periodSlug,
 } from '../utils/billFilters';
 import { salesFigures, salesInvoiceIso } from '../utils/billFigures';
+import { isLiveSalesOrder, resolveAmountPaid, resolveBillAmount, resolveBillOutstanding, salesAmountAfterReturns } from '../utils/salesReport';
 import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
 
@@ -61,14 +62,14 @@ interface B2BInvoice {
     invoiceType?: string;
     buyerGstin?: string;
     deleted?: boolean;
+    returnTotal?: number;
     createdAt?: { toDate?: () => Date };
 }
 
 // Amounts can live under a few legacy field names — read whichever is present.
-const amountOf = (o: B2BInvoice) => Number(o.grandTotal ?? o.netAmount ?? o.totalAmount ?? 0);
-const paidOf = (o: B2BInvoice) =>
-    Number(o.amountPaid ?? (String(o.paymentStatus).toLowerCase() === 'paid' ? amountOf(o) : 0));
-const outstandingOf = (o: B2BInvoice) => Math.max(0, amountOf(o) - paidOf(o));
+const amountOf = resolveBillAmount;
+const paidOf = (o: B2BInvoice) => resolveAmountPaid(o, amountOf(o));
+const outstandingOf = (o: B2BInvoice) => isLiveSalesOrder(o) ? resolveBillOutstanding(salesAmountAfterReturns(o), paidOf(o)) : 0;
 
 const ORDER_STATUSES = ['confirmed', 'dispatched', 'delivered'];
 
@@ -114,9 +115,10 @@ export default function B2BInvoiceWorklistPage() {
 
         if (allowedRetailerIds === null) {
             // Admin/analyst: real-time listener, no restriction
-            const q = query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('createdAt', 'desc'));
+            const q = getTenantCollection(db, tenantId, 'salesOrders');
             const unsub = onSnapshot(q, snap => {
-                setInvoices(snap.docs.map(d => ({ id: d.id, ...d.data() }) as B2BInvoice).filter(o => o.invoiceType === 'B2B_GST' && !o.deleted)); // deleted = in Recently Deleted
+                setInvoices(snap.docs.map(d => ({ id: d.id, ...d.data() }) as B2BInvoice).filter(o => o.invoiceType === 'B2B_GST' && isLiveSalesOrder(o))
+                    .sort((a, b) => (salesInvoiceIso(b) ?? '').localeCompare(salesInvoiceIso(a) ?? '')));
                 setLoading(false);
             }, () => setLoading(false));
             return () => unsub();
@@ -127,7 +129,7 @@ export default function B2BInvoiceWorklistPage() {
             .then(docs => {
                 const list = docs
                     .map(d => ({ id: d.id, ...d.data() }) as B2BInvoice)
-                    .filter(o => o.invoiceType === 'B2B_GST' && !o.deleted) // deleted = in Recently Deleted
+                    .filter(o => o.invoiceType === 'B2B_GST' && isLiveSalesOrder(o)) // deleted = in Recently Deleted
                     .sort((a, b) => (b.createdAt?.toDate?.()?.getTime() ?? 0) - (a.createdAt?.toDate?.()?.getTime() ?? 0));
                 setInvoices(list);
             })
@@ -174,8 +176,8 @@ export default function B2BInvoiceWorklistPage() {
     // "Fully paid" = nothing outstanding, the same rule as the Paid pill and Outstanding column.
     const paymentCounts = useMemo(() => {
         const base = inScope.filter(o => matchesGst(gstinOf(o).gstin, billFilters.gst));
-        const paid = base.filter(o => outstandingOf(o) <= 0).length;
-        return { paid, pending: base.length - paid };
+        const paid = base.filter(o => salesAmountAfterReturns(o) > 0 && outstandingOf(o) <= 0).length;
+        return { paid, pending: base.filter(o => outstandingOf(o) > 0).length };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [inScope, billFilters.gst, retailerGstin]);
 
@@ -188,7 +190,7 @@ export default function B2BInvoiceWorklistPage() {
     const filtered = useMemo(() => {
         let r = inScope.filter(o => matchesGst(gstinOf(o).gstin, billFilters.gst));
         if (payFilter !== 'all') {
-            r = r.filter(o => (payFilter === 'paid' ? outstandingOf(o) <= 0 : outstandingOf(o) > 0));
+            r = r.filter(o => (payFilter === 'paid' ? salesAmountAfterReturns(o) > 0 && outstandingOf(o) <= 0 : outstandingOf(o) > 0));
         }
         const s = search.trim().toLowerCase();
         if (s) {
@@ -203,7 +205,8 @@ export default function B2BInvoiceWorklistPage() {
     // Totals of what's on screen — what the CA will receive.
     const filteredTotals = useMemo(() => filtered.reduce((t, o) => {
         const f = salesFigures({ ...o, buyerGstin: gstinOf(o).gstin });
-        t.taxable += f.taxable; t.tax += f.totalTax; t.total += f.total;
+        if (!isLiveSalesOrder(o)) return t;
+        t.taxable += f.taxable; t.tax += f.totalTax; t.total += salesAmountAfterReturns(o);
         return t;
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, { taxable: 0, tax: 0, total: 0 }), [filtered, retailerGstin]);
@@ -242,11 +245,11 @@ export default function B2BInvoiceWorklistPage() {
     };
 
     const kpi = useMemo(() => ({
-        count: invoices.length,
-        totalInvoiced: invoices.reduce((s, o) => s + amountOf(o), 0),
-        totalOutstanding: invoices.reduce((s, o) => s + outstandingOf(o), 0),
-        overdue: invoices.filter(o => outstandingOf(o) > 0 && o.dueDate && new Date(o.dueDate) < new Date()).length,
-    }), [invoices]);
+        count: filtered.length,
+        totalInvoiced: filtered.reduce((s, o) => s + salesAmountAfterReturns(o), 0),
+        totalOutstanding: filtered.reduce((s, o) => s + outstandingOf(o), 0),
+        overdue: filtered.filter(o => outstandingOf(o) > 0 && o.dueDate && new Date(o.dueDate) < new Date()).length,
+    }), [filtered]);
 
     const markPayment = async (o: B2BInvoice, status: 'Paid' | 'Pending') => {
         if (!tenantId) return;
@@ -353,8 +356,8 @@ export default function B2BInvoiceWorklistPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
                     {[
                         { label: 'Total Invoices', value: kpi.count.toString(), icon: Receipt, border: '#38bdf8', bg: 'rgba(56,189,248,0.07)' },
-                        { label: 'Total Invoiced', value: `₹${kpi.totalInvoiced.toLocaleString('en-IN')}`, icon: IndianRupee, border: '#0ea5e9', bg: 'rgba(14,165,233,0.07)' },
-                        { label: 'Outstanding', value: `₹${kpi.totalOutstanding.toLocaleString('en-IN')}`, icon: AlertCircle, border: '#f59e0b', bg: 'rgba(245,158,11,0.07)' },
+                        { label: 'Net Invoiced', value: `₹${kpi.totalInvoiced.toLocaleString('en-IN')}`, icon: IndianRupee, border: '#0ea5e9', bg: 'rgba(14,165,233,0.07)' },
+                        { label: 'Unpaid on invoices', value: `₹${kpi.totalOutstanding.toLocaleString('en-IN')}`, icon: AlertCircle, border: '#f59e0b', bg: 'rgba(245,158,11,0.07)' },
                         { label: 'Overdue', value: kpi.overdue.toString(), icon: Clock, border: '#ef4444', bg: 'rgba(239,68,68,0.07)' },
                     ].map(c => (
                         <div key={c.label} className="glass-panel" style={{ padding: '1rem 1.25rem', borderLeft: `4px solid ${c.border}`, background: c.bg }}>
@@ -408,9 +411,9 @@ export default function B2BInvoiceWorklistPage() {
                         {(hasActiveBillFilters(billFilters) || payFilter !== 'all') && (
                             <div style={{ marginTop: '0.75rem', display: 'flex', gap: '1.25rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                 <span><strong style={{ color: 'var(--text-primary)' }}>{filtered.length}</strong> invoice{filtered.length !== 1 ? 's' : ''} · {periodLabel(billFilters)}</span>
-                                <span>Taxable <strong style={{ color: 'var(--text-primary)' }}>₹{Math.round(filteredTotals.taxable).toLocaleString('en-IN')}</strong></span>
-                                <span>GST <strong style={{ color: 'var(--text-primary)' }}>₹{Math.round(filteredTotals.tax).toLocaleString('en-IN')}</strong></span>
-                                <span>Total <strong style={{ color: 'var(--text-primary)' }}>₹{Math.round(filteredTotals.total).toLocaleString('en-IN')}</strong></span>
+                                <span>Invoice taxable <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.taxable.toLocaleString('en-IN')}</strong></span>
+                                <span>Invoice GST <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.tax.toLocaleString('en-IN')}</strong></span>
+                                <span>Net sales <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.total.toLocaleString('en-IN')}</strong></span>
                             </div>
                         )}
                     </div>
@@ -488,8 +491,8 @@ export default function B2BInvoiceWorklistPage() {
                                 <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Invoice No</th>
                                 <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Customer</th>
                                 <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>GSTIN</th>
-                                <th style={{ padding: '0.85rem 1rem', fontWeight: 600, textAlign: 'right' }}>Amount</th>
-                                <th style={{ padding: '0.85rem 1rem', fontWeight: 600, textAlign: 'right' }}>Paid</th>
+                                <th style={{ padding: '0.85rem 1rem', fontWeight: 600, textAlign: 'right' }}>Net Sales</th>
+                                <th style={{ padding: '0.85rem 1rem', fontWeight: 600, textAlign: 'right' }}>Applied</th>
                                 <th style={{ padding: '0.85rem 1rem', fontWeight: 600, textAlign: 'right' }}>Outstanding</th>
                                 <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Payment</th>
                                 <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Tracking</th>
@@ -541,8 +544,8 @@ export default function B2BInvoiceWorklistPage() {
                                                 );
                                             })()}
                                         </td>
-                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: 'var(--text-primary)' }}>₹{amountOf(o).toLocaleString('en-IN')}</td>
-                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', color: '#10b981' }}>₹{paidOf(o).toLocaleString('en-IN')}</td>
+                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: 'var(--text-primary)' }}>₹{salesAmountAfterReturns(o).toLocaleString('en-IN')}</td>
+                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', color: '#10b981' }}>₹{Math.min(salesAmountAfterReturns(o), paidOf(o)).toLocaleString('en-IN')}</td>
                                         <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                                             <span style={{ fontWeight: 700, color: out > 0 ? '#ef4444' : 'var(--text-tertiary)' }}>₹{out.toLocaleString('en-IN')}</span>
                                             {isOverdue(o) && (
@@ -550,46 +553,30 @@ export default function B2BInvoiceWorklistPage() {
                                             )}
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
-                                            {isViewOnly ? (
-                                                <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.6rem', borderRadius: '8px', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', border: `1px solid ${out <= 0 ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.25)'}` }}>
-                                                    {out <= 0 ? 'Paid' : 'Pending'}
-                                                </span>
-                                            ) : (
-                                                <select
-                                                    value={out <= 0 ? 'Paid' : 'Pending'}
-                                                    onChange={e => markPayment(o, e.target.value as 'Paid' | 'Pending')}
-                                                    style={{ fontSize: '0.78rem', padding: '0.3rem 0.5rem', borderRadius: '8px', cursor: 'pointer', fontFamily: 'inherit', border: '1px solid var(--surface-border)', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', fontWeight: 600 }}>
-                                                    <option value="Pending">Pending</option>
-                                                    <option value="Paid">Paid</option>
-                                                </select>
-                                            )}
+                                            <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.6rem', borderRadius: '8px', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', border: `1px solid ${out <= 0 ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.25)'}` }}>
+                                                {salesAmountAfterReturns(o) === 0 && amountOf(o) > 0 ? 'Returned' : out <= 0 ? 'Paid' : paidOf(o) > 0 ? 'Partial' : 'Pending'}
+                                            </span>
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
                                             <TrackingBadge status={o.status} />
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
-                                            {isSales ? (
+                                            <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
                                                 <button
                                                     onClick={() => tenantId && printB2BInvoice(o.id, tenantId)}
                                                     title="Print invoice"
                                                     style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.75rem', background: 'rgba(16,185,129,0.1)', color: '#10b981', border: '1px solid rgba(16,185,129,0.25)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit' }}>
-                                                    <Printer size={13} /> Print Invoice
+                                                    <Printer size={13} /> Print
                                                 </button>
-                                            ) : isOrderLocked(o) ? (
-                                                <button
-                                                    onClick={() => navigate(`/b2b-invoice?orderId=${o.id}${o.retailerId ? `&retailerId=${o.retailerId}` : ''}`)}
-                                                    title="Order locked — view only until Delivered or manually unlocked"
-                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.75rem', background: 'rgba(245,158,11,0.1)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.25)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit' }}>
-                                                    <Lock size={13} /> View Invoice
-                                                </button>
-                                            ) : (
-                                                <button
-                                                    onClick={() => navigate(`/b2b-invoice?orderId=${o.id}${o.retailerId ? `&retailerId=${o.retailerId}` : ''}`)}
-                                                    title="View / Edit invoice"
-                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.75rem', background: 'rgba(16,185,129,0.1)', color: '#10b981', border: '1px solid rgba(16,185,129,0.25)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit' }}>
-                                                    <Printer size={13} /> View / Edit
-                                                </button>
-                                            )}
+                                                {!isSales && (
+                                                    <button
+                                                        onClick={() => navigate(`/b2b-invoice?orderId=${o.id}${o.retailerId ? `&retailerId=${o.retailerId}` : ''}`)}
+                                                        title={isOrderLocked(o) ? 'Order locked — view only until Delivered or manually unlocked' : 'View / Edit invoice'}
+                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.75rem', background: isOrderLocked(o) ? 'rgba(245,158,11,0.1)' : 'rgba(99,102,241,0.1)', color: isOrderLocked(o) ? '#f59e0b' : '#818cf8', border: `1px solid ${isOrderLocked(o) ? 'rgba(245,158,11,0.25)' : 'rgba(99,102,241,0.25)'}`, borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit' }}>
+                                                        {isOrderLocked(o) ? <><Lock size={13} /> View</> : <><FileText size={13} /> Edit</>}
+                                                    </button>
+                                                )}
+                                            </div>
                                         </td>
                                     </tr>
                                 );

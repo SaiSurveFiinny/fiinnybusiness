@@ -28,6 +28,7 @@ import { useAdminAuth } from "../_context/admin-auth-context";
 import { isValidGstinFormat } from "../../dashboard/_lib/profile-persistence";
 import { compressImage, imageUploadMetadata } from "../../utils/compressImage";
 import { subscriptionPlanLabel } from "../../lib/pricing";
+import { bestAddressResult } from "../../lib/geocode-address";
 
 declare global { interface Window { google?: any } }
 
@@ -292,7 +293,7 @@ export function AdminUserEditPanel({ user, onClose, onSaved }: AdminUserEditPane
         setLocating(false);
         if (window.google?.maps?.Geocoder) {
           new window.google.maps.Geocoder().geocode({ location: { lat, lng } }, (results: any, status: string) => {
-            if (status === "OK" && results?.[0]) setForm(p => ({ ...p, ...extractAddressFields(results[0]) }));
+            if (status === "OK" && bestAddressResult(results)) setForm(p => ({ ...p, ...extractAddressFields(bestAddressResult(results)) }));
           });
         }
       },
@@ -312,7 +313,7 @@ export function AdminUserEditPanel({ user, onClose, onSaved }: AdminUserEditPane
         setMapLinkInput("");
         if (window.google?.maps?.Geocoder) {
           new window.google.maps.Geocoder().geocode({ location: { lat: data.lat, lng: data.lng } }, (results: any, status: string) => {
-            if (status === "OK" && results?.[0]) setForm(p => ({ ...p, ...extractAddressFields(results[0]) }));
+            if (status === "OK" && bestAddressResult(results)) setForm(p => ({ ...p, ...extractAddressFields(bestAddressResult(results)) }));
           });
         }
       } else {

@@ -9,6 +9,7 @@
 import 'dart:math' as math;
 
 import '../../core/parse.dart';
+import '../analytics/models.dart' show Bill, isLiveBill, isB2bOrder;
 
 /// JavaScript's Math.round (half rounds toward +∞). Dart's round() goes away
 /// from zero, which differs for negative halves — B2B round-off must match
@@ -252,7 +253,8 @@ class ProductStock {
 }
 
 class BatchDeduction {
-  const BatchDeduction(this.batchId, this.batchNumber, this.newQty, this.deducted);
+  const BatchDeduction(
+      this.batchId, this.batchNumber, this.newQty, this.deducted);
   final String batchId;
   final String batchNumber;
   final double newQty;
@@ -377,25 +379,19 @@ StockPlan planStockDeduction({
 /// (grand, paid, outstanding) for a non-B2B bill.
 ({double grand, double paid, double outstanding}) khataBillBalance(
     Map<String, dynamic> e) {
-  final grandBase =
-      dbl(e['grandTotal'] ?? e['netAmount'] ?? e['totalAmount'] ?? e['amount']);
-  final grand = math.max(0.0, grandBase - dbl(e['returnTotal']));
-  final rawPaid = e['amountPaid'] ?? e['paidAmount'];
-  final paid = rawPaid != null
-      ? dbl(rawPaid)
-      : (str(e['paymentStatus']).toLowerCase() == 'paid' ? grand : 0.0);
-  return (grand: grand, paid: paid, outstanding: math.max(0.0, grand - paid));
+  final bill = Bill.fromSalesOrder('', e);
+  final grand = bill.netSales;
+  return (grand: grand, paid: bill.appliedPaid, outstanding: bill.outstanding);
 }
 
-bool isVoidBill(Map<String, dynamic> e) =>
-    e['deleted'] == true || str(e['status']).toLowerCase() == 'cancelled';
+bool isVoidBill(Map<String, dynamic> e) => !isLiveBill(e);
 
 /// Customer identity used by the Khata: name when the customer has one, else
 /// the last 10 phone digits.
-bool khataCustomerMatches(
-    Map<String, dynamic> e, String name, String phone) {
+bool khataCustomerMatches(Map<String, dynamic> e, String name, String phone) {
   final nameKey = name.trim().toLowerCase();
-  final eName = str(e['customerName'] ?? e['retailerName']).trim().toLowerCase();
+  final eName =
+      str(e['customerName'] ?? e['retailerName']).trim().toLowerCase();
   if (nameKey.isNotEmpty) return eName == nameKey;
   final pk = phoneKey(phone);
   if (pk.isEmpty) return false;
@@ -420,7 +416,8 @@ class KhataBill {
 
   /// Entered through "Add Udhari" (source: 'khata') rather than billed.
   final bool isManual;
-  double get outstanding => math.max(0, total - paid);
+  double get outstanding =>
+      math.max(0, (total * 100).round() - (paid * 100).round()) / 100;
 }
 
 /// One customer row in Digital Khata.
@@ -437,7 +434,11 @@ class KhataCustomer {
   double outstanding = 0;
   DateTime lastActivity = DateTime(2000);
 
-  String get status => outstanding <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Pending');
+  String get status => total == 0 && bills.isNotEmpty
+      ? 'Returned'
+      : outstanding <= 0
+          ? 'Paid'
+          : (paid > 0 ? 'Partial' : 'Pending');
 }
 
 /// customerKeyOf (DigitalKhataPage.tsx): normalized name first, else the
@@ -446,38 +447,30 @@ String khataKeyOf(Map<String, dynamic> e) {
   final nm = str(e['customerName'] ?? e['retailerName']).trim().toLowerCase();
   if (nm.isNotEmpty) return 'n:$nm';
   final ph = phoneKey(e['customerPhone'] ?? e['phoneNumber']);
-  if (ph.isNotEmpty) return 'p:${ph.length > 10 ? ph.substring(ph.length - 10) : ph}';
+  if (ph.isNotEmpty) {
+    return 'p:${ph.length > 10 ? ph.substring(ph.length - 10) : ph}';
+  }
   return 'n:walk-in';
 }
 
 /// Rolls salesOrders up into Digital Khata's customer table: non-B2B,
-/// non-deleted, non-cancelled bills; totals use `||` fallbacks (a 0 grand
-/// total falls through) exactly like the web page; newest activity first.
+/// non-deleted, non-cancelled bills with the same balance as analytics.
 List<KhataCustomer> groupKhata(
-    Iterable<({String id, Map<String, dynamic> data})> docs, DateTime? Function(dynamic) toDate) {
+    Iterable<({String id, Map<String, dynamic> data})> docs,
+    DateTime? Function(dynamic) toDate) {
   final map = <String, KhataCustomer>{};
   for (final d in docs) {
     final e = d.data;
-    if (str(e['invoiceType']) == 'B2B_GST' || e['deleted'] == true) continue;
-    if (str(e['status']).toLowerCase() == 'cancelled') continue;
-    double firstNonZero(List<dynamic> vs) {
-      for (final v in vs) {
-        final x = dbl(v);
-        if (x != 0) return x;
-      }
-      return 0;
-    }
-
-    final totalBase = firstNonZero([e['grandTotal'], e['netAmount'], e['totalAmount'], e['amount']]);
-    final total = math.max(0.0, totalBase - dbl(e['returnTotal']));
-    final rawPaid = e['amountPaid'] ?? e['paidAmount'];
-    final paid = rawPaid != null
-        ? dbl(rawPaid)
-        : (str(e['paymentStatus']).toLowerCase() == 'paid' ? total : 0.0);
-    final ts = toDate(e['createdAt']) ?? DateTime(2000);
+    if (isB2bOrder(e) || isVoidBill(e)) continue;
+    final balance = khataBillBalance(e);
+    final total = balance.grand;
+    final paid = balance.paid;
+    final ts =
+        toDate(e['createdAt']) ?? toDate(e['invoiceDate']) ?? DateTime(2000);
     final updated = toDate(e['updatedAt']) ?? ts;
     final key = khataKeyOf(e);
-    final c = map.putIfAbsent(key, () => KhataCustomer(key)..lastActivity = updated);
+    final c =
+        map.putIfAbsent(key, () => KhataCustomer(key)..lastActivity = updated);
     final bill = KhataBill(
       id: d.id,
       number: str(e['invoiceNumber']).isNotEmpty
@@ -531,12 +524,37 @@ List<({String billId, double newAmountPaid})> allocateFifo(
 // ── Amount in words (Indian system) ─────────────────────────────────────────
 
 const _ones = [
-  '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
-  'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
-  'Seventeen', 'Eighteen', 'Nineteen',
+  '',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+  'Ten',
+  'Eleven',
+  'Twelve',
+  'Thirteen',
+  'Fourteen',
+  'Fifteen',
+  'Sixteen',
+  'Seventeen',
+  'Eighteen',
+  'Nineteen',
 ];
 const _tens = [
-  '', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty',
+  '',
+  '',
+  'Twenty',
+  'Thirty',
+  'Forty',
+  'Fifty',
+  'Sixty',
+  'Seventy',
+  'Eighty',
   'Ninety',
 ];
 

@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
-import { getDocs, query, orderBy, updateDoc, where } from 'firebase/firestore';
+import { resolveSalesBill } from '../utils/salesReport';
+import { getDocs, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
@@ -75,18 +76,18 @@ export default function PaymentRemindersPage() {
       let docs;
       if (allowedRetailerIds === null) {
         // Admin/analyst: fetch all
-        const snap = await getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('createdAt', 'desc')));
+        const snap = await getDocs(getTenantCollection(db, tenantId, 'salesOrders'));
         docs = snap.docs;
       } else {
         // Sales user: fetch only for allowed retailers
         docs = await fetchSalesOrdersByRetailerIds(tenantId, allowedRetailerIds);
       }
-      const all = docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        netAmount: Number((d.data() as any).netAmount) || 0,
-      } as Invoice));
-      setInvoices(all.filter(o => o.status !== 'paid' && o.modeOfPayment !== 'Cash'));
+      const all = docs.flatMap(d => {
+        const bill = resolveSalesBill(d.id, d.data());
+        if (!bill || bill.outstanding <= 0) return [];
+        return [{ ...d.data(), id: d.id, invoiceDate: bill.date, netAmount: bill.outstanding } as Invoice];
+      });
+      setInvoices(all.sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate)));
     } catch (e) { console.error(e); } finally { setLoading(false); }
   };
 

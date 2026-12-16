@@ -4,6 +4,8 @@ import { logger } from "firebase-functions/v2";
 import {
   delhiveryStage, nextPickupDate, shiprocketStage, trackingUrlFor,
   type CarrierId, type OrderItemLike, type Place, type Quote, type Stage, itemQty,
+  delhiveryRejection, shiprocketQuoteProblem,
+  pickupFingerprint, pickupLine,
 } from "./pure";
 
 /**
@@ -78,21 +80,25 @@ async function delhiveryQuotes(pickupPin: string, dropPin: string, kg: number): 
 
 async function ensureDelhiveryWarehouse(p: Pickup): Promise<string> {
   const ref = admin.firestore().collection("courierPickups").doc(p.phoneKey);
-  const name = String((await ref.get()).data()?.delhiveryName ?? "");
-  if (name) return name;
-  const created = `KD-${p.phoneKey}`;
+  const saved = (await ref.get()).data() ?? {};
+  const print = pickupFingerprint(p);
+  // Reuse the warehouse only if it was registered with today's address: an
+  // address the seller has since corrected must reach Delhivery too.
+  if (saved.delhiveryName && saved.delhiveryFor === print) return String(saved.delhiveryName);
+  const created = saved.delhiveryName ? `KD-${p.phoneKey}-${print}` : `KD-${p.phoneKey}`;
+  const address = pickupLine(p);
   const r = await http(`${DELHIVERY}/api/backend/clientwarehouse/create/`, {
     method: "POST",
     headers: { ...dlvHeaders(), "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: created, registered_name: p.name, phone: p.phone, email: "", address: p.line, city: p.city,
-      pin: p.pincode, country: "India", return_address: p.line, return_city: p.city, return_pin: p.pincode,
+      name: created, registered_name: p.name, phone: p.phone, email: "", address, city: p.city,
+      pin: p.pincode, country: "India", return_address: address, return_city: p.city, return_pin: p.pincode,
       return_state: p.state, return_country: "India",
     }),
   });
   // "already exists" still means the name is usable.
   if (r.status >= 400 && !/already exist/i.test(r.text)) throw new Error(`Delhivery warehouse: ${r.text.slice(0, 200)}`);
-  await ref.set({ delhiveryName: created, updatedAt: new Date().toISOString() }, { merge: true });
+  await ref.set({ delhiveryName: created, delhiveryFor: print, delhiveryAddress: address, updatedAt: new Date().toISOString() }, { merge: true });
   return created;
 }
 
@@ -118,7 +124,9 @@ async function delhiveryBook(b: BookingInput): Promise<Booking> {
     body: `format=json&data=${encodeURIComponent(JSON.stringify(data))}`,
   });
   const pkg = r.body?.packages?.[0];
-  if (!pkg?.waybill) throw new Error(`Delhivery booking: ${r.text.slice(0, 300)}`);
+  // Delhivery's reason sits deep in the reply; the first 300 characters (what
+  // used to be kept) end before it.
+  if (!pkg?.waybill) throw new Error(`Delhivery refused: ${delhiveryRejection(r.body, r.text)}`);
   const awb = String(pkg.waybill);
   let labelUrl: string | null = null;
   try {
@@ -161,9 +169,28 @@ export async function shiprocketWalletBalance(): Promise<number> {
 
 async function shiprocketQuotes(pickupPin: string, dropPin: string, kg: number, value: number): Promise<Quote[]> {
   const url = `${SHIPROCKET}/courier/serviceability/?pickup_postcode=${pickupPin}&delivery_postcode=${dropPin}&weight=${kg}&cod=0&declared_value=${Math.ceil(value)}`;
-  const r = await http(url, { headers: await srHeaders() });
-  const list = r.body?.data?.available_courier_companies;
-  if (!Array.isArray(list)) return [];
+  // A reply that isn't a courier list used to count as "no courier", so an
+  // order silently lost its Shiprocket fallback (26 Nov). Now: a refused token
+  // logs in again, a busy/server error is asked once more, and anything else is
+  // thrown so the reason is recorded on the order.
+  let list: any[] | null = null;
+  for (let attempt = 1; attempt <= 2 && !list; attempt++) {
+    let r: { status: number; body: any; text: string };
+    try {
+      r = await http(url, { headers: await srHeaders() });
+    } catch (e) {
+      if (attempt === 2) throw new Error(`Shiprocket prices unreachable: ${String(e).slice(0, 160)}`);
+      continue;
+    }
+    if (Array.isArray(r.body?.data?.available_courier_companies)) { list = r.body.data.available_courier_companies; break; }
+    const problem = shiprocketQuoteProblem(r.status, r.body, r.text);
+    if (problem.kind === "none") return [];
+    if (attempt === 2) throw new Error(`Shiprocket prices: ${problem.reason}`);
+    if (problem.kind === "auth") await admin.firestore().collection("_serverConfig").doc("shiprocketToken").delete().catch(() => undefined);
+    else if (problem.kind === "retry") await new Promise((res) => setTimeout(res, 1500));
+    else throw new Error(`Shiprocket prices: ${problem.reason}`);
+  }
+  if (!list) return [];
   return list
     .map((c: any): Quote => ({
       carrier: "shiprocket",
@@ -177,20 +204,25 @@ async function shiprocketQuotes(pickupPin: string, dropPin: string, kg: number, 
 
 async function ensureShiprocketPickup(p: Pickup): Promise<string> {
   const ref = admin.firestore().collection("courierPickups").doc(p.phoneKey);
-  const name = String((await ref.get()).data()?.shiprocketName ?? "");
-  if (name) return name;
-  const created = `KD${p.phoneKey}`;
+  const saved = (await ref.get()).data() ?? {};
+  const print = pickupFingerprint(p);
+  // Shiprocket keeps a pickup's address under its name, and the first one
+  // registered used to be reused forever, so a corrected shop address never
+  // reached the label. A changed address gets a new pickup name.
+  if (saved.shiprocketName && saved.shiprocketFor === print) return String(saved.shiprocketName);
+  const created = saved.shiprocketName ? `KD${p.phoneKey}-${print}` : `KD${p.phoneKey}`;
+  const address = pickupLine(p);
   const r = await http(`${SHIPROCKET}/settings/company/addpickup`, {
     method: "POST",
     headers: await srHeaders(),
     body: JSON.stringify({
       pickup_location: created, name: p.name, email: "support@krishidukan.com", phone: p.phone,
-      address: p.line.length >= 10 ? p.line : `${p.line}, ${p.city}`, city: p.city, state: p.state,
+      address, city: p.city, state: p.state,
       country: "India", pin_code: p.pincode,
     }),
   });
   if (r.status >= 400 && !/already/i.test(r.text)) throw new Error(`Shiprocket pickup: ${r.text.slice(0, 200)}`);
-  await ref.set({ shiprocketName: created, updatedAt: new Date().toISOString() }, { merge: true });
+  await ref.set({ shiprocketName: created, shiprocketFor: print, shiprocketAddress: address, updatedAt: new Date().toISOString() }, { merge: true });
   return created;
 }
 
@@ -255,7 +287,7 @@ export async function getQuotes(
   const errors: string[] = [];
   results.forEach((r, i) => {
     if (r.status === "fulfilled") quotes.push(...r.value);
-    else errors.push(`${carriers[i]}: ${String(r.reason).slice(0, 160)}`);
+    else errors.push(`${carriers[i]}: ${String(r.reason).slice(0, 300)}`);
   });
   return { quotes, errors };
 }

@@ -25,6 +25,7 @@ import '../widgets/reel_filters.dart';
 import '../../../core/widgets/back_or_home_button.dart';
 import '../../brand/widgets/brand_poster.dart';
 import '../widgets/reel_caption.dart';
+import '../widgets/reel_product_link.dart';
 import '../widgets/reel_share_sheet.dart';
 
 class ShopProfileScreen extends ConsumerStatefulWidget {
@@ -2163,9 +2164,10 @@ class _SingleReelViewState extends ConsumerState<_SingleReelView>
                   ],
                   if (widget.reel.linkedProductId != null) ...[
                     const SizedBox(height: 10),
-                    _ProductBadge(
-                      reel: widget.reel,
-                      currentUserId: widget.currentUserId,
+                    ReelProductLink(
+                      productName: widget.reel.linkedProductName,
+                      imageUrl: widget.reel.linkedProductImageUrl,
+                      onTap: () => _openLinkedProduct(context),
                     ),
                   ],
                 ],
@@ -2174,6 +2176,24 @@ class _SingleReelViewState extends ConsumerState<_SingleReelView>
           ),
         ),
       ],
+    );
+  }
+
+  void _openLinkedProduct(BuildContext context) {
+    final path = '/product/${widget.reel.linkedProductId}';
+    if (widget.currentUserId != null) {
+      context.push(path);
+      return;
+    }
+    final dest = Uri.encodeComponent(path);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Login to view and buy products'),
+        action: SnackBarAction(
+          label: 'Login',
+          onPressed: () => context.push('/login?redirect=$dest'),
+        ),
+      ),
     );
   }
 
@@ -2193,93 +2213,6 @@ class _SingleReelViewState extends ConsumerState<_SingleReelView>
                 _commentsCount++;
               });
           },
-        ),
-      ),
-    );
-  }
-}
-
-class _ProductBadge extends StatelessWidget {
-  final ReelModel reel;
-  final String? currentUserId;
-  const _ProductBadge({required this.reel, this.currentUserId});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      // Opaque hit-testing — see the matching comment on _ProductCard in
-      // reels_feed_screen.dart.
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (currentUserId == null) {
-          // Carry the product as the post-login destination so the buyer
-          // lands right back on it after signing in (or onboarding).
-          final dest = Uri.encodeComponent('/product/${reel.linkedProductId}');
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Login to view and buy products'),
-              action: SnackBarAction(
-                label: 'Login',
-                onPressed: () => context.push('/login?redirect=$dest'),
-              ),
-            ),
-          );
-          return;
-        }
-        context.push('/product/${reel.linkedProductId}');
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.18),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Colors.white30),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (reel.linkedProductImageUrl != null)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: CachedNetworkImage(
-                  imageUrl: reel.linkedProductImageUrl!,
-                  width: 28,
-                  height: 28,
-                  fit: BoxFit.cover,
-                  memCacheWidth: 200,
-                  errorWidget: (_, _, _) => const Icon(
-                    Icons.shopping_bag_outlined,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                ),
-              )
-            else
-              const Icon(
-                Icons.shopping_bag_outlined,
-                color: Colors.white,
-                size: 18,
-              ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                reel.linkedProductName ?? 'View Product',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 4),
-            const Icon(
-              Icons.chevron_right_rounded,
-              color: Colors.white70,
-              size: 16,
-            ),
-          ],
         ),
       ),
     );

@@ -1,37 +1,10 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getDocs, query, orderBy } from 'firebase/firestore';
-import { db } from '../firebase';
+import { usePartnerPayments } from '../hooks/usePartnerPayments';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
 import { Users, Search, Phone, MapPin, ArrowUpDown, UserPlus, Store, ShoppingBag } from 'lucide-react';
 
-interface PosCustomer {
-    id: string;
-    name?: string;
-    number?: string;
-    atPost?: string;
-    taluka?: string;
-    district?: string;
-    pin?: string;
-    totalSales?: number;
-    outstandingAmount?: number;
-    totalPaid?: number;
-    lastOrderedAt?: any;
-    createdAt?: any;
-    channel?: string;
-}
-
-// Digits-only phone, matching the normaliser used across POS/Khata/Worklist.
-const phoneKey = (v: unknown): string => String(v ?? '').replace(/\D/g, '');
-
-type SOEntry = {
-    retailerId?: string; phoneNumber?: string; customerPhone?: string;
-    customerName?: string; retailerName?: string; invoiceType?: string;
-    deleted?: boolean; status?: string; paymentStatus?: string;
-    grandTotal?: number; netAmount?: number; totalAmount?: number; amount?: number;
-    amountPaid?: number; paidAmount?: number; createdAt?: any;
-};
+import { useCustomerBooks } from '../hooks/useCustomerBooks';
 
 function customerType(channel?: string): { label: string; color: string; bg: string } {
     if (channel === 'pos') return { label: 'B2C', color: '#0ea5e9', bg: 'rgba(14,165,233,0.1)' };
@@ -62,95 +35,25 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
     const { tenantId, userRole } = useAuth();
     const navigate = useNavigate();
 
-    const [customers, setCustomers] = useState<PosCustomer[]>([]);
-    const [salesOrders, setSalesOrders] = useState<SOEntry[]>([]);
-    const [paymentsByRetailer, setPaymentsByRetailer] = useState<Map<string, number>>(new Map());
-    const [loading, setLoading]     = useState(true);
+    const { customers: all, books, unassignedDue, unassigned, loading: booksLoading, error } = useCustomerBooks(tenantId);
+    const customers = useMemo(() => userRole === 'shopkeeper' ? all.filter(c => c.channel === 'pos') : all, [all, userRole]);
     const [search, setSearch]       = useState('');
     const [districtFilter, setDistrictFilter] = useState('');
     const [typeFilter, setTypeFilter] = useState<'all' | 'pos' | 'b2b'>('all');
     const [sortKey, setSortKey]     = useState<SortKey>('lastOrder');
     const [sortDir, setSortDir]     = useState<'asc' | 'desc'>('desc');
 
-    // Live financials, not the `retailers.totalSales/outstandingAmount` cache —
-    // that field is a best-effort counter Digital Khata's manual-entry and
-    // payment flows never write to, so it drifts from the real balance for any
-    // customer billed/paid through Khata. Mirrors the same live sources Digital
-    // Khata (B2C) and Partner Worklist (B2B) already use, so this table agrees
-    // with both of those screens instead of introducing a third figure.
-    useEffect(() => {
-        if (!tenantId) return;
-        (async () => {
-            try {
-                const [retailersSnap, salesOrdersSnap] = await Promise.all([
-                    getDocs(query(getTenantCollection(db, tenantId, 'retailers'), orderBy('createdAt', 'desc'))),
-                    getDocs(getTenantCollection(db, tenantId, 'salesOrders')),
-                ]);
-                const custs = retailersSnap.docs.map(d => ({ id: d.id, ...d.data() } as PosCustomer));
-                setCustomers(custs);
-                setSalesOrders(salesOrdersSnap.docs.map(d => d.data() as SOEntry));
-
-                // Payments live only in the B2B retailers' subcollection — fetch
-                // per retailer, same as Partner Worklist.
-                const b2bIds = custs.filter(c => c.channel !== 'pos').map(c => c.id);
-                const pmtSnaps = await Promise.all(
-                    b2bIds.map(rId => getDocs(getTenantCollection(db, tenantId, 'retailers', rId, 'payments')))
-                );
-                const pmtMap = new Map<string, number>();
-                pmtSnaps.forEach((snap, idx) => {
-                    const rId = b2bIds[idx];
-                    const sum = snap.docs.reduce((s, p) => s + Number(p.data().amount ?? 0), 0);
-                    pmtMap.set(rId, sum);
-                });
-                setPaymentsByRetailer(pmtMap);
-            } catch (e) {
-                console.error('CustomersPage fetch error:', e);
-            } finally {
-                setLoading(false);
-            }
-        })();
-    }, [tenantId]);
-
-    // Per-customer live Total Sales / Outstanding.
-    // B2B: same formula as WorklistDetailsPage/WorklistPage — sum(salesOrders by
-    // retailerId, excluding deleted) minus sum(payments subcollection).
-    // B2C: same formula as Digital Khata — bills matched by normalized name
-    // (fallback phone), excluding B2B/cancelled/deleted, each bill's own
-    // outstanding = total − its own amountPaid/paidAmount.
+    const { payments, paymentError, paymentsLoading } = usePartnerPayments(tenantId,
+        customers.filter(c => c.channel !== 'pos').map(c => c.id));
+    const loading = booksLoading || paymentsLoading;
     const liveFinancials = useMemo(() => {
-        const map = new Map<string, { totalSales: number; outstanding: number }>();
-        for (const c of customers) {
-            const isB2B = c.channel !== 'pos';
-            if (isB2B) {
-                const bills = salesOrders.filter(o => o.retailerId === c.id && !o.deleted);
-                const totalSales = bills.reduce((s, o) => s + Number(o.grandTotal ?? o.netAmount ?? o.totalAmount ?? 0), 0);
-                const totalPaid = paymentsByRetailer.get(c.id) ?? 0;
-                map.set(c.id, { totalSales, outstanding: Math.max(0, totalSales - totalPaid) });
-            } else {
-                const nameKey = (c.name || '').trim().toLowerCase();
-                const phoneDigits = phoneKey(c.number);
-                const bills = salesOrders.filter(o => {
-                    if (o.invoiceType === 'B2B_GST' || o.deleted) return false;
-                    if (String(o.status || '').toLowerCase() === 'cancelled') return false;
-                    const oName = String(o.customerName || o.retailerName || '').trim().toLowerCase();
-                    const oPhone = phoneKey(o.customerPhone || o.phoneNumber);
-                    return nameKey ? oName === nameKey : (phoneDigits ? oPhone.slice(-10) === phoneDigits.slice(-10) : false);
-                });
-                let totalSales = 0, outstanding = 0;
-                for (const o of bills) {
-                    const total = Number(o.grandTotal ?? o.netAmount ?? o.totalAmount ?? o.amount ?? 0);
-                    const rawPaid = o.amountPaid ?? o.paidAmount;
-                    const paid = rawPaid !== undefined && rawPaid !== null
-                        ? Number(rawPaid) || 0
-                        : (String(o.paymentStatus || '').toLowerCase() === 'paid' ? total : 0);
-                    totalSales += total;
-                    outstanding += Math.max(0, total - paid);
-                }
-                map.set(c.id, { totalSales, outstanding });
-            }
+        const result = new Map(books);
+        for (const [id, paid] of payments) {
+            const book = books.get(id);
+            if (book) result.set(id, { ...book, outstanding: Math.max(0, book.totalSales - paid) });
         }
-        return map;
-    }, [customers, salesOrders, paymentsByRetailer]);
+        return result;
+    }, [books, payments]);
 
     const districts = useMemo(() => {
         const s = new Set(customers.map(c => c.district).filter(Boolean) as string[]);
@@ -198,14 +101,12 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
                 case 'outstanding': return asc * ((liveFinancials.get(a.id)?.outstanding ?? 0) - (liveFinancials.get(b.id)?.outstanding ?? 0));
                 case 'lastOrder':
                 default: {
-                    const tA = a.lastOrderedAt?.seconds ?? a.createdAt?.seconds ?? 0;
-                    const tB = b.lastOrderedAt?.seconds ?? b.createdAt?.seconds ?? 0;
-                    return asc * (tA - tB);
+                    return asc * (books.get(a.id)?.lastOrder ?? '').localeCompare(books.get(b.id)?.lastOrder ?? '');
                 }
             }
         });
         return res;
-    }, [customers, search, districtFilter, typeFilter, sortKey, sortDir, liveFinancials]);
+    }, [customers, search, districtFilter, typeFilter, sortKey, sortDir, liveFinancials, books]);
 
     const totals = useMemo(() => ({
         sales:        customers.reduce((s, c) => s + (liveFinancials.get(c.id)?.totalSales ?? 0), 0),
@@ -214,9 +115,11 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
         b2b:          customers.filter(c => c.channel !== 'pos').length,
     }), [customers, liveFinancials]);
 
-    if (userRole !== 'admin' && userRole !== 'analyst') {
+    if (userRole !== 'admin' && userRole !== 'analyst' && userRole !== 'shopkeeper') {
         return <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--danger)' }}>Access restricted.</div>;
     }
+
+    if (error || paymentError) return <p role="alert">Could not load customer balances. Please retry.</p>;
 
     return (
         <div className="animate-fade-in" style={{ maxWidth: fullWidth ? 'none' : '1300px', margin: '0 auto' }}>
@@ -227,13 +130,31 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
                     <h1 className="primary-gradient-text" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.35rem' }}>
                         <Users size={28} /> Customer Profiles
                     </h1>
-                    <p style={{ color: 'var(--text-secondary)' }}>Walk-in counter customers managed through POS Billing.</p>
+                    <p style={{ color: 'var(--text-secondary)' }}>Retailers and counter customers · POS sales after returns.</p>
                 </div>
                 <button className="btn btn-primary" onClick={() => navigate('/pos')} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <UserPlus size={16} /> New Bill
                 </button>
             </div>
 
+            {!loading && unassigned.length > 0 && (
+                <details className="glass-panel" style={{ padding: '1rem', marginBottom: '1rem' }}>
+                    <summary style={{ cursor: 'pointer' }}>
+                        {unassigned.length} open POS bills without a unique customer match · ₹{unassignedDue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                    </summary>
+                    <p>These bills count toward receivables and are excluded from the profile totals below.</p>
+                    <div style={{ maxHeight: 280, overflow: 'auto' }}>
+                        <table style={{ width: '100%', textAlign: 'left' }}>
+                            <thead><tr><th>Bill</th><th>Date</th><th>Name on bill</th><th>Due</th></tr></thead>
+                            <tbody>{unassigned.map(o => <tr key={o.id}>
+                                <td>{o.orderNumber || o.id}</td><td>{o.invoiceDate || 'Undated'}</td>
+                                <td>{o.retailerName || o.customerName || 'Walk-in'}</td>
+                                <td>₹{o.outstanding.toLocaleString('en-IN')}</td>
+                            </tr>)}</tbody>
+                        </table>
+                    </div>
+                </details>
+            )}
             {/* Summary KPI strip */}
             {!loading && (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
@@ -350,7 +271,7 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
                                         <td style={{ padding: '0.75rem', textAlign: 'right', fontWeight: 700, color: (fin?.outstanding ?? 0) > 0 ? '#ef4444' : 'var(--text-tertiary)' }}>
                                             {(fin?.outstanding ?? 0) > 0 ? fmtINR(fin!.outstanding) : '—'}
                                         </td>
-                                        <td style={{ padding: '0.75rem', textAlign: 'right', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{fmtDate(c.lastOrderedAt)}</td>
+                                        <td style={{ padding: '0.75rem', textAlign: 'right', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{fmtDate(fin?.lastOrder)}</td>
                                         <td style={{ padding: '0.75rem', textAlign: 'right', fontWeight: 600, color: 'var(--text-primary)' }}>{fmtINR(fin?.totalSales ?? 0)}</td>
                                     </tr>
                                     );

@@ -102,11 +102,32 @@ class PlacesService {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final results = data['results'] as List?;
       if (results == null || results.isEmpty) return null;
-      return _parseResult(results.first as Map<String, dynamic>);
+      // Google lists a bare Plus Code ("QR75+PM6, Kajla, ...") first where
+      // it has no street data; saved as a shop address, couriers printed it
+      // as the pickup (Dec 2026). Prefer a real address result.
+      final list = results.whereType<Map<String, dynamic>>().toList();
+      if (list.isEmpty) return null;
+      final best = list.firstWhere(
+        (r) => !((r['types'] as List?)?.contains('plus_code') ?? false),
+        orElse: () => list.first,
+      );
+      return _parseResult(best);
     } catch (_) {
       return null;
     }
   }
+
+  static final _plusCode = RegExp(
+      r'(^|[\s,])[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}(?=$|[\s,])',
+      caseSensitive: false);
+
+  /// [text] without Plus Codes, tidied: "QR75+PM6, Kajla" -> "Kajla".
+  static String withoutPlusCode(String text) => text
+      .replaceAll(_plusCode, ' ')
+      .split(',')
+      .map((p) => p.trim())
+      .where((p) => p.isNotEmpty)
+      .join(', ');
 
   static PlaceDetails _parseResult(Map<String, dynamic> result) {
     String? neighborhood, sublocality, locality, admin3, admin2, state, pincode;
@@ -148,7 +169,7 @@ class PlacesService {
     final loc = geo?['location'] as Map<String, dynamic>?;
     final name = (result['name'] as String?)?.isNotEmpty == true
         ? result['name'] as String
-        : result['formatted_address'] as String? ?? '';
+        : withoutPlusCode(result['formatted_address'] as String? ?? '');
         
     return PlaceDetails(
       name: name,
@@ -156,7 +177,9 @@ class PlacesService {
       city: bestCity,
       state: state,
       pincode: pincode,
-      formattedAddress: result['formatted_address'] as String?,
+      formattedAddress: result['formatted_address'] == null
+          ? null
+          : withoutPlusCode(result['formatted_address'] as String),
       lat: (loc?['lat'] as num?)?.toDouble(),
       lng: (loc?['lng'] as num?)?.toDouble(),
       district: admin2 ?? admin3,

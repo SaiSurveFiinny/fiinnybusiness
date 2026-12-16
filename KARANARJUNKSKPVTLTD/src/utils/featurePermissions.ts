@@ -136,6 +136,13 @@ export const PERMISSION_MODULES: PermissionModule[] = [
                             { id: 'worklist.retailerProfile.productSalesOverview.edit', label: 'Edit' },
                         ],
                     },
+                    {
+                        id: 'worklist.retailerProfile.salesReturns',
+                        label: 'Sales Returns',
+                        actions: [
+                            { id: 'worklist.retailerProfile.salesReturns.view', label: 'View' },
+                        ],
+                    },
                 ],
             },
             {
@@ -331,11 +338,12 @@ const SALES_ALLOWED = new Set([
     'worklist.retailerProfile.b2bOrders.view',
     'worklist.retailerProfile.payments.view',
     'worklist.retailerProfile.productSalesOverview.view',
+    'worklist.retailerProfile.salesReturns.view',
 ]);
 
 // Retailer portal: view-only access to their OWN profile (Worklist → retailer detail
 // page, where App.tsx + firestore rules confine them to their linked retailer record).
-// These grant the tabs on that page — B2B Orders, Payments, Product Sales, Overview —
+// These grant the tabs on that page — B2B Orders, Payments, Product Sales, Sales Returns, Overview —
 // so they can see their orders/invoices, outstanding balance, payment history and
 // product overview. No create/edit/delete actions are included; those stay denied
 // and are additionally hard-blocked for portal users in the page (isViewOnly) and by
@@ -348,6 +356,7 @@ const RETAILER_ALLOWED = new Set([
     'worklist.retailerProfile.b2bOrders.view',
     'worklist.retailerProfile.payments.view',
     'worklist.retailerProfile.productSalesOverview.view',
+    'worklist.retailerProfile.salesReturns.view',
 ]);
 
 function buildDefaults(): FeaturePermissions {

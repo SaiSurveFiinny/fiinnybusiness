@@ -1,9 +1,8 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { query, getDocs, orderBy, where } from 'firebase/firestore';
-import { db } from '../firebase';
+import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
+import { erpDateKey, erpWeekStart } from '../utils/dateRanges';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
 import {
     resolveSalesBill, PAYMENT_TYPE_LABEL,
     type SalesBillRow, type PaymentType, type RawSalesOrder,
@@ -49,9 +48,9 @@ const COL_LABELS: Record<ColKey, string> = {
     channel:     'Type',
     customer:    'Customer Name',
     address:     'Address',
-    billAmount:  'Bill Amount',
-    paymentType: 'Payment Type',
-    amountPaid:  'Amount Paid',
+    billAmount:  'Net Sales',
+    paymentType: 'Payment Status',
+    amountPaid:  'Payment Applied',
     outstanding: 'Credit / Outstanding',
 };
 
@@ -117,22 +116,20 @@ const CHANNEL_SEL_OPTS: { key: ChannelSel; label: string }[] = [
 type PaymentSel = 'all' | PaymentType;
 const PAYMENT_SEL_OPTS: { key: PaymentSel; label: string }[] = [
     { key: 'all',     label: 'All' },
-    { key: 'cash',    label: 'Cash' },
-    { key: 'credit',  label: 'Credit' },
+    { key: 'cash',    label: 'Paid' },
+    { key: 'credit',  label: 'Pending' },
     { key: 'partial', label: 'Partial' },
+    { key: 'returned', label: 'Returned' },
 ];
 
-function toStr(d: Date) { return d.toISOString().slice(0, 10); }
-
 function periodRange(p: Period, cf: string, ct: string): [string, string] {
-    const now = new Date();
-    const t = toStr(now);
+    const today = erpDateKey();
     switch (p) {
-        case 'today':      return [t, t];
-        case 'this_week':  { const d = new Date(now); d.setDate(d.getDate() - d.getDay()); return [toStr(d), t]; }
-        case 'this_month': return [toStr(new Date(now.getFullYear(), now.getMonth(), 1)), t];
-        case 'all_time':   return ['2000-01-01', t];
-        case 'custom':     return cf && ct ? [cf, ct] : [t, t];
+        case 'today':      return [today, today];
+        case 'this_week':  return [erpWeekStart(today), today];
+        case 'this_month': return [today.slice(0, 7) + '-01', today];
+        case 'all_time':   return ['0001-01-01', today];
+        case 'custom':     return cf && ct ? [cf, ct] : [today, today];
     }
 }
 
@@ -141,8 +138,8 @@ function periodRange(p: Period, cf: string, ct: string): [string, string] {
 const fmtInr  = (n: number) => `₹${(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const fmtNum  = (n: number) => n.toLocaleString('en-IN');
 const fmtDate = (s: string) => { if (!s) return '—'; const [y, m, d] = s.split('-'); return `${d}-${m}-${y}`; };
-const firstOfMonth = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`; };
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const firstOfMonth = () => erpDateKey().slice(0, 7) + '-01';
+const todayStr = erpDateKey;
 
 const CHANNEL_CHIP: Record<'b2b' | 'pos', { label: string; bg: string; color: string }> = {
     b2b: { label: 'B2B', bg: 'hsla(263,70%,60%,0.12)', color: '#8b5cf6' },
@@ -150,6 +147,7 @@ const CHANNEL_CHIP: Record<'b2b' | 'pos', { label: string; bg: string; color: st
 };
 
 const PAYMENT_CHIP: Record<PaymentType, { bg: string; color: string }> = {
+    returned: { bg: 'rgba(100,116,139,0.14)', color: 'var(--text-secondary)' },
     cash:    { bg: 'hsla(152,60%,40%,0.12)', color: '#10b981' },
     partial: { bg: 'hsla(38,92%,50%,0.14)',  color: '#d97706' },
     credit:  { bg: 'hsla(0,84%,60%,0.14)',   color: '#ef4444' },
@@ -361,8 +359,12 @@ export default function SalesReportPage() {
     const totalTableWidth = useMemo(() => colOrder.reduce((s, k) => s + colWidths[k], 0), [colWidths, colOrder]);
 
     // ── Data ──────────────────────────────────────────────────────────────────
-    const [bills, setBills]     = useState<SalesBillRow[]>([]);
-    const [loading, setLoading] = useState(true);
+    const { docs, loading, error } = useAnalyticsCollection(tenantId, 'salesOrders');
+    const bills = useMemo(() => docs.flatMap(doc => {
+        const row = resolveSalesBill(doc.id, doc.data() as RawSalesOrder);
+        return row && row.date >= dateFrom && row.date <= dateTo
+            ? [row] : [];
+    }).sort((a, b) => b.date.localeCompare(a.date)), [docs, dateFrom, dateTo]);
 
     useLayoutEffect(() => {
         const measure = () => setHeaderH(headerRowRef.current?.offsetHeight ?? 0);
@@ -370,32 +372,6 @@ export default function SalesReportPage() {
         window.addEventListener('resize', measure);
         return () => window.removeEventListener('resize', measure);
     }, [colWidths, freezeCount, loading]);
-
-    useEffect(() => {
-        if (!tenantId) return;
-        setLoading(true);
-
-        // Tenant-scoped sales bills within the data range. Same query shape as
-        // Stock Report — range filter on invoiceDate with a client-side fallback
-        // for docs the composite index can't serve.
-        const fetchSalesOrders = getDocs(
-            query(getTenantCollection(db, tenantId, 'salesOrders'), where('invoiceDate', '>=', dateFrom), where('invoiceDate', '<=', dateTo), orderBy('invoiceDate', 'desc')),
-        ).catch(() =>
-            getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('invoiceDate', 'desc')))
-                .then(snap => ({ docs: snap.docs.filter(d => { const inv = (d.data() as any).invoiceDate || ''; return inv >= dateFrom && inv <= dateTo; }) }))
-                .catch(() => ({ docs: [] as any[] })),
-        );
-
-        fetchSalesOrders.then(sSnap => {
-            const rows: SalesBillRow[] = [];
-            for (const doc of (sSnap as any).docs) {
-                const row = resolveSalesBill(doc.id, doc.data() as RawSalesOrder);
-                if (row) rows.push(row);
-            }
-            setBills(rows);
-            setLoading(false);
-        }).catch(e => { console.error(e); setLoading(false); });
-    }, [tenantId, dateFrom, dateTo]);
 
     // ── Column filters + sort → displayRows ───────────────────────────────────
     const displayRows = useMemo((): SalesBillRow[] => {
@@ -407,8 +383,8 @@ export default function SalesReportPage() {
             if (filterAddress.trim() && !r.address.toLowerCase().includes(filterAddress.trim().toLowerCase())) return false;
             if (filterDateFrom && r.date && r.date < filterDateFrom) return false;
             if (filterDateTo && r.date && r.date > filterDateTo) return false;
-            if (isNumActive(fBillAmount) && !matchNum(r.billAmount, fBillAmount)) return false;
-            if (isNumActive(fAmountPaid) && !matchNum(r.amountPaid, fAmountPaid)) return false;
+            if (isNumActive(fBillAmount) && !matchNum(r.netSales, fBillAmount)) return false;
+            if (isNumActive(fAmountPaid) && !matchNum(r.appliedPaid, fAmountPaid)) return false;
             if (isNumActive(fOutstanding) && !matchNum(r.outstanding, fOutstanding)) return false;
             return true;
         });
@@ -416,8 +392,8 @@ export default function SalesReportPage() {
         if (sortCol) {
             const getVal = (r: SalesBillRow): number => {
                 switch (sortCol) {
-                    case 'billAmount':  return r.billAmount;
-                    case 'amountPaid':  return r.amountPaid;
+                    case 'billAmount':  return r.netSales;
+                    case 'amountPaid':  return r.appliedPaid;
                     case 'outstanding': return r.outstanding;
                     case 'date':        return r.date ? Date.parse(r.date) : 0;
                     default:            return 0;
@@ -434,7 +410,7 @@ export default function SalesReportPage() {
         let billAmount = 0, amountPaid = 0, outstanding = 0;
         for (const r of displayRows) {
             if (r.customerName) customers.add(r.customerName.trim().toLowerCase());
-            billAmount += r.billAmount; amountPaid += r.amountPaid; outstanding += r.outstanding;
+            billAmount += r.netSales; amountPaid += r.appliedPaid; outstanding += r.outstanding;
         }
         return { billCount: displayRows.length, customerCount: customers.size, billAmount, amountPaid, outstanding };
     }, [displayRows]);
@@ -447,9 +423,11 @@ export default function SalesReportPage() {
         'Type': r.channel === 'sale_b2b' ? 'B2B' : 'B2C',
         'Customer Name': r.customerName,
         'Address': r.address,
-        'Bill Amount': r.billAmount.toFixed(2),
-        'Payment Type': PAYMENT_TYPE_LABEL[r.paymentType],
-        'Amount Paid': r.amountPaid.toFixed(2),
+        'Original Bill': r.billAmount.toFixed(2),
+        'Returns': (r.billAmount - r.netSales).toFixed(2),
+        'Net Sales': r.netSales.toFixed(2),
+        'Payment Status': PAYMENT_TYPE_LABEL[r.paymentType],
+        'Payment Applied': r.appliedPaid.toFixed(2),
         'Credit / Outstanding': r.outstanding.toFixed(2),
     }));
 
@@ -459,7 +437,7 @@ export default function SalesReportPage() {
         for (const r of displayRows) {
             const key = r.customerName.trim().toLowerCase() || '—';
             const cur = map.get(key) ?? { name: r.customerName || '—', bills: 0, billAmount: 0, amountPaid: 0, outstanding: 0 };
-            cur.bills += 1; cur.billAmount += r.billAmount; cur.amountPaid += r.amountPaid; cur.outstanding += r.outstanding;
+            cur.bills += 1; cur.billAmount += r.netSales; cur.amountPaid += r.appliedPaid; cur.outstanding += r.outstanding;
             map.set(key, cur);
         }
         const rows = [...map.values()].sort((a, b) => b.outstanding - a.outstanding);
@@ -467,8 +445,8 @@ export default function SalesReportPage() {
             'Sr. No.': i + 1,
             'Customer Name': r.name,
             'Bills': r.bills,
-            'Total Bill Amount': r.billAmount.toFixed(2),
-            'Total Amount Paid': r.amountPaid.toFixed(2),
+            'Total Net Sales': r.billAmount.toFixed(2),
+            'Total Payment Applied': r.amountPaid.toFixed(2),
             'Total Credit / Outstanding': r.outstanding.toFixed(2),
         }));
     };
@@ -723,14 +701,14 @@ export default function SalesReportPage() {
             case 'billAmount': inner = (
                 <div style={hdrColStyle}>
                     <span onClick={() => toggleSort('billAmount')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', cursor: 'pointer', userSelect: 'none' }}>
-                        Bill Amount <SortIndicator col="billAmount" />
+                        Net Sales <SortIndicator col="billAmount" />
                     </span>
                     {inlineNumFilter(fBillAmount, setFBillAmount)}
                 </div>
             ); break;
             case 'paymentType': inner = (
                 <div style={hdrColStyle}>
-                    <span>Payment Type</span>
+                    <span>Payment Status</span>
                     <select value={paymentSel} onChange={e => setPaymentSel(e.target.value as PaymentSel)}
                         className="input-field" style={{ margin: 0, width: '100%', minWidth: 0, padding: '0.25rem 0.4rem', fontSize: '0.75rem', fontWeight: 400 }}>
                         {PAYMENT_SEL_OPTS.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
@@ -740,7 +718,7 @@ export default function SalesReportPage() {
             case 'amountPaid': inner = (
                 <div style={hdrColStyle}>
                     <span onClick={() => toggleSort('amountPaid')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', cursor: 'pointer', userSelect: 'none' }}>
-                        Amount Paid <SortIndicator col="amountPaid" />
+                        Payment Applied <SortIndicator col="amountPaid" />
                     </span>
                     {inlineNumFilter(fAmountPaid, setFAmountPaid)}
                 </div>
@@ -794,7 +772,7 @@ export default function SalesReportPage() {
             case 'address':
                 return <td key={key} style={{ ...getTdStyle(colIdx, 'left', rowIdx), color: 'var(--text-secondary)', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', wordBreak: 'break-word' }}>{r.address || '—'}</td>;
             case 'billAmount':
-                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), fontWeight: 700, color: 'var(--text-primary)' }}>{fmtInr(r.billAmount)}</td>;
+                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), fontWeight: 700, color: 'var(--text-primary)' }}>{fmtInr(r.netSales)}</td>;
             case 'paymentType': {
                 const chip = PAYMENT_CHIP[r.paymentType];
                 return (
@@ -804,7 +782,7 @@ export default function SalesReportPage() {
                 );
             }
             case 'amountPaid':
-                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), color: r.amountPaid > 0 ? '#10b981' : 'var(--text-tertiary)', fontWeight: r.amountPaid > 0 ? 600 : 400 }}>{r.amountPaid > 0 ? fmtInr(r.amountPaid) : '—'}</td>;
+                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), color: r.appliedPaid > 0 ? '#10b981' : 'var(--text-tertiary)', fontWeight: r.appliedPaid > 0 ? 600 : 400 }}>{r.appliedPaid > 0 ? fmtInr(r.appliedPaid) : '—'}</td>;
             case 'outstanding':
                 return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), color: r.outstanding > 0 ? '#ef4444' : 'var(--text-tertiary)', fontWeight: r.outstanding > 0 ? 700 : 400 }}>{r.outstanding > 0 ? fmtInr(r.outstanding) : '—'}</td>;
             default: return <td key={key} style={getTdStyle(colIdx, 'left', rowIdx)} />;
@@ -892,7 +870,7 @@ export default function SalesReportPage() {
                         <ReceiptText size={26} /> Sales Report
                     </h1>
                     <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-                        All sales bills — customer, amount, payment type, paid &amp; credit outstanding across the selected data range.
+                        B2B and POS sales after returns by original invoice date. Online orders are separate. Payments applied exclude refunds and excess credit.
                     </p>
                     <p style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem', marginTop: '0.2rem' }}>
                         Data range: {fmtDate(dateFrom)} – {fmtDate(dateTo)}
@@ -973,7 +951,7 @@ export default function SalesReportPage() {
                 )}
             </div>
 
-            {loading ? (
+            {error ? <p role="alert">Sales report figures couldn’t be loaded.</p> : loading ? (
                 <div style={{ textAlign: 'center', padding: '4rem' }}><Loader2 className="animate-spin" size={28} style={{ margin: '0 auto' }} /></div>
             ) : (
                 <div className="glass-panel" style={{ borderRadius: '12px', overflow: 'hidden' }}>

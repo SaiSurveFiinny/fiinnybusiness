@@ -36,24 +36,49 @@ async function imagesSettled(doc: Document, ms: number) {
     ]);
 }
 
+/**
+ * A combined PDF being built from several documents. Starts empty; each
+ * appendHtmlToPdf / appendReactToPdf call adds that document's pages, each page
+ * keeping its own paper size (e.g. A5 landscape POS notes next to A4 notes).
+ */
+export interface PdfTarget { pdf?: jsPDF }
+
+const htmlFill = (html: string) => (doc: Document) => {
+    doc.open();
+    // Images in our bills are remote (logo, signature); request them with CORS so
+    // they can be drawn. If the host refuses, the bill still renders without them.
+    doc.write(html.replace(/<img(?![^>]*crossorigin)/gi, '<img crossorigin="anonymous"'));
+    doc.close();
+};
+
+const pdfBytes = (t: PdfTarget) => new Uint8Array(t.pdf!.output('arraybuffer'));
+
 /** Renders an existing print HTML document (string) to PDF. */
-export function htmlToPdf(html: string, opts: HtmlToPdfOptions): Promise<Uint8Array> {
-    return renderToPdf(opts, doc => {
-        doc.open();
-        // Images in our bills are remote (logo, signature); request them with CORS so
-        // they can be drawn. If the host refuses, the bill still renders without them.
-        doc.write(html.replace(/<img(?![^>]*crossorigin)/gi, '<img crossorigin="anonymous"'));
-        doc.close();
-    });
+export async function htmlToPdf(html: string, opts: HtmlToPdfOptions): Promise<Uint8Array> {
+    const target: PdfTarget = {};
+    await renderInto(target, opts, htmlFill(html));
+    return pdfBytes(target);
+}
+
+/** Appends an existing print HTML document to a combined PDF (see PdfTarget). */
+export function appendHtmlToPdf(target: PdfTarget, html: string, opts: HtmlToPdfOptions): Promise<void> {
+    return renderInto(target, opts, htmlFill(html));
 }
 
 /**
  * Renders an existing React print component (e.g. PosInvoicePreview) to PDF —
  * the same component the Print/Reprint button shows, mounted off-screen.
  */
-export function reactToPdf(element: ReactElement, opts: HtmlToPdfOptions): Promise<Uint8Array> {
+export async function reactToPdf(element: ReactElement, opts: HtmlToPdfOptions): Promise<Uint8Array> {
+    const target: PdfTarget = {};
+    await appendReactToPdf(target, element, opts);
+    return pdfBytes(target);
+}
+
+/** Appends an existing React print component to a combined PDF (see PdfTarget). */
+export function appendReactToPdf(target: PdfTarget, element: ReactElement, opts: HtmlToPdfOptions): Promise<void> {
     let root: ReturnType<typeof createRoot> | null = null;
-    return renderToPdf(opts, async doc => {
+    return renderInto(target, opts, async doc => {
         doc.open();
         doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;color:#000}</style></head><body><div id="root"></div></body></html>');
         doc.close();
@@ -67,7 +92,7 @@ export function reactToPdf(element: ReactElement, opts: HtmlToPdfOptions): Promi
     }, () => root?.unmount());
 }
 
-async function renderToPdf(opts: HtmlToPdfOptions, fill: (doc: Document) => void | Promise<void>, cleanup?: () => void): Promise<Uint8Array> {
+async function renderInto(target: PdfTarget, opts: HtmlToPdfOptions, fill: (doc: Document) => void | Promise<void>, cleanup?: () => void): Promise<void> {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
     // Tiny viewport height so scrollHeight measures the bill itself, not the viewport.
@@ -94,7 +119,11 @@ async function renderToPdf(opts: HtmlToPdfOptions, fill: (doc: Document) => void
             windowHeight: height,
         });
 
-        const pdf = new jsPDF({ orientation: opts.orientation, unit: 'mm', format: opts.format, compress: true });
+        // A new PDF starts on its own first page; a combined PDF gets a fresh page
+        // in this document's paper size. Every later page also names its size.
+        const continuing = !!target.pdf;
+        const pdf = target.pdf ?? new jsPDF({ orientation: opts.orientation, unit: 'mm', format: opts.format, compress: true });
+        if (continuing) pdf.addPage(opts.format, opts.orientation);
         const margin = opts.marginMm ?? 8;
         const pageW = pdf.internal.pageSize.getWidth();
         const pageH = pdf.internal.pageSize.getHeight();
@@ -132,11 +161,11 @@ async function renderToPdf(opts: HtmlToPdfOptions, fill: (doc: Document) => void
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, slice.width, h);
             ctx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
-            if (page > 0) pdf.addPage();
+            if (page > 0) pdf.addPage(opts.format, opts.orientation);
             pdf.addImage(slice.toDataURL('image/jpeg', JPEG_QUALITY), 'JPEG', margin, margin, usableW, h * mmPerPx, undefined, 'FAST');
             y = cut;
         }
-        return new Uint8Array(pdf.output('arraybuffer'));
+        target.pdf = pdf;
     } finally {
         cleanup?.();
         iframe.remove();

@@ -62,6 +62,13 @@ export interface StoreProduct {
   image: string;
   price: number;
   slug: string;
+  /**
+   * This shop's OWN product doc id (the copy scanned, not the canonical id).
+   * The retailer brand page links to the marketplace product view by this id so
+   * it opens scoped to this shop as the seller; the public /stores/* SEO pages
+   * ignore it and keep linking to the canonical product page via `slug`.
+   */
+  listingId?: string;
 }
 
 function str(v: unknown, fallback = ""): string {
@@ -513,6 +520,41 @@ export async function storePathForPhone(phone: string): Promise<string | null> {
     !!v && /^\+?\d{10,13}$/.test(v) && v.replace(/\D/g, "").slice(-10) === ten;
   const store = (await getAllStores()).find((s) => same(s.phone) || same(s.id));
   return store ? storeUrlPath(store) : null;
+}
+
+/**
+ * The store pages of the shops behind these phones (a product card's sellers),
+ * in the order given, at most `max`. Shops without a page are skipped. [] on
+ * failure: a product page must render without its "sold at" list.
+ */
+export async function getStoresForPhones(
+  phones: string[],
+  max = 12,
+): Promise<{ name: string; city: string; path: string }[]> {
+  try {
+    const byTen = new Map<string, SeoStore>();
+    for (const s of await getAllStores()) {
+      for (const v of [s.phone, s.id]) {
+        if (v && /^\+?\d{10,13}$/.test(v)) {
+          const ten = v.replace(/\D/g, "").slice(-10);
+          if (!byTen.has(ten)) byTen.set(ten, s);
+        }
+      }
+    }
+    const out: { name: string; city: string; path: string }[] = [];
+    const seen = new Set<string>();
+    for (const phone of phones) {
+      const store = byTen.get(phone.replace(/\D/g, "").slice(-10));
+      if (!store || seen.has(store.id)) continue;
+      seen.add(store.id);
+      out.push({ name: store.name, city: store.city, path: storeUrlPath(store) });
+      if (out.length >= max) break;
+    }
+    return out;
+  } catch (err) {
+    console.warn("[stores-server] getStoresForPhones failed:", err);
+    return [];
+  }
 }
 
 export interface ResolvedStore {

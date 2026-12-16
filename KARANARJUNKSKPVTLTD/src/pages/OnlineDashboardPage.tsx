@@ -1,42 +1,29 @@
-import { useState, useEffect } from 'react';
-import { query, onSnapshot, orderBy } from 'firebase/firestore';
-import { db } from '../firebase';
+import { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
+import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
+import { erpDateKey, erpRecordDate, shiftCalendarDay } from '../utils/dateRanges';
+import { isLiveSalesOrder, resolveOnlineAmount } from '../utils/salesReport';
 import { ShoppingCart, Truck, Clock, IndianRupee, Activity, Package, Globe, CreditCard, Calendar, CheckCircle2 } from 'lucide-react';
 import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { Link } from 'react-router-dom';
 import type { OnlineOrder } from './OnlineOrdersPage';
 
-const fmtINR = (n: number) => {
-    if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(1).replace(/\.0$/, '')}Cr`;
-    if (n >= 1_00_000)    return `₹${(n / 1_00_000).toFixed(2).replace(/\.?0+$/, '')}L`;
-    if (n >= 1_000)       return `₹${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-    return `₹${Math.round(n).toLocaleString('en-IN')}`;
-};
+const fmtINR = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 interface DailyBucket { date: string; revenue: number; orders: number; }
 
 export function OnlineDashboardPage() {
-    const [orders, setOrders] = useState<OnlineOrder[]>([]);
-    const [loading, setLoading] = useState(true);
     const [chartMode, setChartMode] = useState<'7d' | '30d'>('30d');
     const { tenantId } = useAuth();
-
-    useEffect(() => {
-        if (!tenantId) return;
-        const q = query(getTenantCollection(db, tenantId, 'onlineOrders'), orderBy('createdAt', 'desc'));
-        const unsub = onSnapshot(q, (snap) => {
-            setOrders(snap.docs.map(d => ({ id: d.id, ...d.data() })) as OnlineOrder[]);
-            setLoading(false);
-        });
-        return () => unsub();
-    }, [tenantId]);
-
-    // ── Compute all KPIs ──
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const { docs, loading, error } = useAnalyticsCollection(tenantId, 'onlineOrders');
+    const todayStr = erpDateKey();
+    const startOfMonth = todayStr.slice(0, 7) + '-01';
+    const orders = docs.flatMap(doc => {
+        const raw = doc.data();
+        const date = erpRecordDate(raw.createdAt);
+        if (!date || date > todayStr || !isLiveSalesOrder(raw)) return [];
+        return [{ order: raw as OnlineOrder, date, amount: resolveOnlineAmount(raw) }];
+    });
 
     let totalRevenue = 0, todayRevenue = 0, monthRevenue = 0;
     let todayCount = 0, monthCount = 0;
@@ -46,19 +33,17 @@ export function OnlineDashboardPage() {
     let websiteCount = 0, phoneCount = 0;
     const dailyMap = new Map<string, DailyBucket>();
 
-    orders.forEach(o => {
-        const amt = Number(o.amount) || 0;
+    orders.forEach(({ order: o, date: dateStr, amount: amt }) => {
         totalRevenue += amt;
 
-        const ts: Date = o.createdAt?.toDate ? o.createdAt.toDate() : new Date(o.createdAt || 0);
-        const dateStr = ts.toISOString().split('T')[0];
-
         if (dateStr === todayStr) { todayRevenue += amt; todayCount++; }
-        if (ts >= startOfMonth) { monthRevenue += amt; monthCount++; }
+        if (dateStr >= startOfMonth) { monthRevenue += amt; monthCount++; }
 
         if (o.courierSent === 'Yes') dispatched++; else pendingDispatch++;
-        if (o.paymentMethod === 'Prepaid') prepaidRev += amt; else codRev += amt;
-        if (o.paymentStatus === 'Paid') paidCount++; else unpaidCount++;
+        if (o.paymentMethod === 'Cash on Delivery') codRev += amt; else prepaidRev += amt;
+        if (amt > 0) {
+            if (o.paymentStatus === 'Paid' || Number(o.amountPaid) >= amt) paidCount++; else unpaidCount++;
+        }
         if (o.source === 'Website') websiteCount++; else phoneCount++;
 
         if (!dailyMap.has(dateStr)) dailyMap.set(dateStr, { date: dateStr, revenue: 0, orders: 0 });
@@ -68,8 +53,10 @@ export function OnlineDashboardPage() {
     });
 
     const fulfillRate = orders.length > 0 ? Math.round(dispatched * 100 / orders.length) : 0;
-    const allChartData = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)).slice(-30);
-    const visibleChart = chartMode === '7d' ? allChartData.slice(-7) : allChartData;
+    const chartStart = shiftCalendarDay(todayStr, chartMode === '7d' ? -6 : -29);
+    const visibleChart = [...dailyMap.values()].filter(day => day.date >= chartStart).sort((a, b) => a.date.localeCompare(b.date));
+
+    if (error) return <p role="alert">Online order figures couldn’t be loaded.</p>;
 
     if (loading) {
         return (
@@ -115,7 +102,7 @@ export function OnlineDashboardPage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
                 <KpiCard label="Today's Revenue" value={fmtINR(todayRevenue)} sub={`${todayCount} orders today`} icon={IndianRupee} border="#10b981" bg="rgba(16,185,129,0.07)" />
                 <KpiCard label="This Month" value={fmtINR(monthRevenue)} sub={`${monthCount} orders`} icon={Calendar} border="#818cf8" bg="rgba(99,102,241,0.07)" />
-                <KpiCard label="Gross Revenue" value={fmtINR(totalRevenue)} sub={`${orders.length} total orders`} icon={TrendingUpIcon} border="#38bdf8" bg="rgba(14,165,233,0.07)" />
+                <KpiCard label="Net Revenue" value={fmtINR(totalRevenue)} sub={`${orders.length} total orders`} icon={TrendingUpIcon} border="#38bdf8" bg="rgba(14,165,233,0.07)" />
                 <KpiCard label="Dispatched" value={String(dispatched)} sub={`${fulfillRate}% fulfillment rate`} icon={Truck} border="#34d399" bg="rgba(52,211,153,0.07)" />
                 <KpiCard label="Pending Dispatch" value={String(pendingDispatch)} sub="awaiting courier" icon={Clock} border="#f59e0b" bg="rgba(245,158,11,0.07)" />
                 <KpiCard label="Prepaid Orders" value={fmtINR(prepaidRev)} sub={`COD: ${fmtINR(codRev)}`} icon={CreditCard} border="#a78bfa" bg="rgba(167,139,250,0.07)" />
@@ -171,7 +158,7 @@ export function OnlineDashboardPage() {
                             </defs>
                             <CartesianGrid strokeDasharray="3 3" stroke="var(--surface-border)" vertical={false} />
                             <XAxis dataKey="date" stroke="var(--text-tertiary)" fontSize={11} tickLine={false} axisLine={false}
-                                tickFormatter={s => { const d = new Date(s); return `${d.getDate()} ${d.toLocaleString('default', { month: 'short' })}`; }} />
+                                tickFormatter={s => { const d = new Date(s + 'T00:00:00'); return `${d.getDate()} ${d.toLocaleString('default', { month: 'short' })}`; }} />
                             <YAxis yAxisId="rev" stroke="var(--text-tertiary)" fontSize={11} tickLine={false} axisLine={false}
                                 tickFormatter={v => fmtINR(v)} />
                             <YAxis yAxisId="cnt" orientation="right" stroke="var(--text-tertiary)" fontSize={11} tickLine={false} axisLine={false}
@@ -179,7 +166,7 @@ export function OnlineDashboardPage() {
                             <Tooltip
                                 contentStyle={{ background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderRadius: '10px', color: 'var(--text-primary)' }}
                                 formatter={(value: any, name?: string) => name === 'revenue' ? [fmtINR(Number(value)), 'Revenue'] : [value, 'Orders']}
-                                labelFormatter={s => { const d = new Date(s); return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }); }}
+                                labelFormatter={s => { const d = new Date(s + 'T00:00:00'); return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }); }}
                             />
                             <Legend iconType="circle" wrapperStyle={{ fontSize: '0.82rem', paddingTop: '0.5rem' }} />
                             <Bar yAxisId="rev" dataKey="revenue" name="Revenue" fill="url(#onlineRevGrad)" stroke="#38bdf8" strokeWidth={1.5} radius={[4, 4, 0, 0]} />

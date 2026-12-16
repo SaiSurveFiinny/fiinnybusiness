@@ -554,3 +554,252 @@ select.input-field option {
   .home-nav-hamburger { display: inline-flex !important; }
   .home-nav-mobile { display: flex !important; }
 }
+
+/* ── Global page search (header) ─────────────────────────────────────────────
+   GlobalNavSearch.tsx. The suggestion panel is portalled to <body> so it sits
+   above the sticky top navbar; all colours come from the theme variables. */
+.gns { position: relative; display: flex; align-items: center; }
+
+.gns-field {
+  display: flex; align-items: center; gap: 0.45rem;
+  width: 220px; height: 36px; padding: 0 0.45rem 0 0.7rem;
+  background: var(--surface-raised); border: 1px solid var(--surface-border); border-radius: 10px;
+  color: var(--text-tertiary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, width 0.2s ease, color 0.15s ease;
+}
+.gns-field:hover { border-color: var(--text-tertiary); }
+.gns-field:focus-within {
+  border-color: var(--primary-light); color: var(--primary-light);
+  box-shadow: 0 0 0 3px hsla(152, 60%, 40%, 0.16);
+}
+@media (min-width: 1180px) { .gns-field:focus-within { width: 260px; } }
+@media (max-width: 1100px) { .gns-field { width: 180px; } }
+
+.gns-input {
+  flex: 1; min-width: 0; height: 100%; padding: 0;
+  background: transparent; border: none; outline: none;
+  color: var(--text-primary); font: inherit; font-size: 0.85rem;
+}
+.gns-input::placeholder { color: var(--text-tertiary); opacity: 1; }
+
+.gns-kbd {
+  flex-shrink: 0; padding: 0.05rem 0.35rem; border: 1px solid var(--surface-border); border-radius: 5px;
+  background: var(--surface-base); color: var(--text-tertiary);
+  font-family: inherit; font-size: 0.66rem; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.gns-field:focus-within .gns-kbd { visibility: hidden; }
+
+.gns-clear {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px;
+  background: transparent; color: var(--text-tertiary); cursor: pointer;
+}
+.gns-clear:hover { background: var(--surface-border); color: var(--text-primary); }
+.gns-clear:focus-visible, .gns-trigger:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 2px; }
+
+.gns-panel {
+  position: fixed; z-index: 1050; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0.35rem; background: var(--surface-solid);
+  border: 1px solid var(--surface-border); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-4px);
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0s linear 0.12s;
+}
+.gns-panel[data-open="true"] {
+  opacity: 1; visibility: visible; pointer-events: auto; transform: none;
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s;
+}
+
+.gns-option {
+  display: flex; align-items: center; gap: 0.6rem;
+  padding: 0.5rem 0.6rem; border-radius: 8px; cursor: pointer;
+  color: var(--text-primary); font-size: 0.86rem;
+  transition: background-color 0.1s ease;
+  animation: gns-fade-in 0.14s ease both;
+}
+.gns-option[aria-selected="true"] { background: hsla(152, 60%, 40%, 0.12); }
+.gns-option-icon { flex-shrink: 0; color: var(--text-tertiary); }
+.gns-option[aria-selected="true"] .gns-option-icon { color: var(--primary-light); }
+.gns-option-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.gns-option-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gns-option-meta { font-size: 0.74rem; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gns-option-enter { flex-shrink: 0; color: var(--primary-light); opacity: 0; transition: opacity 0.1s ease; }
+.gns-option[aria-selected="true"] .gns-option-enter { opacity: 1; }
+.gns-mark { background: transparent; color: var(--primary-light); font-weight: 800; }
+
+.gns-empty { padding: 0.9rem 0.75rem; text-align: center; color: var(--text-tertiary); font-size: 0.85rem; }
+
+.gns-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+@keyframes gns-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Narrow screens: an icon in the header opens the search as a sheet at the top. */
+.gns-trigger {
+  display: flex; align-items: center; padding: 0.4rem; border-radius: 8px; cursor: pointer;
+  background: hsla(220, 20%, 50%, 0.1); border: 1px solid var(--surface-border); color: var(--text-secondary);
+}
+.gns-backdrop { position: fixed; inset: 0; z-index: 1049; background: rgba(0, 0, 0, 0.3); animation: gns-fade-in 0.14s ease both; }
+.gns-sheet {
+  position: fixed; top: 0.75rem; left: 0.75rem; right: 0.75rem; z-index: 1050;
+  animation: gns-fade-in 0.14s ease both;
+}
+.gns-sheet .gns-field { width: 100%; height: 44px; background: var(--surface-solid); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
+.gns-panel.gns-panel--sheet { position: static; margin-top: 0.4rem; max-height: min(60vh, 420px); }
+.gns-panel.gns-panel--sheet:not([data-open="true"]) { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .gns-field, .gns-panel, .gns-panel[data-open="true"], .gns-option, .gns-option-enter { transition: none; }
+  .gns-option, .gns-backdrop, .gns-sheet { animation: none; }
+  .gns-panel { transform: none; }
+}
+
+/* ── Sales Returns export toolbar (SalesReturnsPage.tsx) ────────────────────
+   The toolbar card is lifted above the table card that follows it, otherwise
+   that card (also a backdrop-filter stacking context) paints over the menu. */
+.sr-toolbar { position: relative; z-index: 5; }
+
+.sr-export-group { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.sr-export-anchor { position: relative; }
+
+.sr-export-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+  height: 40px; padding: 0 1rem; border-radius: 10px;
+  font-family: inherit; font-size: 0.86rem; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
+}
+.sr-export-btn:focus { outline: none; }
+.sr-export-btn:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 2px; }
+.sr-export-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+
+.sr-export-btn--outline { background: var(--surface-raised); border: 1px solid var(--surface-border); color: var(--text-primary); }
+.sr-export-btn--outline:hover:not(:disabled),
+.sr-export-btn--outline[aria-expanded="true"] {
+  border-color: var(--primary-light); color: var(--primary-light); background: hsla(152, 60%, 40%, 0.08);
+}
+
+.sr-export-btn--solid {
+  background: linear-gradient(135deg, var(--primary), var(--primary-dark)); border: 1px solid transparent; color: #fff;
+  box-shadow: 0 4px 14px hsla(152, 60%, 40%, 0.28);
+}
+.sr-export-btn--solid:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px hsla(152, 60%, 40%, 0.42); }
+.sr-export-btn--solid:active:not(:disabled) { transform: translateY(0); }
+
+.sr-export-sep { width: 1px; height: 16px; margin: 0 0.1rem; background: currentColor; opacity: 0.25; }
+.sr-export-chevron { transition: transform 0.2s ease; }
+.sr-export-btn[aria-expanded="true"] .sr-export-chevron { transform: rotate(180deg); }
+
+.sr-export-menu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; min-width: 100%; width: max-content; padding: 0.4rem;
+  background: var(--surface-solid); border: 1px solid var(--surface-border); border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22); transform-origin: top right;
+  animation: srMenuIn 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes srMenuIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.sr-export-menu-head {
+  padding: 0.35rem 0.6rem 0.5rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em;
+  text-transform: uppercase; color: var(--text-tertiary);
+}
+
+.sr-export-option {
+  display: flex; align-items: center; gap: 0.7rem; width: 100%; padding: 0.5rem 0.6rem;
+  border: none; border-radius: 9px; background: transparent; color: var(--text-primary);
+  font-family: inherit; font-size: 0.86rem; font-weight: 600; text-align: left; cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.sr-export-option:hover, .sr-export-option:focus-visible { background: var(--surface-raised); outline: none; }
+.sr-export-option-icon {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 8px; transition: transform 0.15s ease;
+}
+.sr-export-option:hover .sr-export-option-icon { transform: scale(1.06); }
+.sr-export-option-icon[data-format="pdf"] { background: hsla(0, 75%, 55%, 0.14); color: hsl(0, 75%, 60%); }
+.sr-export-option-icon[data-format="excel"] { background: hsla(145, 60%, 40%, 0.15); color: hsl(145, 55%, 45%); }
+.sr-export-option-icon[data-format="csv"] { background: hsla(210, 80%, 55%, 0.14); color: hsl(210, 80%, 60%); }
+.sr-export-option-label { flex: 1; }
+
+@media (max-width: 640px) {
+  .sr-export-group { margin-left: 0; width: 100%; }
+  .sr-export-group > * { flex: 1 1 auto; }
+  .sr-export-anchor > .sr-export-btn, .sr-export-group > .sr-export-btn { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sr-export-btn, .sr-export-chevron, .sr-export-option, .sr-export-option-icon { transition: none; }
+  .sr-export-menu { animation: none; }
+}
+
+/* ── Sales Returns filters (SalesReturnsPage.tsx) ─────────────────────────── */
+.sr-search-clear {
+  position: absolute; right: 0.6rem; top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0;
+  border: none; border-radius: 6px; background: transparent; color: var(--text-tertiary); cursor: pointer;
+  animation: srFadeIn 0.15s ease-out;
+}
+.sr-search-clear:hover { background: var(--surface-raised); color: var(--text-primary); }
+.sr-search-clear:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 1px; }
+
+.sr-filters {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.75rem;
+  margin-top: 0.85rem; padding-top: 0.85rem; border-top: 1px solid var(--surface-border);
+}
+
+.sr-field {
+  display: inline-flex; align-items: center; gap: 0.45rem; height: 36px; padding: 0 0.65rem;
+  background: var(--surface-raised); border: 1px solid var(--surface-border); border-radius: 10px;
+  color: var(--text-tertiary); cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sr-field:hover { border-color: var(--text-tertiary); }
+.sr-field:focus-within { border-color: var(--primary-light); box-shadow: 0 0 0 3px hsla(152, 60%, 40%, 0.16); }
+.sr-field select, .sr-field input {
+  height: 100%; padding: 0; background: transparent; border: none; outline: none; cursor: pointer;
+  color: var(--text-primary); font-family: inherit; font-size: 0.82rem; font-weight: 600;
+}
+.sr-field-label { font-size: 0.75rem; font-weight: 600; }
+.dark-theme .sr-field input[type="date"] { color-scheme: dark; }
+
+.sr-seg {
+  display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px;
+  background: var(--surface-raised); border: 1px solid var(--surface-border); border-radius: 10px;
+}
+.sr-seg-btn {
+  height: 28px; padding: 0 0.75rem; border: none; border-radius: 7px; background: transparent;
+  color: var(--text-secondary); font-family: inherit; font-size: 0.8rem; font-weight: 600; white-space: nowrap; cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.sr-seg-btn:hover { color: var(--text-primary); background: hsla(152, 60%, 40%, 0.08); }
+.sr-seg-btn[aria-pressed="true"] {
+  background: linear-gradient(135deg, var(--primary), var(--primary-dark)); color: #fff;
+  box-shadow: 0 2px 8px hsla(152, 60%, 40%, 0.3);
+}
+.sr-seg-btn:focus { outline: none; }
+.sr-seg-btn:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 1px; }
+
+.sr-custom-range { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; animation: srMenuIn 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sr-range-dash { color: var(--text-tertiary); }
+
+.sr-reset {
+  display: inline-flex; align-items: center; gap: 0.3rem; height: 32px; margin-left: auto; padding: 0 0.7rem;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  color: var(--text-secondary); font-family: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+  animation: srFadeIn 0.15s ease-out; transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.sr-reset:hover { color: hsl(0, 75%, 62%); background: hsla(0, 75%, 55%, 0.1); border-color: hsla(0, 75%, 55%, 0.25); }
+.sr-reset:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 1px; }
+
+@keyframes srFadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+@media (max-width: 640px) {
+  .sr-reset { margin-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sr-field, .sr-seg-btn, .sr-reset { transition: none; }
+  .sr-custom-range, .sr-reset, .sr-search-clear { animation: none; }
+}

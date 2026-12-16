@@ -19,6 +19,8 @@ export type AuditModule =
     | 'Supplier Ledger'
     | 'Inventory'
     | 'Manage Retailers'
+    | 'Manage Retailers (B2B)'
+    | 'Manage Customers (POS)'
     | 'Customers'
     | 'Manage Users'
     | 'Role Matrix'

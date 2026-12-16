@@ -28,6 +28,13 @@ import { ProductLicenceSection } from "./product-licence-section";
 import { licenceComplete, type ProductLicence } from "../../lib/product-licence";
 import { offerPct } from "../../lib/free-delivery";
 
+
+// Search engines rank pages that explain the product; at 300 characters (~45
+// words) no product page could. Firestore accepts any length; this is the
+// form's own limit. Keep in step with kDescriptionMaxLength in
+// mobile/lib/core/utils/product_validation.dart.
+const DESCRIPTION_MAX = 3000;
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 // Runtime list from settings/productSchema (see loadProductSchema); falls
@@ -427,10 +434,23 @@ export function EditProductModal({ row, accountDeliveryEnabled, onClose, onSaved
   useEffect(() => {
     let cancelled = false;
     void loadProductSchema().then(() => {
-      if (!cancelled) setCategoryOptions(getProductCategories());
+      if (cancelled) return;
+      const options = getProductCategories();
+      setCategoryOptions(options);
+      // The initial preselect (below) is derived synchronously against the
+      // compile-time CATEGORIES constant, so a category that exists only in the
+      // runtime schema (e.g. one added via settings/productSchema after this
+      // build shipped) wrongly falls back to "Other". Now that the real option
+      // list is loaded, promote such a saved category to its canonical dropdown
+      // value instead of leaving it on "Other".
+      const canonical = options.find((c) => c.toLowerCase() === row.category.toLowerCase());
+      if (canonical && canonical !== "Other") {
+        setCategory((cur) => (cur === "Other" ? canonical : cur));
+        setCustomCategory((cur) => (cur === row.category ? "" : cur));
+      }
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [row.category]);
   const [name, setName]               = useState(row.productName);
   // For "Other": category stores the actual custom name; isStandardCategory check determines display.
   // Use a case-insensitive lookup so Firestore values like "pesticides" resolve to "Pesticides".
@@ -562,8 +582,8 @@ export function EditProductModal({ row, accountDeliveryEnabled, onClose, onSaved
 
   const handleSave = async () => {
     if (!name.trim()) { setMessage({ type: "err", text: "Product name is required." }); return; }
-    if (description.trim().length > 0 && (description.trim().length < 20 || description.trim().length > 300)) {
-      setMessage({ type: "err", text: "Description must be between 20 and 300 characters." });
+    if (description.trim().length > 0 && (description.trim().length < 20 || description.trim().length > DESCRIPTION_MAX)) {
+      setMessage({ type: "err", text: `Description must be between 20 and ${DESCRIPTION_MAX} characters.` });
       return;
     }
     const parsedVariants = variants.map((v) => {
@@ -888,14 +908,14 @@ export function EditProductModal({ row, accountDeliveryEnabled, onClose, onSaved
               <span className="font-medium text-on-surface flex items-center gap-1.5">
                 <AlignLeft className="h-3.5 w-3.5 text-on-surface-variant" /> {t('descriptionLabel')}
               </span>
-              <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)}
-                className={`rounded-xl border bg-white px-3 py-2.5 text-on-surface outline-none focus:ring-2 resize-none ${description.trim().length > 0 && (description.trim().length < 20 || description.trim().length > 300) ? "border-red-400 focus:border-red-400 focus:ring-red-200" : "border-outline-variant/40 focus:border-primary focus:ring-primary/20"}`}
+              <textarea rows={6} value={description} onChange={(e) => setDescription(e.target.value)}
+                className={`rounded-xl border bg-white px-3 py-2.5 text-on-surface outline-none focus:ring-2 resize-none ${description.trim().length > 0 && (description.trim().length < 20 || description.trim().length > DESCRIPTION_MAX) ? "border-red-400 focus:border-red-400 focus:ring-red-200" : "border-outline-variant/40 focus:border-primary focus:ring-primary/20"}`}
                 placeholder={t('descModalPlaceholder')} />
               <div className="flex justify-between items-center">
-                {description.trim().length > 0 && (description.trim().length < 20 || description.trim().length > 300) ? (
-                  <span className="text-xs text-red-500">Description must be between 20 and 300 characters.</span>
+                {description.trim().length > 0 && (description.trim().length < 20 || description.trim().length > DESCRIPTION_MAX) ? (
+                  <span className="text-xs text-red-500">Description must be between 20 and {DESCRIPTION_MAX} characters.</span>
                 ) : <span />}
-                <span className={`text-xs ml-auto ${description.length > 300 ? "text-red-500 font-medium" : "text-on-surface-variant"}`}>{description.length}/300</span>
+                <span className={`text-xs ml-auto ${description.length > DESCRIPTION_MAX ? "text-red-500 font-medium" : "text-on-surface-variant"}`}>{description.length}/{DESCRIPTION_MAX}</span>
               </div>
             </div>
           </div>

@@ -1,7 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../core/parse.dart';
-import '../analytics/models.dart' show tsToDate;
+import '../analytics/models.dart' show tsToDate, isB2bOrder;
 import '../billing/billing_math.dart';
 
 /// A `retailers` doc — both B2B partners (worklist) and POS counter
@@ -25,6 +25,7 @@ class Customer {
     this.totalPaid = 0,
     this.outstandingAmount = 0,
     this.lastOrderedAt,
+    this.previousContacts = const [],
   });
 
   final String id;
@@ -44,6 +45,7 @@ class Customer {
   final double totalPaid;
   final double outstandingAmount;
   final DateTime? lastOrderedAt;
+  final List<({String name, String phone})> previousContacts;
 
   bool get isPosCustomer => channel == 'pos';
 
@@ -76,6 +78,10 @@ class Customer {
         totalSales: dbl(d['totalSales']),
         totalPaid: dbl(d['totalPaid']),
         outstandingAmount: dbl(d['outstandingAmount']),
+        previousContacts: [
+          for (final contact in (d['previousContacts'] as List? ?? const []).whereType<Map>())
+            (name: str(contact['name']), phone: str(contact['number'])),
+        ],
         lastOrderedAt: tsToDate(d['lastOrderedAt']),
       );
 }
@@ -138,8 +144,10 @@ CustomerLedger buildB2bLedger(
   var billed = 0.0, received = 0.0;
   for (final d in bills) {
     final e = d.data();
-    if (e['deleted'] == true) continue;
-    final amt = dbl(e['grandTotal'] ?? e['netAmount'] ?? e['totalAmount']);
+    if (isVoidBill(e)) continue;
+    final gross = dbl(e['grandTotal'] ?? e['netAmount'] ?? e['totalAmount']);
+    final returned = e['invoiceType'] == 'B2B_GST' ? dbl(e['returnTotal']).clamp(0, double.infinity) : 0;
+    final amt = round2((gross - returned).clamp(0, double.infinity).toDouble());
     billed += amt;
     entries.add(LedgerEntry(
       id: d.id,
@@ -176,11 +184,44 @@ CustomerLedger buildB2bLedger(
   );
 }
 
-/// Digital Khata ledger for a counter customer: every non-B2B, non-void bill
-/// matched by name (else phone), each carrying its own open balance.
+/// Mirrors customerResolver in the ERP. Ambiguous legacy bills stay unassigned.
+class CustomerIndex {
+  final _names = <String, Customer?>{};
+  final _phones = <String, Customer?>{};
+  static String _phone(dynamic v) {
+    final key = phoneKey(v);
+    return key.length > 10 ? key.substring(key.length - 10) : key;
+  }
+
+  CustomerIndex(Iterable<Customer> customers) {
+    void index(Map<String, Customer?> map, String key, Customer c) {
+      if (key.isEmpty) return;
+      map[key] = map.containsKey(key) && map[key] != c ? null : c;
+    }
+    for (final c in customers.where((c) => c.isPosCustomer)) {
+      for (final contact in [(name: c.name, phone: c.phone), ...c.previousContacts]) {
+        index(_phones, _phone(contact.phone), c);
+        index(_names, contact.name.trim().toLowerCase(), c);
+      }
+    }
+  }
+
+  String? owner(Map<String, dynamic> e) {
+    final linked = str(e['retailerId']).trim();
+    if (linked.isNotEmpty) return linked;
+    if (isB2bOrder(e)) return null;
+    final phone = _phone(str(e['customerPhone']).isEmpty ? e['phoneNumber'] : e['customerPhone']);
+    if (_phones.containsKey(phone)) return _phones[phone]?.id;
+    final name = str(str(e['customerName']).isEmpty ? e['retailerName'] : e['customerName']);
+    final c = _names[name.trim().toLowerCase()];
+    if (c == null || (phone.isNotEmpty && _phone(c.phone).isNotEmpty)) return null;
+    return c.id;
+  }
+}
+
+/// Receives only bills resolved to this account by CustomerIndex.
 CustomerLedger buildKhataLedger(
   Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> bills,
-  Customer c,
 ) {
   final entries = <LedgerEntry>[];
   final seen = <String>{};
@@ -188,9 +229,7 @@ CustomerLedger buildKhataLedger(
   for (final d in bills) {
     if (!seen.add(d.id)) continue;
     final e = d.data();
-    if (str(e['invoiceType']) == 'B2B_GST' || isVoidBill(e)) continue;
-    final byId = str(e['retailerId']) == c.id;
-    if (!byId && !khataCustomerMatches(e, c.name, c.phone)) continue;
+    if (isB2bOrder(e) || isVoidBill(e)) continue;
     final bal = khataBillBalance(e);
     billed += bal.grand;
     received += bal.paid.clamp(0, bal.grand);

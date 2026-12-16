@@ -8,7 +8,7 @@ import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
 import '../../widgets/form_bits.dart';
 import '../../widgets/kpi_card.dart';
-import '../analytics/models.dart' show tsToDate;
+import '../analytics/models.dart' show tsToDate, Bill, isLiveBill;
 import '../auth/auth_repository.dart';
 
 /// onlineOrders (OnlineOrdersPage.tsx). Read-only here: courier booking and
@@ -19,7 +19,7 @@ final _onlineOrdersProvider = StreamProvider.autoDispose<List<Map<String, dynami
   return tenantCollection(ref.watch(firestoreProvider), user.tenantId, 'onlineOrders').snapshots().map((s) {
     final list = [
       for (final d in s.docs)
-        if (d.data()['deleted'] != true) {...d.data(), '_id': d.id}
+        if (isLiveBill(d.data())) {...d.data(), '_id': d.id}
     ];
     list.sort((a, b) => (tsToDate(b['createdAt']) ?? DateTime(2000)).compareTo(tsToDate(a['createdAt']) ?? DateTime(2000)));
     return list;
@@ -41,21 +41,22 @@ class _OnlineOrdersScreenState extends ConsumerState<OnlineOrdersScreen> {
     final async = ref.watch(_onlineOrdersProvider);
     final all = async.valueOrNull ?? const <Map<String, dynamic>>[];
     final list = all.where((o) {
-      final paid = str(o['paymentStatus']);
+      final bill = Bill.fromOnlineOrder(str(o['_id']), o);
+      final paid = bill.statusLabel;
       return switch (_filter) {
-        'Unpaid' => paid != 'Paid',
+        'Unpaid' => paid != 'Paid' && paid != 'Returned',
         'Not shipped' => str(o['courierSent']) != 'Yes',
         _ => true,
       };
     }).toList();
-    final value = list.fold<double>(0, (s, o) => s + dbl(o['amount'] ?? o['grandTotal']));
+    final value = list.fold<double>(0, (s, o) => s + Bill.fromOnlineOrder(str(o['_id']), o).netSales);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Online orders')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 30),
         children: [
-          KpiCard(label: 'Order value', value: fmtInr(value), sub: '${list.length} orders', accent: AppColors.online),
+          KpiCard(label: 'Net sales', value: fmtInrExact(value), sub: '${list.length} orders', accent: AppColors.online),
           const SizedBox(height: 10),
           ChoiceRow(options: const ['All', 'Unpaid', 'Not shipped'], selected: _filter, onSelected: (f) => setState(() => _filter = f)),
           const SizedBox(height: 10),
@@ -82,7 +83,8 @@ class _OrderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final paid = str(o['paymentStatus']);
+    final bill = Bill.fromOnlineOrder(str(o['_id']), o);
+    final paid = bill.statusLabel;
     final shipped = str(o['courierSent']) == 'Yes';
     final date = tsToDate(o['createdAt']);
     final products = (o['products'] is List ? o['products'] as List : const []).whereType<Map>().toList();
@@ -105,7 +107,7 @@ class _OrderTile extends StatelessWidget {
               for (final p in products)
                 KvRow('${str(p['productName'])} × ${fmtQty(dbl(p['quantity']))}', fmtInr2(dbl(p['subTotal']))),
               const Divider(),
-              KvRow('Order value', fmtInr2(dbl(o['amount'] ?? o['grandTotal'])), bold: true),
+              KvRow('Net sales', fmtInr2(bill.netSales), bold: true),
               KvRow('Payment', '${str(o['paymentMethod'])} · ${paid.isEmpty ? '—' : paid}'),
               KvRow('Courier', shipped ? 'Sent ${str(o['courierSendDate'])}' : 'Not sent'),
               if (str(o['trackingId']).isNotEmpty) KvRow('Tracking', str(o['trackingId'])),
@@ -136,7 +138,7 @@ class _OrderTile extends StatelessWidget {
               ]),
             ),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(fmtInr(dbl(o['amount'] ?? o['grandTotal'])), style: kTabular.copyWith(fontSize: 13.5)),
+              Text(fmtInrExact(bill.netSales), style: kTabular.copyWith(fontSize: 13.5)),
               Text((paid.isEmpty ? 'Unpaid' : paid).toUpperCase(),
                   style: kMicro.copyWith(color: paid == 'Paid' ? AppColors.good : AppColors.warning)),
             ]),

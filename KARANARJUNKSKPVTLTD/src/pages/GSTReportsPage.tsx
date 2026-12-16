@@ -1,15 +1,15 @@
-import { useState, useEffect, useMemo } from 'react';
-import { getDocs, query } from 'firebase/firestore';
-import { db } from '../firebase';
+import { gstInvoiceFigures } from '../utils/gstReport';
+import { useState, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
+import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
+import { erpDateKey } from '../utils/dateRanges';
+import { salesAmountAfterReturns, isLiveSalesOrder, salesReportChannel, salesReportDate } from '../utils/salesReport';
 import { fmtINR, round2 } from '../utils/gstCalculator';
 import { FileText, Download, Loader2, Calendar, TrendingUp, AlertCircle, CheckCircle2, BarChart3, ChevronRight } from 'lucide-react';
 
-interface SalesOrder {
+interface SalesOrder extends ReturnType<typeof gstInvoiceFigures> {
   id: string; invoiceDate: string; retailerName: string; buyerGstin: string;
-  taxableValue: number; cgst: number; sgst: number; igst?: number;
-  totalTax: number; netAmount: number; lineItems?: any[];
+  invoiceType?: string;
   orderNumber?: string;
 }
 
@@ -17,25 +17,20 @@ const MONTHS = ['January','February','March','April','May','June','July','August
 
 export default function GSTReportsPage() {
   const { tenantId } = useAuth();
-  const today = new Date();
-  const [selectedYear, setSelectedYear] = useState(today.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(today.getMonth());
+  const today = new Date(erpDateKey() + 'T00:00:00Z');
+  const [selectedYear, setSelectedYear] = useState(today.getUTCFullYear());
+  const [selectedMonth, setSelectedMonth] = useState(today.getUTCMonth());
   const [activeTab, setActiveTab] = useState<'gstr1'|'gstr3b'>('gstr1');
-  const [orders, setOrders] = useState<SalesOrder[]>([]);
-  const [loading, setLoading] = useState(false);
+  const { docs, loading, error } = useAnalyticsCollection(tenantId, 'salesOrders');
+  const years = [today.getUTCFullYear(), today.getUTCFullYear()-1, today.getUTCFullYear()-2];
+  const month = selectedYear + '-' + String(selectedMonth + 1).padStart(2, '0');
 
-  const years = [today.getFullYear(), today.getFullYear()-1, today.getFullYear()-2];
-
-  useEffect(() => {
-    if (!tenantId) return;
-    const start = new Date(selectedYear, selectedMonth, 1).toISOString().split('T')[0];
-    const end = new Date(selectedYear, selectedMonth+1, 0).toISOString().split('T')[0];
-    setLoading(true);
-    getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'))).then(snap => {
-      const all = snap.docs.map(d => ({ id: d.id, ...d.data() } as SalesOrder));
-      setOrders(all.filter(o => o.invoiceDate >= start && o.invoiceDate <= end));
-    }).catch(console.error).finally(() => setLoading(false));
-  }, [tenantId, selectedYear, selectedMonth]);
+  const orders = useMemo(() => docs.flatMap(doc => {
+    const order = doc.data();
+    const date = salesReportDate(order);
+    if (!date?.startsWith(month + '-') || !isLiveSalesOrder(order)) return [];
+    return [{ ...order, ...gstInvoiceFigures(order), id: doc.id, invoiceDate: date } as SalesOrder];
+  }), [docs, month]);
 
   const summary = useMemo(() => {
     const b2b: SalesOrder[] = [], b2c: SalesOrder[] = [];
@@ -43,12 +38,18 @@ export default function GSTReportsPage() {
     let totalTaxableValue=0, totalCGST=0, totalSGST=0, totalIGST=0, totalTax=0, totalGrossValue=0;
     for (const o of orders) {
       const taxable=Number(o.taxableValue||0), cgst=Number(o.cgst||0), sgst=Number(o.sgst||0);
-      const igst=Number(o.igst||0), tax=Number(o.totalTax||cgst+sgst+igst), gross=Number(o.netAmount||taxable+tax);
+      const igst=Number(o.igst||0), tax=o.totalTax, gross=o.netAmount;
       totalTaxableValue+=taxable; totalCGST+=cgst; totalSGST+=sgst; totalIGST+=igst; totalTax+=tax; totalGrossValue+=gross;
       (o.buyerGstin && o.buyerGstin.length > 5 ? b2b : b2c).push(o);
-      const rate = tax>0&&taxable>0 ? round2(tax/taxable*100) : 5;
-      if (!byRate[rate]) byRate[rate]={taxable:0,cgst:0,sgst:0,igst:0};
-      byRate[rate].taxable+=taxable; byRate[rate].cgst+=cgst; byRate[rate].sgst+=sgst; byRate[rate].igst+=igst;
+      if (o.missingTax) continue;
+      const groups = o.rates.size ? o.rates : new Map([[taxable > 0 ? round2(tax/taxable*100) : 0, { taxable, cgst, sgst, igst }]]);
+      for (const [rate, part] of groups) {
+        const group = byRate[rate] ??= { taxable:0, cgst:0, sgst:0, igst:0 };
+        group.taxable += part.taxable;
+        group.cgst += part.cgst;
+        group.sgst += part.sgst;
+        group.igst += part.igst;
+      }
     }
     return { totalTaxableValue, totalCGST, totalSGST, totalIGST, totalTax, totalGrossValue, invoiceCount: orders.length, byRate, b2bInvoices: b2b, b2cInvoices: b2c };
   }, [orders]);
@@ -76,7 +77,7 @@ export default function GSTReportsPage() {
           </h1>
           <p style={{ color:'var(--text-secondary)', marginTop:'0.25rem' }}>GSTR-1 & GSTR-3B monthly reports for filing</p>
         </div>
-        <button onClick={exportCSV} style={{ display:'flex', alignItems:'center', gap:'0.5rem', padding:'0.75rem 1.5rem', background:'var(--primary-light)', color:'#fff', border:'none', borderRadius:'10px', cursor:'pointer', fontWeight:600, font:'inherit' }}>
+        <button onClick={exportCSV} disabled={loading || Boolean(error)} style={{ display:'flex', alignItems:'center', gap:'0.5rem', padding:'0.75rem 1.5rem', background:'var(--primary-light)', color:'#fff', border:'none', borderRadius:'10px', cursor:'pointer', fontWeight:600, font:'inherit' }}>
           <Download size={17} /> Export CSV
         </button>
       </div>
@@ -95,13 +96,20 @@ export default function GSTReportsPage() {
         </div>
       </div>
 
-      {loading ? (
+      {error ? <p role="alert">GST invoice figures couldn’t be loaded.</p> : loading ? (
         <div style={{ textAlign:'center', padding:'4rem', color:'var(--text-secondary)' }}>
           <Loader2 className="animate-spin" style={{ margin:'0 auto 1rem' }} size={36} />
           <p>Loading invoice data...</p>
         </div>
       ) : (
         <>
+          {orders.some(o => o.missingTax) && <p role="status">
+            {orders.filter(o => o.missingTax).length} bills lack tax details. Their value is included in sales. Review them before using the tax totals.
+          </p>}
+          <p style={{ color: 'var(--text-secondary)' }}>
+            Net B2C counter sales for the selected month · ₹{fmtINR(orders.filter(o => salesReportChannel(o) === 'sale_pos').reduce((sum, o) => sum + salesAmountAfterReturns(o, o.netAmount), 0))}.
+            The invoice groups below use buyer GSTIN, so a wholesale invoice without a GSTIN appears in the unregistered group.
+          </p>
           {/* Stat Cards */}
           <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(175px, 1fr))', gap:'1rem', marginBottom:'1.5rem' }}>
             {[
@@ -158,12 +166,12 @@ export default function GSTReportsPage() {
 
               <div style={card}>
                 <h3 style={{ marginBottom:'1rem', fontSize:'1rem', display:'flex', alignItems:'center', gap:'0.5rem' }}>
-                  <CheckCircle2 size={18} style={{ color:'#10b981' }}/> B2B Invoices ({summary.b2bInvoices.length})
+                  <CheckCircle2 size={18} style={{ color:'#10b981' }}/> Invoices with buyer GSTIN ({summary.b2bInvoices.length})
                 </h3>
                 {summary.b2bInvoices.length===0 ? (
                   <div style={{ textAlign:'center', padding:'2rem', color:'var(--text-secondary)' }}>
                     <AlertCircle size={32} style={{ margin:'0 auto 0.5rem', opacity:0.4 }} />
-                    <p>No B2B invoices this month</p>
+                    <p>No invoices with buyer GSTIN this month</p>
                   </div>
                 ) : (
                   <div style={{ overflowX:'auto' }}>
@@ -194,12 +202,12 @@ export default function GSTReportsPage() {
 
               <div style={card}>
                 <h3 style={{ marginBottom:'1rem', fontSize:'1rem', display:'flex', alignItems:'center', gap:'0.5rem' }}>
-                  <ChevronRight size={18}/> B2C Summary ({summary.b2cInvoices.length} invoices)
+                  <ChevronRight size={18}/> Invoices without buyer GSTIN ({summary.b2cInvoices.length})
                 </h3>
                 <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'1rem' }}>
                   {[
                     { label:'Count', value:summary.b2cInvoices.length },
-                    { label:'Total Value', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.netAmount||0),0))}` },
+                    { label:'Invoice Value', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.netAmount||0),0))}` },
                     { label:'Taxable', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.taxableValue||0),0))}` },
                     { label:'Tax', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.totalTax||0),0))}` },
                   ].map(s=>(

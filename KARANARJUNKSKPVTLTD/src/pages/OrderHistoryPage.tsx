@@ -1,7 +1,10 @@
+import { usePartnerPayments } from '../hooks/usePartnerPayments';
+import { billBalance } from '../utils/customerLedger';
+import { salesAmountAfterReturns, resolveBillAmount, salesReportDate, salesReportChannel, isLiveSalesOrder } from '../utils/salesReport';
 import { useState, useEffect, useMemo } from 'react';
 import { ShoppingCart, FileText, Loader2, Search, ExternalLink, RotateCcw, Download, SlidersHorizontal, Tag } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { query, onSnapshot, orderBy } from 'firebase/firestore';
+import { onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection } from '../utils/tenantPath';
@@ -15,12 +18,14 @@ import { salesInvoiceIso } from '../utils/billFigures';
 import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
 import { logAudit } from '../utils/auditLog';
+import B2BReturnModal from '../components/B2BReturnModal';
 
 type TypeFilter = 'all' | 'pos' | 'b2b';
-const isB2BRow = (o: { invoiceType?: string; orderNumber?: string }) => o.invoiceType === 'B2B_GST' || (o.orderNumber || '').startsWith('SO-');
+const isB2BRow = (o: { invoiceType?: string; orderNumber?: string }) => salesReportChannel(o) === 'sale_b2b';
 const customerOf = (o: { retailerName?: string }) => (o.retailerName || '').trim() || 'Walk-in Customer';
 
 interface SalesOrder {
+    amount?: number;
     id: string;
     orderNumber: string;
     billNumber?: string;
@@ -74,20 +79,12 @@ function isB2C(o: SalesOrder): boolean {
 
 /** Read amount from any known field name */
 function getAmount(order: SalesOrder): number {
-    return Number(order.grandTotal || order.netAmount || order.totalAmount || order.subtotal || 0);
+    return resolveBillAmount({ ...order, amount: order.amount ?? order.subtotal });
 }
 
-// Same formula as DigitalKhataPage's authoritative per-bill status calculation —
-// reused here rather than re-derived, so Order History never disagrees with the
-// Invoices view for the same salesOrders document.
 function getPaymentStatus(order: SalesOrder): 'paid' | 'partial' | 'pending' {
-    const total = getAmount(order);
-    const rawPaid = order.amountPaid ?? order.paidAmount;
-    const paid = rawPaid !== undefined && rawPaid !== null
-        ? Number(rawPaid) || 0
-        : (String(order.paymentStatus || '').toLowerCase() === 'paid' ? total : 0);
-    const outstanding = Math.max(0, total - paid);
-    return outstanding <= 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
+    const { paymentStatus } = billBalance({ ...order, grandTotal: getAmount(order) });
+    return paymentStatus === 'Paid' ? 'paid' : paymentStatus === 'Partial' ? 'partial' : 'pending';
 }
 
 // `fullWidth` is set when this page is embedded as a POS sub-tab, where it
@@ -108,16 +105,22 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
     const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
     const [showFilters, setShowFilters] = useState(false);
     const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
+    // B2B GST invoice being returned (credit note). Same roles as the /returns
+    // route and the Firestore `returns` rule: admin / analyst.
+    const [b2bReturnInvoiceId, setB2bReturnInvoiceId] = useState<string | null>(null);
+    const canReadPayments = userRole === 'admin' || userRole === 'analyst';
+    const canReturnB2B = canReadPayments;
     const filtersActive = hasActiveBillFilters(billFilters) || payFilter !== 'all' || typeFilter !== 'all';
 
     useEffect(() => {
         if (!tenantId) return;
-        const q = query(getTenantCollection(db, tenantId, 'salesOrders'), orderBy('createdAt', 'desc'));
+        const q = getTenantCollection(db, tenantId, 'salesOrders');
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const ordersData = snapshot.docs
                 .map(doc => ({ id: doc.id, ...doc.data() }))
                 .filter((o: any) => !o.deleted) as SalesOrder[];
-            setOrders(ordersData);
+            setOrders(ordersData.sort((a,b) => (salesReportDate(b) ?? '').localeCompare(salesReportDate(a) ?? '')
+                || (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)));
             setLoading(false);
         });
         return () => unsubscribe();
@@ -172,22 +175,32 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
 
     // Period + customer + type, before payment — so the Payment buttons can show counts.
     const inScope = useMemo(() => orders.filter(o =>
-        inPeriod(salesInvoiceIso(o), billFilters) &&
+        isLiveSalesOrder(o) && inPeriod(salesReportDate(o), billFilters) &&
         matchesParty(customerOf(o), billFilters) &&
         (typeFilter === 'all' || (typeFilter === 'b2b' ? isB2BRow(o) : !isB2BRow(o))),
     ), [orders, billFilters, typeFilter]);
 
     const paymentCounts = useMemo(() => {
-        const paid = inScope.filter(o => getPaymentStatus(o) === 'paid').length;
-        return { paid, pending: inScope.length - paid };
+        const paid = inScope.filter(o => salesAmountAfterReturns(o, getAmount(o)) > 0 && getPaymentStatus(o) === 'paid').length;
+        return { paid, pending: inScope.filter(o => getPaymentStatus(o) !== 'paid').length };
     }, [inScope]);
 
     const filteredOrders = inScope.filter(o =>
-        (payFilter === 'all' || (payFilter === 'paid') === (getPaymentStatus(o) === 'paid')) &&
-        (o.orderNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (payFilter === 'all' || (salesAmountAfterReturns(o, getAmount(o)) > 0 && (payFilter === 'paid') === (getPaymentStatus(o) === 'paid'))) &&
+        (!searchTerm || String(o.orderNumber ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
         o.retailerName?.toLowerCase().includes(searchTerm.toLowerCase()))
     );
-    const filteredTotal = filteredOrders.reduce((s, o) => s + getAmount(o), 0);
+    // Show the account balance only for a complete partner history. Narrower
+    // filters would compare a subset of invoices with all-time payments.
+    const firstPartner = filteredOrders[0]?.retailerId;
+    const partner = showFilters && canReadPayments && firstPartner &&
+        filteredOrders.every(o => isB2BRow(o) && o.retailerId === firstPartner) &&
+        orders.filter(o => isLiveSalesOrder(o) && o.retailerId === firstPartner).length === filteredOrders.length
+        ? firstPartner : undefined;
+    const { payments, paymentError } = usePartnerPayments(tenantId, partner ? [partner] : []);
+    const received = partner ? payments.get(partner) : undefined;
+    const filteredGross = filteredOrders.reduce((sum, order) => sum + getAmount(order), 0);
+    const filteredTotal = filteredOrders.reduce((s, o) => s + salesAmountAfterReturns(o, getAmount(o)), 0);
 
     // Everything the filters show, as PDFs in the same layout as Reprint. Cancelled bills never go.
     const exportPdfs = async () => {
@@ -274,7 +287,15 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                         {typeFilter !== 'all' || payFilter !== 'all' || hasActiveBillFilters(billFilters) ? (
                             <div style={{ marginTop: '0.75rem', display: 'flex', gap: '1.25rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                 <span><strong style={{ color: 'var(--text-primary)' }}>{filteredOrders.length}</strong> bill{filteredOrders.length !== 1 ? 's' : ''} · {periodLabel(billFilters)}</span>
-                                <span>Total <strong style={{ color: 'var(--text-primary)' }}>₹{Math.round(filteredTotal).toLocaleString('en-IN')}</strong></span>
+                                <span>Original ₹{filteredGross.toLocaleString('en-IN')}</span>
+                                <span>Returns ₹{(filteredGross - filteredTotal).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                                <span>Net sales <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotal.toLocaleString('en-IN')}</strong></span>
+                                {received !== undefined && <>
+                                    <span>Partner payments ₹{received.toLocaleString('en-IN')}</span>
+                                    <span>{received > filteredTotal ? 'Account credit' : 'Account due'} <strong>₹{Math.abs(filteredTotal - received).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong></span>
+                                    <span>Invoice statuses reflect individual allocations. The account includes all payments and credits.</span>
+                                </>}
+                                {paymentError && <span role="alert">Could not load partner payments.</span>}
                             </div>
                         ) : null}
                     </div>
@@ -289,7 +310,7 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                             <th style={{ padding: '1rem', fontWeight: 600 }}>Bill No</th>
                             <th style={{ padding: '1rem', fontWeight: 600 }}>Customer Name</th>
                             <th style={{ padding: '1rem', fontWeight: 600 }}>Type</th>
-                            <th style={{ padding: '1rem', fontWeight: 600, textAlign: 'right' }}>Total Amount</th>
+                            <th style={{ padding: '1rem', fontWeight: 600, textAlign: 'right' }}>Net Sales</th>
                             <th style={{ padding: '1rem', fontWeight: 600 }}>Payment</th>
                             <th style={{ padding: '1rem', fontWeight: 600 }}>Status</th>
                             <th className="sticky-actions-col" style={{ padding: '1rem', fontWeight: 600, textAlign: 'center' }}>Actions</th>
@@ -305,7 +326,7 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                             </tr>
                         ) : (
                             filteredOrders.map((order) => {
-                                const amount = getAmount(order);
+                                const amount = salesAmountAfterReturns(order, getAmount(order));
                                 // Bill date (printed on the bill, used by the filters & GST); entry time
                                 // from createdAt. A backdated/edited bill also shows when it was entered.
                                 const created: Date | null = order.createdAt?.toDate ? order.createdAt.toDate() : null;
@@ -334,21 +355,24 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                                         <td style={{ padding: '1rem', color: 'var(--text-secondary)' }}>{order.retailerName || 'Walk-in'}</td>
                                         <td style={{ padding: '1rem' }}>
                                             <span style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: '99px', background: order.invoiceType === 'B2B_GST' ? 'rgba(139,92,246,0.15)' : 'rgba(16,185,129,0.12)', color: order.invoiceType === 'B2B_GST' ? '#a78bfa' : '#10b981', fontWeight: 600 }}>
-                                                {order.invoiceType === 'B2B_GST' ? 'B2B' : 'POS'}
+                                                {isB2BRow(order) ? 'B2B' : 'POS'}
                                             </span>
-                                            {order.hasReturns && (
+                                            {amount < getAmount(order) && (
                                                 <span title={`Returned ₹${Number(order.returnTotal || 0).toLocaleString('en-IN')}`} style={{ marginLeft: '0.4rem', fontSize: '0.7rem', padding: '2px 8px', borderRadius: '99px', background: 'rgba(245,158,11,0.15)', color: '#f59e0b', fontWeight: 700 }}>
-                                                    Returned
+                                                    {amount > 0 ? 'Partial return' : 'Returned'}
                                                 </span>
                                             )}
                                         </td>
                                         <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 700, color: 'var(--primary-light)', fontSize: '1rem' }}>
                                             ₹{amount.toLocaleString('en-IN')}
+                                            {amount < getAmount(order) && <small style={{ display: 'block', color: 'var(--text-secondary)' }}>
+                                                ₹{getAmount(order).toLocaleString('en-IN')} − ₹{(getAmount(order) - amount).toLocaleString('en-IN')}
+                                            </small>}
                                         </td>
                                         <td style={{ padding: '1rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>{order.modeOfPayment || order.paymentMethod || '—'}</td>
                                         <td style={{ padding: '1rem' }}>
                                             <span style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: '99px', background: statusBadge.bg, color: statusBadge.color, fontWeight: 600 }}>
-                                                {statusBadge.label}
+                                                {amount === 0 && getAmount(order) > 0 ? 'Returned' : statusBadge.label}
                                             </span>
                                         </td>
                                         <td className="sticky-actions-col" style={{ padding: '1rem' }}>
@@ -367,10 +391,19 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                                                 >
                                                     <FileText size={13} /> Reprint
                                                 </button>
-                                                {isB2C(order) && !order.deleted && (
+                                                {amount > 0 && !isB2BRow(order) && !order.deleted && (
                                                     <button
                                                         onClick={() => navigate(`/returns?orderId=${encodeURIComponent(order.id)}`)}
                                                         title="Sales Return / Credit Note"
+                                                        style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', padding: '0.3rem 0.7rem', background: 'rgba(245,158,11,0.1)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.25)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit' }}
+                                                    >
+                                                        <RotateCcw size={13} /> Return
+                                                    </button>
+                                                )}
+                                                {amount > 0 && canReturnB2B && order.invoiceType === 'B2B_GST' && !order.deleted && order.status !== 'cancelled' && !!order.retailerId && (
+                                                    <button
+                                                        onClick={() => setB2bReturnInvoiceId(order.id)}
+                                                        title="B2B Sales Return / Credit Note"
                                                         style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', padding: '0.3rem 0.7rem', background: 'rgba(245,158,11,0.1)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.25)', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit' }}
                                                     >
                                                         <RotateCcw size={13} /> Return
@@ -385,6 +418,9 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                     </tbody>
                 </table>
             </div>
+            {b2bReturnInvoiceId && (
+                <B2BReturnModal invoiceId={b2bReturnInvoiceId} onClose={() => setB2bReturnInvoiceId(null)} />
+            )}
         </div>
     );
 }

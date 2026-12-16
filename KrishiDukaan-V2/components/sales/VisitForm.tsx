@@ -9,6 +9,7 @@ import {
   type VisitPurpose,
 } from '../../app/sales/dealers/dealer-visit-service';
 import type { Dealer } from '../../app/sales/dealers/dealers-service';
+import { DEALER_STATUSES, normalizeDealerStatus } from '../../app/sales/dealers/dealer-status';
 
 interface VisitFormProps {
   open: boolean;
@@ -21,6 +22,8 @@ export default function VisitForm({ open, dealer, onClose, onSubmit }: VisitForm
   const [purpose, setPurpose] = useState<VisitPurpose | ''>('');
   const [purposeOther, setPurposeOther] = useState('');
   const [notes, setNotes] = useState('');
+  const [status, setStatus] = useState('Pitching');
+  const [statusChanged, setStatusChanged] = useState(false);
   const [geo, setGeo] = useState<{ lat: number; lng: number } | null>(null);
   const [geoStatus, setGeoStatus] = useState<'loading' | 'ok' | 'error'>('loading');
   const [submitting, setSubmitting] = useState(false);
@@ -31,6 +34,8 @@ export default function VisitForm({ open, dealer, onClose, onSubmit }: VisitForm
     setPurpose('');
     setPurposeOther('');
     setNotes('');
+    setStatus(dealer?.status || 'Pitching');
+    setStatusChanged(false);
     setGeo(null);
     setGeoStatus('loading');
     setError('');
@@ -40,11 +45,13 @@ export default function VisitForm({ open, dealer, onClose, onSubmit }: VisitForm
         setGeoStatus('ok');
       })
       .catch(() => setGeoStatus('error'));
-  }, [open]);
+  }, [open, dealer?.id]);
 
   const validate = (): string => {
     if (!purpose) return 'Please select a purpose.';
     if (purpose === 'Other' && !purposeOther.trim()) return 'Please describe the purpose.';
+    if (!normalizeDealerStatus(status) || normalizeDealerStatus(status).length > 50)
+      return 'Enter a dealer status of up to 50 characters.';
     if (geoStatus === 'loading') return 'Waiting for location…';
     if (geoStatus === 'error') return 'Location is required. Please allow location access and try again.';
     return '';
@@ -64,6 +71,8 @@ export default function VisitForm({ open, dealer, onClose, onSubmit }: VisitForm
         purpose:      purpose as VisitPurpose,
         purposeOther: purpose === 'Other' ? purposeOther.trim() : undefined,
         notes:        notes.trim() || undefined,
+        status: normalizeDealerStatus(status),
+        statusChanged,
         geo,
       });
       onClose();
@@ -136,6 +145,22 @@ export default function VisitForm({ open, dealer, onClose, onSubmit }: VisitForm
               />
             </div>
           )}
+
+          {/* Current dealer status */}
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+              Dealer Status <span className="text-red-500">*</span>
+            </label>
+            <input list="dealer-visit-statuses" maxLength={50} value={status}
+              onChange={(e) => { setStatus(e.target.value); setStatusChanged(true); setError(''); }}
+              placeholder="Choose or type a status"
+              className="w-full rounded-xl border border-outline/30 bg-surface-container-low px-4 py-3 text-sm text-on-surface" />
+            <datalist id="dealer-visit-statuses">
+              {DEALER_STATUSES.map((choice) => <option key={choice} value={choice} />)}
+              {dealer.status && !DEALER_STATUSES.some((choice) => choice === dealer.status) &&
+                <option value={dealer.status} />}
+            </datalist>
+          </div>
 
           {/* Notes */}
           <div>

@@ -26,6 +26,8 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
   @override
   Widget build(BuildContext context) {
     final m = ref.watch(metricsProvider);
+    final billAmountsAvailable =
+        ref.watch(billsProvider).hasValue && !m.paymentAmountsMissing;
     final position = ref.watch(positionProvider);
 
     return Column(
@@ -57,27 +59,44 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
                     customers: p?.customerDues.length ?? 0,
                   ),
                 ),
-                const SectionHeader('This period'),
+                if (position.valueOrNull case final p?) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                      'Partner Worklist ${fmtInrExact(p.partnerDue)} · POS Khata ${fmtInrExact(p.posDue)}'),
+                  if (p.unlinkedDue > 0)
+                    Text('Unlinked B2B invoices ${fmtInrExact(p.unlinkedDue)}'),
+                  if (p.partnerCredit > 0)
+                    Text(
+                        'Separate partner credit ${fmtInrExact(p.partnerCredit)}'),
+                ],
+                if ((position.valueOrNull?.unassignedDue ?? 0) > 0)
+                  Text(
+                      'Includes ${fmtInrExact(position.requireValue!.unassignedDue)} on POS bills without a unique customer match.'),
+                const SectionHeader('Invoices this period'),
                 const RangeSelector(),
                 const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
                       child: StatTile(
-                        label: 'Received',
-                        value: fmtInrCompact(m.collected),
+                        label: 'Applied',
+                        value: billAmountsAvailable
+                            ? fmtInrExact(m.collected)
+                            : '—',
                         sub: '${m.paidCount} bills fully paid',
                         icon: Icons.south_west_rounded,
                         color: AppColors.good,
                         onTap: () =>
-                            openBills(ref, status: BillStatusFilter.paid),
+                            openBills(ref, status: BillStatusFilter.received),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: StatTile(
-                        label: 'Unpaid',
-                        value: fmtInrCompact(m.outstanding),
+                        label: 'Bill balances',
+                        value: billAmountsAvailable
+                            ? fmtInrExact(m.outstanding)
+                            : '—',
                         sub: '${m.pendingCount + m.partialCount} bills open',
                         icon: Icons.schedule_rounded,
                         color: AppColors.critical,
@@ -88,7 +107,17 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                if (m.paymentAmountsMissing)
+                  const EmptyNote(
+                      'Some partial online payments have no recorded amount.'),
+                const Text(
+                    'Bill balances only reflect payments linked to invoices. Account dues above also include partner credits and unallocated payments.'),
+                const SizedBox(height: 10),
                 _StatusBreakdown(
+                  returned: m.billCount -
+                      m.paidCount -
+                      m.partialCount -
+                      m.pendingCount,
                   paid: m.paidCount,
                   partial: m.partialCount,
                   pending: m.pendingCount,
@@ -103,6 +132,11 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
                   data: (p) {
                     final dues = p?.customerDues ?? const [];
                     if (dues.isEmpty) {
+                      if ((p?.unassignedDue ?? 0) > 0 ||
+                          (p?.unlinkedDue ?? 0) > 0) {
+                        return const EmptyNote(
+                            'No dues linked to a customer profile.');
+                      }
                       return const EmptyNote('No pending dues — all settled.',
                           icon: Icons.verified_outlined);
                     }
@@ -195,7 +229,7 @@ class _OwedCard extends StatelessWidget {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(
-              fmtInr(total),
+              fmtInrExact(total),
               style: AppText.figure.copyWith(fontSize: 30),
             ),
           ),
@@ -232,19 +266,22 @@ class _StatusBreakdown extends StatelessWidget {
     required this.paid,
     required this.partial,
     required this.pending,
+    required this.returned,
   });
 
   final int paid;
   final int partial;
   final int pending;
+  final int returned;
 
   @override
   Widget build(BuildContext context) {
-    final total = paid + partial + pending;
+    final total = paid + partial + pending + returned;
     final parts = [
       ('Paid', paid, AppColors.good),
       ('Partly paid', partial, AppColors.warning),
       ('Pending', pending, AppColors.critical),
+      if (returned > 0) ('Returned', returned, AppColors.inkDim),
     ];
 
     return AppCard(
@@ -269,30 +306,23 @@ class _StatusBreakdown extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            spacing: 14,
+            runSpacing: 6,
             children: [
               for (final (label, n, c) in parts)
-                Expanded(
-                  child: Row(
-                    children: [
-                      Container(
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
                         width: 8,
                         height: 8,
                         decoration:
-                            BoxDecoration(color: c, shape: BoxShape.circle),
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          '$label $n',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              AppText.small.copyWith(color: AppColors.inkDim),
-                        ),
-                      ),
-                    ],
-                  ),
+                            BoxDecoration(color: c, shape: BoxShape.circle)),
+                    const SizedBox(width: 6),
+                    Text('$label $n',
+                        style: AppText.small.copyWith(color: AppColors.inkDim)),
+                  ],
                 ),
             ],
           ),

@@ -9,14 +9,15 @@
 // Run with `npm run test:rules` (starts the Firestore emulator; needs Java).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
     assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
-    collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where, writeBatch,
+    collection, doc, getDoc, getDocs, onSnapshot, query, serverTimestamp, setDoc, where, writeBatch,
     type Firestore,
 } from 'firebase/firestore';
+import { resolveSalesBill } from '../../src/utils/salesReport';
 
 let env: RulesTestEnvironment;
 
@@ -63,6 +64,36 @@ beforeEach(async () => {
             await setDoc(ref(db, t, 'counters', 'posBillCounter'), { lastBillNumber: 41 });
             await setDoc(ref(db, t, 'counters', 'b2bInvoiceCounter'), { lastInvoiceNumber: 9 });
             await setDoc(ref(db, t, 'salesOrders', 'khata1'), { retailerName: 'Ramesh', grandTotal: 800, amountPaid: 300 });
+        }
+    });
+});
+
+describe('live analytics reads', () => {
+    it('updates a second client after payment on a legacy bill without invoiceDate', async () => {
+        const writer = as('admin');
+        const reader = as('analyst');
+        const legacyBill = ref(writer, 'master', 'salesOrders', 'analytics-legacy');
+        await setDoc(legacyBill, {
+            grandTotal: 400, amountPaid: 100, createdAt: new Date('2026-12-10T18:35:00Z'),
+        });
+        const collectionRef = col(reader, 'master', 'salesOrders');
+        const initial = await getDocs(collectionRef);
+        const bill = initial.docs.find(d => d.id === legacyBill.id);
+        expect(bill && resolveSalesBill(bill.id, bill.data())).toMatchObject({ date: '2026-12-11', outstanding: 300 });
+
+        let stop = () => {};
+        const updated = new Promise<number>((resolve, reject) => {
+            stop = onSnapshot(collectionRef, snapshot => {
+                const bill = snapshot.docs.find(d => d.id === legacyBill.id);
+                const totals = bill && resolveSalesBill(bill.id, bill.data());
+                if (totals?.amountPaid === 250) resolve(totals.outstanding);
+            }, reject);
+        });
+        try {
+            await setDoc(legacyBill, { amountPaid: 250 }, { merge: true });
+            await expect(updated).resolves.toBe(150);
+        } finally {
+            stop();
         }
     });
 });
