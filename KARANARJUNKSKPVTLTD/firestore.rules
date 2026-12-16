@@ -478,6 +478,8 @@ service cloud.firestore {
     }
     match /supplierInvoices/{siId}          { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
     match /supplierPayments/{spId}          { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
+    // Debit notes to suppliers (purchase returns / value-only debits) — same access as supplier bills.
+    match /supplierDebitNotes/{sdnId}       { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
     match /supplierPaymentReminders/{sprId} { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
     match /supplierComments/{scId}          { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
     match /supplierTasks/{stId}             { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
@@ -825,6 +827,11 @@ service cloud.firestore {
           isTenantMember(tenantId) && isAdminOrAnalyst();
       }
       match /supplierPayments/{spId} {
+        allow read, write: if request.auth != null &&
+          isTenantMember(tenantId) && isAdminOrAnalyst();
+      }
+      // Debit notes to suppliers (purchase returns / value-only debits) — same access as supplier bills.
+      match /supplierDebitNotes/{sdnId} {
         allow read, write: if request.auth != null &&
           isTenantMember(tenantId) && isAdminOrAnalyst();
       }

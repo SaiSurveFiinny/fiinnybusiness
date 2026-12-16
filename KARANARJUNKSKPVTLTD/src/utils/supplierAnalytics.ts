@@ -11,15 +11,20 @@ export interface SupplierPO { id?: string; supplierId?: string; supplierName?: s
 export interface SupplierPayment { id?: string; supplierId?: string; supplierName?: string; amount?: number; date?: string; createdAt?: Timestamp; }
 export interface SupplierInvoiceDoc { id?: string; supplierId?: string; supplierName?: string; netAmount?: number; invoiceDate?: string; createdAt?: Timestamp; }
 export interface SupplierDoc { id: string; name: string; createdAt?: Timestamp; }
+/** A debit note to the supplier (supplierDebitNotes): a purchase return or a value-only debit. */
+export interface SupplierDebitNoteDoc { id?: string; supplierId?: string; supplierName?: string; totalAmount?: number; noteDate?: string; deleted?: boolean; createdAt?: Timestamp; }
 
 export const poAmount = (po: SupplierPO): number => Number(po.totalAmount ?? po.amount ?? 0);
 export const invAmount = (inv: SupplierInvoiceDoc): number => Number(inv.netAmount ?? 0);
 export const pmtAmount = (p: SupplierPayment): number => Number(p.amount ?? 0);
+/** What a debit note takes off the supplier's balance (0 once it is deleted). */
+export const dnAmount = (d: SupplierDebitNoteDoc): number => (d.deleted ? 0 : Number(d.totalAmount ?? 0));
 
 /** The date a PO/invoice/payment doc counts against for filtering & trend charts — mirrors poDateVal/sortVal in SupplierLedgerDetailPage. */
 export const poDateVal = (po: SupplierPO) => po.poDate ?? po.date ?? po.createdAt;
 export const invDateVal = (inv: SupplierInvoiceDoc) => inv.invoiceDate ?? inv.createdAt;
 export const pmtDateVal = (p: SupplierPayment) => p.date ?? p.createdAt;
+export const dnDateVal = (d: SupplierDebitNoteDoc) => d.noteDate ?? d.createdAt;
 
 /** Millisecond value for a Firestore Timestamp, date string, or missing value — mirrors sortVal in SupplierLedgerDetailPage. */
 export function docDateMs(v: Timestamp | string | undefined): number {

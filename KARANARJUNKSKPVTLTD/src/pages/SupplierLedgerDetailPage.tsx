@@ -6,8 +6,9 @@ import {
   X, Loader2, AlertCircle, IndianRupee, Package, ChevronDown, ChevronRight,
   MessageSquare, Plus, Truck, CreditCard, CalendarDays, Trash2, Search,
   MessageCircle, Mic, Printer, CheckSquare, FileText, Square, Receipt, Paperclip,
-  Download, Tag, Edit2, Bell,
+  Download, Tag, Edit2, Bell, FileMinus,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   RadialBarChart, RadialBar, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
 } from 'recharts';
@@ -27,6 +28,9 @@ import { generatePurchaseOrderPDF } from '../utils/purchaseOrderPDF';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
 import { downloadPaymentReceiptPDF, downloadSupplierStatementPDF } from '../utils/invoiceEngine';
 import type { InvoiceTemplateBranding } from '../types/invoiceTemplate';
+import SupplierDebitNotesTab from '../components/SupplierDebitNotesTab';
+import { dnAmount, dnDateVal } from '../utils/supplierAnalytics';
+import type { SupplierDebitNote } from '../utils/supplierDebitNote';
 
 interface Supplier extends SupplierLike {
   id: string;
@@ -34,6 +38,8 @@ interface Supplier extends SupplierLike {
   outstandingBalance: number;
   totalInvoiced?: number;
   totalPaid?: number;
+  /** Debit notes to the supplier (purchase returns / value-only debits): they come off the outstanding. */
+  totalDebitNotes?: number;
 }
 
 interface POLine { description: string; quantity: number; unit?: string; rate: number; amount: number; gstPct?: number; hsnCode?: string; }
@@ -244,11 +250,15 @@ export default function SupplierLedgerDetailPage() {
   const [editMode, setEditMode] = useState(false);
 
   // Account Statement / Purchase Orders / Payments / Supplier Invoices / Price List / Reminders — single tabbed view.
-  const [activeTab, setActiveTab] = useState<'account' | 'purchaseOrders' | 'payments' | 'invoices' | 'priceList' | 'reminders' | 'tasks' | 'notes'>('account');
+  const [activeTab, setActiveTab] = useState<'account' | 'purchaseOrders' | 'payments' | 'invoices' | 'debitNotes' | 'priceList' | 'reminders' | 'tasks' | 'notes'>('account');
   const [stmtDir, setStmtDir] = useState<'asc' | 'desc'>('desc'); // newest first by default
 
   // Supplier Purchase Invoices (read-only list; created/edited via SupplierInvoicePage).
   const [invoices, setInvoices] = useState<SupplierInvoice[]>([]);
+  // Debit notes to this supplier. `debitNotesFailed` = they could not be read, so the balance is shown without them.
+  const [debitNotes, setDebitNotes] = useState<SupplierDebitNote[]>([]);
+  const [debitNotesFailed, setDebitNotesFailed] = useState(false);
+  const { t: tr } = useTranslation();
   const [invToDelete, setInvToDelete] = useState<SupplierInvoice | null>(null);
   const [deletingInv, setDeletingInv] = useState(false);
 
@@ -377,18 +387,39 @@ export default function SupplierLedgerDetailPage() {
       const derivedInvInvoiced = invList.reduce((s, inv) => s + (Number(inv.netAmount) || 0), 0);
       const derivedInvoiced = derivedPoInvoiced + derivedInvInvoiced;
       const derivedPaid = pmtsList.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      const derivedOutstanding = derivedInvoiced - derivedPaid;
+
+      // Debit notes to the supplier (purchase returns / value-only debits) come
+      // off what we owe. Read on their own: where they cannot be read (a role or
+      // ruleset without access) the ledger still loads, exactly as before them.
+      let dnList: SupplierDebitNote[] = [];
+      let dnFailed = false;
+      try {
+        const dnSnap = await getDocs(query(getTenantCollection(db, tenantId, 'supplierDebitNotes'), where('supplierId', '==', id)));
+        dnList = dnSnap.docs
+          .map(d => ({ id: d.id, ...d.data() } as SupplierDebitNote))
+          .filter(n => !n.deleted)
+          .sort((a, b) => sortVal(dnDateVal(b)) - sortVal(dnDateVal(a)) || String(b.noteNumber ?? '').localeCompare(String(a.noteNumber ?? '')));
+      } catch (err) {
+        dnFailed = true;
+        console.warn('Supplier debit notes not readable; outstanding shown without them:', err);
+      }
+      const derivedDebitNotes = dnList.reduce((s, n) => s + dnAmount(n), 0);
+      const derivedOutstanding = derivedInvoiced - derivedPaid - derivedDebitNotes;
 
       if (persist) {
         await updateDoc(getTenantDoc(db, tenantId, 'suppliers', id), {
           totalInvoiced: derivedInvoiced,
           totalPaid: derivedPaid,
+          // Left as it was when the debit notes could not be read, so a stored total is never wiped.
+          ...(dnFailed ? {} : { totalDebitNotes: derivedDebitNotes }),
           outstandingBalance: derivedOutstanding,
           updatedAt: serverTimestamp(),
         });
       }
 
-      setSupplier({ ...sup, totalInvoiced: derivedInvoiced, totalPaid: derivedPaid, outstandingBalance: derivedOutstanding });
+      setSupplier({ ...sup, totalInvoiced: derivedInvoiced, totalPaid: derivedPaid, totalDebitNotes: derivedDebitNotes, outstandingBalance: derivedOutstanding });
+      setDebitNotes(dnList);
+      setDebitNotesFailed(dnFailed);
       setPOs(posList);
       setPayments(pmtsList);
       setComments(cmtsList);
@@ -792,10 +823,12 @@ export default function SupplierLedgerDetailPage() {
       ...pos.map(po => ({ date: poDateVal(po), particulars: `PO ${po.poNumber ?? po.id.slice(0, 6)}${po.notes ? ' — ' + po.notes : ''}`, debit: poAmount(po), credit: 0 })),
       ...invoices.map(inv => ({ date: (inv.invoiceDate ?? inv.createdAt) as any, particulars: `Invoice ${inv.supplierInvoiceNumber || inv.internalPurchaseId || inv.id.slice(0, 6)}`, debit: Number(inv.netAmount) || 0, credit: 0 })),
       ...payments.map(p => ({ date: pmtEffectiveDate(p) as any, particulars: `Payment · ${pmtMode(p)}${pmtRef(p) ? ' ' + pmtRef(p) : ''}${p.linkedInvoiceNumber ? ' → ' + p.linkedInvoiceNumber : ''}`, debit: 0, credit: Number(p.amount) || 0 })),
+      // A debit note lowers what we owe, so it sits on the credit side with the payments.
+      ...debitNotes.map(n => ({ date: dnDateVal(n), particulars: `Debit Note ${n.noteNumber ?? ''}${n.noteKind === 'goods' ? ' (goods returned)' : ''}${n.purchaseInvoiceNumber ? ' → ' + n.purchaseInvoiceNumber : ''}`, debit: 0, credit: dnAmount(n) })),
     ].sort((a, b) => sortVal(a.date) - sortVal(b.date));
     let bal = 0;
     return entries.map(e => { bal += e.debit - e.credit; return { ...e, balance: bal }; });
-  }, [pos, invoices, payments]);
+  }, [pos, invoices, payments, debitNotes]);
 
   const displayedStatementRows = useMemo(
     () => stmtDir === 'desc' ? [...statementRows].reverse() : statementRows,
@@ -865,6 +898,7 @@ export default function SupplierLedgerDetailPage() {
       `Party: ${supplier.name}\n` +
       `Total Invoiced: Rs. ${(supplier.totalInvoiced ?? 0).toLocaleString('en-IN')}\n` +
       `Total Paid: Rs. ${(supplier.totalPaid ?? 0).toLocaleString('en-IN')}\n` +
+      ((supplier.totalDebitNotes ?? 0) > 0 ? `Debit Notes: Rs. ${(supplier.totalDebitNotes ?? 0).toLocaleString('en-IN')}\n` : '') +
       `Outstanding: Rs. ${supplier.outstandingBalance.toLocaleString('en-IN')}\n\n` +
       `Please find the statement PDF attached (just downloaded).`
     );
@@ -899,7 +933,7 @@ export default function SupplierLedgerDetailPage() {
         <tbody>${rowsHtml}</tbody>
         <tfoot><tr><td colspan="2">Totals</td>
           <td style="text-align:right">${(supplier.totalInvoiced ?? 0).toLocaleString('en-IN')}</td>
-          <td style="text-align:right">${(supplier.totalPaid ?? 0).toLocaleString('en-IN')}</td>
+          <td style="text-align:right">${((supplier.totalPaid ?? 0) + (supplier.totalDebitNotes ?? 0)).toLocaleString('en-IN')}</td>
           <td style="text-align:right">${supplier.outstandingBalance.toLocaleString('en-IN')}</td></tr></tfoot>
       </table>
       <div class="totals">Outstanding payable: <strong>₹${supplier.outstandingBalance.toLocaleString('en-IN')}</strong></div>
@@ -991,10 +1025,12 @@ export default function SupplierLedgerDetailPage() {
       </div>
 
       {/* Outstanding strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${(supplier.totalDebitNotes ?? 0) > 0 ? 4 : 3}, 1fr)`, gap: '1rem' }}>
         {[
           { label: 'Total Invoiced', value: supplier.totalInvoiced ?? 0, color: '#ff9800' },
           { label: 'Total Paid', value: supplier.totalPaid ?? 0, color: 'var(--primary-light)' },
+          // Shown only once a debit note exists: Outstanding = Invoiced − Paid − Debit Notes.
+          ...((supplier.totalDebitNotes ?? 0) > 0 ? [{ label: tr('debitNote.tile'), value: supplier.totalDebitNotes ?? 0, color: '#3b82f6' }] : []),
           { label: 'Outstanding', value: supplier.outstandingBalance, color: supplier.outstandingBalance > 0 ? '#ff4d4f' : 'var(--primary-light)' },
         ].map(s => (
           <div key={s.label} className="glass-panel" style={{ borderRadius: '12px', padding: '1rem 1.25rem', borderTop: `3px solid ${s.color}` }}>
@@ -1100,6 +1136,7 @@ export default function SupplierLedgerDetailPage() {
           { key: 'purchaseOrders', label: 'Purchase Orders', icon: <Package size={15} />, count: pos.length },
           { key: 'payments', label: 'Payments Made', icon: <CreditCard size={15} />, count: payments.length },
           { key: 'invoices', label: 'Supplier Invoices', icon: <Receipt size={15} />, count: invoices.length },
+          { key: 'debitNotes', label: tr('debitNote.tab'), icon: <FileMinus size={15} />, count: debitNotes.length },
           { key: 'priceList', label: 'Price List', icon: <Tag size={15} />, count: priceList.length },
           { key: 'reminders', label: 'Payment Reminders', icon: <Bell size={15} />, count: reminders.length },
           { key: 'tasks', label: 'Follow-up Tasks', icon: <CheckSquare size={15} />, count: tasks.filter(t => t.status !== 'done').length },
@@ -1413,6 +1450,24 @@ export default function SupplierLedgerDetailPage() {
       )}
 
       {/* Price List */}
+      {/* Debit Notes (purchase returns / supplier credit notes) */}
+      {activeTab === 'debitNotes' && card(
+        <SupplierDebitNotesTab
+          supplierId={supplier.id}
+          supplierName={supplier.name}
+          outstandingBalance={supplier.outstandingBalance}
+          bills={invoices.map(inv => ({
+            id: inv.id,
+            number: inv.supplierInvoiceNumber || inv.internalPurchaseId || inv.id.slice(0, 6),
+            date: /^\d{4}-\d{2}-\d{2}$/.test(inv.invoiceDate ?? '') ? (inv.invoiceDate as string) : '',
+            amount: Number(inv.netAmount) || 0,
+          }))}
+          debitNotes={debitNotes}
+          readFailed={debitNotesFailed}
+          onChanged={() => load(true)}
+        />
+      )}
+
       {activeTab === 'priceList' && card(
         <div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>

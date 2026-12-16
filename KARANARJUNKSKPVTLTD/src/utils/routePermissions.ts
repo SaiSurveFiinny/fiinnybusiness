@@ -136,6 +136,7 @@ export const HASH_TAB_PERMISSIONS: RoutePermission[] = [
     { path: '/reports#sales',             appScreen: 'analytics', featurePerm: 'reports.sales.view' },
     { path: '/reports#financial',         appScreen: 'analytics', featurePerm: 'reports.financial.view' },
     { path: '/reports#gst',               appScreen: 'analytics', featurePerm: 'reports.gst.view' },
+    { path: '/reports#statement',         appScreen: 'analytics', featurePerm: 'reports.stock.view' },
 
     // /pos#<tab>  (POSPage)
     { path: '/pos#billing',               appScreen: 'pos', featurePerm: 'posBilling.billing.view' },

@@ -1,7 +1,8 @@
 import { billBalance } from '../utils/customerLedger';
 import { resolveBillAmount, salesReportDate, salesReportChannel, isLiveSalesOrder } from '../utils/salesReport';
 import { useState, useEffect, useMemo } from 'react';
-import { ShoppingCart, FileText, Loader2, Search, ExternalLink, RotateCcw, Download, SlidersHorizontal, Tag } from 'lucide-react';
+import { ShoppingCart, FileText, Loader2, Search, ExternalLink, RotateCcw, Download, SlidersHorizontal, Tag, FileMinus } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -18,6 +19,7 @@ import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
 import { logAudit } from '../utils/auditLog';
 import B2BReturnModal from '../components/B2BReturnModal';
+import B2BCreditNoteModal from '../components/B2BCreditNoteModal';
 
 type TypeFilter = 'all' | 'pos' | 'b2b';
 const isB2BRow = (o: { invoiceType?: string; orderNumber?: string }) => salesReportChannel(o) === 'sale_b2b' || String(o.orderNumber ?? '').startsWith('SO-');
@@ -107,6 +109,9 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
     // B2B GST invoice being returned (credit note). Same roles as the /returns
     // route and the Firestore `returns` rule: admin / analyst.
     const [b2bReturnInvoiceId, setB2bReturnInvoiceId] = useState<string | null>(null);
+    // Credit Note without a goods return (rate difference, discount…): same rows and roles as the B2B Return.
+    const [creditNoteInvoiceId, setCreditNoteInvoiceId] = useState<string | null>(null);
+    const { t } = useTranslation();
     const canReturnB2B = userRole === 'admin' || userRole === 'analyst';
     const filtersActive = hasActiveBillFilters(billFilters) || payFilter !== 'all' || typeFilter !== 'all';
 
@@ -386,6 +391,11 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
                                                         <RotateCcw size={13} /> Return
                                                     </button>
                                                 )}
+                                                {canReturnB2B && order.invoiceType === 'B2B_GST' && !order.deleted && order.status !== 'cancelled' && !!order.retailerId && (
+                                                    <button type="button" className="docm-row-btn" onClick={() => setCreditNoteInvoiceId(order.id)} title={t('creditNote.button_title')}>
+                                                        <FileMinus size={13} /> {t('creditNote.button')}
+                                                    </button>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>
@@ -397,6 +407,9 @@ export default function OrderHistoryPage({ fullWidth = false }: { fullWidth?: bo
             </div>
             {b2bReturnInvoiceId && (
                 <B2BReturnModal invoiceId={b2bReturnInvoiceId} onClose={() => setB2bReturnInvoiceId(null)} />
+            )}
+            {creditNoteInvoiceId && (
+                <B2BCreditNoteModal invoiceId={creditNoteInvoiceId} onClose={() => setCreditNoteInvoiceId(null)} />
             )}
         </div>
     );
