@@ -609,7 +609,7 @@ export interface StatementRow {
 
 export function generateSupplierStatementPDF(
     branding: InvoiceTemplateBranding,
-    supplier: SupplierLite & { totalInvoiced?: number; totalPaid?: number },
+    supplier: SupplierLite & { totalInvoiced?: number; totalPaid?: number; totalDebitNotes?: number },
     rows: StatementRow[],
     formatRowDate: (v: any) => string,
 ) {
@@ -670,15 +670,19 @@ export function generateSupplierStatementPDF(
     doc.setTextColor(0, 0, 0);
     doc.text(`Total Invoiced: Rs. ${(supplier.totalInvoiced ?? 0).toLocaleString('en-IN')}`, 14, finalY + 10);
     doc.text(`Total Paid: Rs. ${(supplier.totalPaid ?? 0).toLocaleString('en-IN')}`, 14, finalY + 16);
+    // Debit notes (purchase returns / supplier credit notes) get their own line only when there are any.
+    const debitNotes = supplier.totalDebitNotes ?? 0;
+    if (debitNotes > 0) doc.text(`Debit Notes: Rs. ${debitNotes.toLocaleString('en-IN')}`, 14, finalY + 22);
+    const outstandingY = finalY + (debitNotes > 0 ? 28 : 22);
     doc.setTextColor(supplier.outstandingBalance && supplier.outstandingBalance > 0 ? 220 : 40, supplier.outstandingBalance && supplier.outstandingBalance > 0 ? 60 : 167, supplier.outstandingBalance && supplier.outstandingBalance > 0 ? 60 : 69);
-    doc.text(`Outstanding Payable: Rs. ${(supplier.outstandingBalance ?? 0).toLocaleString('en-IN')}`, 14, finalY + 22);
+    doc.text(`Outstanding Payable: Rs. ${(supplier.outstandingBalance ?? 0).toLocaleString('en-IN')}`, 14, outstandingY);
 
     return doc;
 }
 
 export function downloadSupplierStatementPDF(
     branding: InvoiceTemplateBranding,
-    supplier: SupplierLite & { totalInvoiced?: number; totalPaid?: number },
+    supplier: SupplierLite & { totalInvoiced?: number; totalPaid?: number; totalDebitNotes?: number },
     rows: StatementRow[],
     formatRowDate: (v: any) => string,
 ) {

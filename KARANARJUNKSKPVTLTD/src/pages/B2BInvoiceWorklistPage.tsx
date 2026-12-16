@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import {
     FileText, Search, Loader2, ExternalLink, Printer,
     Receipt, IndianRupee, AlertCircle, Clock,
-    CheckSquare, X, Trash2, BadgeCheck, CalendarDays, Lock, Download, AlertTriangle, SlidersHorizontal,
+    CheckSquare, X, Trash2, BadgeCheck, CalendarDays, Lock, Download, AlertTriangle, SlidersHorizontal, RotateCcw, FileMinus,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { query, onSnapshot, orderBy, updateDoc, writeBatch, serverTimestamp, getDocs, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
@@ -13,6 +14,8 @@ import { logAudit } from '../utils/auditLog';
 import { useSalesFilter, fetchSalesOrdersByRetailerIds } from '../hooks/useSalesFilter';
 import { printB2BInvoice } from '../utils/printB2BInvoice';
 import BillExportFilters, { type PartyOption } from '../components/BillExportFilters';
+import B2BReturnModal from '../components/B2BReturnModal';
+import B2BCreditNoteModal from '../components/B2BCreditNoteModal';
 import {
     type BillFilterState, defaultBillFilters, hasActiveBillFilters, inPeriod, matchesGst, matchesParty,
     partyKey, normalizeGstin, gstinStatus, formatIsoDate, toIsoDate, periodLabel, periodSlug,
@@ -101,6 +104,12 @@ export default function B2BInvoiceWorklistPage() {
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [working, setWorking] = useState(false);
     const [showBulkDelete, setShowBulkDelete] = useState(false);
+    // Credit notes from the invoice list: goods coming back (the existing B2B Sales Return) or a credit with no goods.
+    // Same roles as the Return button in Order History, which not every plan includes.
+    const { t } = useTranslation();
+    const canCreditNote = userRole === 'admin' || userRole === 'analyst';
+    const [returnInvoiceId, setReturnInvoiceId] = useState<string | null>(null);
+    const [creditNoteInvoiceId, setCreditNoteInvoiceId] = useState<string | null>(null);
 
     const toggleSelect = (id: string) => setSelectedIds(prev => {
         const next = new Set(prev);
@@ -574,6 +583,16 @@ export default function B2BInvoiceWorklistPage() {
                                                         {isOrderLocked(o) ? <><Lock size={13} /> View</> : <><FileText size={13} /> Edit</>}
                                                     </button>
                                                 )}
+                                                {canCreditNote && o.invoiceType === 'B2B_GST' && !o.deleted && o.status !== 'cancelled' && !!o.retailerId && (
+                                                    <>
+                                                        <button type="button" className="docm-row-btn" data-tone="amber" onClick={() => setReturnInvoiceId(o.id)} title={t('creditNote.return_title')}>
+                                                            <RotateCcw size={13} /> {t('creditNote.return_button')}
+                                                        </button>
+                                                        <button type="button" className="docm-row-btn" onClick={() => setCreditNoteInvoiceId(o.id)} title={t('creditNote.button_title')}>
+                                                            <FileMinus size={13} /> {t('creditNote.button')}
+                                                        </button>
+                                                    </>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>
@@ -605,6 +624,8 @@ export default function B2BInvoiceWorklistPage() {
                     </div>
                 </div>
             )}
+            {returnInvoiceId && <B2BReturnModal invoiceId={returnInvoiceId} onClose={() => setReturnInvoiceId(null)} />}
+            {creditNoteInvoiceId && <B2BCreditNoteModal invoiceId={creditNoteInvoiceId} onClose={() => setCreditNoteInvoiceId(null)} />}
         </div>
     );
 }

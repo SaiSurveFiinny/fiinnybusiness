@@ -44,6 +44,7 @@ export const NAV_SECTIONS: NavSection[] = [
     { parent: '/reports', hash: 'sales',     label: 'Sales Report',     featurePerm: 'reports.sales.view' },
     { parent: '/reports', hash: 'financial', label: 'Financial Report', featurePerm: 'reports.financial.view' },
     { parent: '/reports', hash: 'gst',       label: 'GST Report',       featurePerm: 'reports.gst.view' },
+    { parent: '/reports', hash: 'statement', label: 'Stock Statement',  featurePerm: 'reports.stock.view', keywords: ['Tax-wise stock', 'Supplier-wise stock'] },
 
     // /worklist — WorklistPage
     { parent: '/worklist', hash: 'partners',      label: 'Partners',          featurePerm: 'worklist.partners.view' },

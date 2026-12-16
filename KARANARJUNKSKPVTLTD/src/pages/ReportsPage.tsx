@@ -1,20 +1,24 @@
 import { useEffect } from 'react';
-import { FileText, BarChart3, Package2, ReceiptText } from 'lucide-react';
+import { FileText, BarChart3, Package2, ReceiptText, Boxes } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { useHashTab } from '../hooks/useHashTab';
 import { useFeaturePermissions } from '../hooks/useFeaturePermissions';
 import FinancialReportsPage from './FinancialReportsPage';
 import GSTReportsPage from './GSTReportsPage';
 import StockReportPage from './StockReportPage';
 import SalesReportPage from './SalesReportPage';
+import StockStatementTab from '../components/StockStatementTab';
 
-type ReportTab = 'financial' | 'gst' | 'stock' | 'sales';
-const VALID_TABS: readonly ReportTab[] = ['financial', 'gst', 'stock', 'sales'];
+type ReportTab = 'financial' | 'gst' | 'stock' | 'sales' | 'statement';
+const VALID_TABS: readonly ReportTab[] = ['financial', 'gst', 'stock', 'sales', 'statement'];
 
-const TABS: { id: ReportTab; label: string; icon: React.ReactNode }[] = [
+const TABS: { id: ReportTab; label: string; labelKey?: string; icon: React.ReactNode }[] = [
     { id: 'stock',     label: 'Stock Report',      icon: <Package2 size={16} /> },
     { id: 'sales',     label: 'Sales Report',      icon: <ReceiptText size={16} /> },
     { id: 'financial', label: 'Financial Report', icon: <BarChart3 size={16} /> },
     { id: 'gst',       label: 'GST Report',       icon: <FileText size={16} /> },
+    // Stock on hand, tax-wise and supplier-wise. Added last so the tabs above keep their places.
+    { id: 'statement', label: 'Stock Statement',  labelKey: 'stock_statement.tab', icon: <Boxes size={16} /> },
 ];
 
 // Feature-permission id per sub-tab (Super Admin → Feature Permissions).
@@ -23,10 +27,12 @@ const TAB_PERM: Record<ReportTab, string> = {
     sales:     'reports.sales.view',
     financial: 'reports.financial.view',
     gst:       'reports.gst.view',
+    statement: 'reports.stock.view',
 };
 
 export default function ReportsPage() {
     const can = useFeaturePermissions();
+    const { t } = useTranslation();
     const [active, setActive] = useHashTab<ReportTab>(VALID_TABS, 'stock', 'fiinny-tab-reports', tab => can(TAB_PERM[tab]));
 
     // Sub-tab visibility is driven SOLELY by the Feature Matrix (single source of
@@ -80,7 +86,7 @@ export default function ReportsPage() {
                             onMouseLeave={e => { if (!isActive) (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-tertiary)'; }}
                         >
                             <span style={{ opacity: isActive ? 1 : 0.6, display: 'flex' }}>{tab.icon}</span>
-                            {tab.label}
+                            {tab.labelKey ? t(tab.labelKey) : tab.label}
                         </button>
                     );
                 })}
@@ -91,6 +97,7 @@ export default function ReportsPage() {
             {activeAllowed && active === 'gst'       && <GSTReportsPage />}
             {activeAllowed && active === 'stock'     && <StockReportPage />}
             {activeAllowed && active === 'sales'     && <SalesReportPage />}
+            {activeAllowed && active === 'statement' && <StockStatementTab />}
         </div>
     );
 }

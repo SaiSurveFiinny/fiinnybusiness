@@ -2,6 +2,9 @@
  * Recomputes a supplier's cached ledger totals (totalInvoiced/totalPaid/
  * outstandingBalance on suppliers/{id}) from the underlying purchaseOrders,
  * supplierInvoices and supplierPayments collections, and persists them.
+ * Debit notes to the supplier (supplierDebitNotes: purchase returns and
+ * value-only debits) come off the outstanding balance:
+ *   outstanding = invoiced − paid − debit notes
  *
  * This is the single source of truth for that aggregation — originally lived
  * only inside SupplierLedgerDetailPage's load(persist=true) path, which meant
@@ -16,7 +19,7 @@
  */
 import { getDoc, getDocs, updateDoc, query, where, serverTimestamp, Firestore } from 'firebase/firestore';
 import { getTenantCollection, getTenantDoc } from './tenantPath';
-import { poAmount, invAmount, pmtAmount } from './supplierAnalytics';
+import { poAmount, invAmount, pmtAmount, dnAmount } from './supplierAnalytics';
 
 export async function syncSupplierTotals(db: Firestore, tenantId: string, supplierId: string): Promise<void> {
     const supSnap = await getDoc(getTenantDoc(db, tenantId, 'suppliers', supplierId));
@@ -52,9 +55,25 @@ export async function syncSupplierTotals(db: Firestore, tenantId: string, suppli
     const invInvoiced = invSnap.docs.reduce((s, d) => s + invAmount(d.data()), 0);
     const totalInvoiced = poInvoiced + invInvoiced;
     const totalPaid = Array.from(pmtDocsMap.values()).reduce((s, d) => s + pmtAmount(d), 0);
-    const outstandingBalance = totalInvoiced - totalPaid;
+    const totalDebitNotes = await supplierDebitNoteTotal(db, tenantId, supplierId);
+    const outstandingBalance = totalInvoiced - totalPaid - totalDebitNotes;
 
     await updateDoc(getTenantDoc(db, tenantId, 'suppliers', supplierId), {
-        totalInvoiced, totalPaid, outstandingBalance, updatedAt: serverTimestamp(),
+        totalInvoiced, totalPaid, totalDebitNotes, outstandingBalance, updatedAt: serverTimestamp(),
     });
+}
+
+/**
+ * Total of the supplier's debit notes. Read on its own and never fatal: where
+ * the debit notes cannot be read (a role or ruleset without access), the
+ * ledger totals are still refreshed, exactly as they were before debit notes.
+ */
+export async function supplierDebitNoteTotal(db: Firestore, tenantId: string, supplierId: string): Promise<number> {
+    try {
+        const snap = await getDocs(query(getTenantCollection(db, tenantId, 'supplierDebitNotes'), where('supplierId', '==', supplierId)));
+        return snap.docs.reduce((s, d) => s + dnAmount(d.data()), 0);
+    } catch (err) {
+        console.warn('Supplier debit notes not readable; outstanding left without them:', err);
+        return 0;
+    }
 }

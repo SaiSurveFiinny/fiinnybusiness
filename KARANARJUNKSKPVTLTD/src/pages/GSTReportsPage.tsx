@@ -6,6 +6,10 @@ import { erpDateKey } from '../utils/dateRanges';
 import { isLiveSalesOrder, salesReportChannel, salesReportDate } from '../utils/salesReport';
 import { fmtINR, round2 } from '../utils/gstCalculator';
 import { FileText, Download, Loader2, Calendar, TrendingUp, AlertCircle, CheckCircle2, BarChart3, ChevronRight } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import GstRegisterTab from '../components/GstRegisterTab';
+import GstInvoiceZipButton from '../components/GstInvoiceZipButton';
+import { taxBillsInPeriod, type ZipRegisterBuilder } from '../utils/gstInvoiceZip';
 
 interface SalesOrder extends ReturnType<typeof gstInvoiceFigures> {
   id: string; invoiceDate: string; retailerName: string; buyerGstin: string;
@@ -20,7 +24,10 @@ export default function GSTReportsPage() {
   const today = new Date(erpDateKey() + 'T00:00:00Z');
   const [selectedYear, setSelectedYear] = useState(today.getUTCFullYear());
   const [selectedMonth, setSelectedMonth] = useState(today.getUTCMonth());
-  const [activeTab, setActiveTab] = useState<'gstr1'|'gstr3b'>('gstr1');
+  const { t } = useTranslation();
+  const [activeTab, setActiveTab] = useState<'gstr1'|'gstr3b'|'b2b'|'b2cs'>('gstr1');
+  // B2B and B2C Small are drawn by GstRegisterTab, with their own filters and exports.
+  const isRegisterTab = activeTab === 'b2b' || activeTab === 'b2cs';
   const { docs, loading, error } = useAnalyticsCollection(tenantId, 'salesOrders');
   const years = [today.getUTCFullYear(), today.getUTCFullYear()-1, today.getUTCFullYear()-2];
   const month = selectedYear + '-' + String(selectedMonth + 1).padStart(2, '0');
@@ -65,6 +72,17 @@ export default function GSTReportsPage() {
     a.download=`${activeTab.toUpperCase()}_${MONTHS[selectedMonth]}_${selectedYear}.csv`; a.click();
   };
 
+  // "Export PDFs (ZIP)" for GSTR-1 / GSTR-3B: every tax bill of the month as a PDF, with a sales register.
+  const periodLabel = `${MONTHS[selectedMonth]} ${selectedYear}`;
+  const monthBills = useMemo(
+    () => taxBillsInPeriod(docs.map(d => ({ id: d.id, data: d.data() })), `${month}-01`, `${month}-31`),
+    [docs, month],
+  );
+  const zipRegisters: ZipRegisterBuilder = async (bills, branding) => {
+    const { buildSummaryXlsx } = await import('../utils/caExport');
+    return [{ name: `Sales Register - ${periodLabel}.xlsx`, data: buildSummaryXlsx('pos', bills, branding, periodLabel) }];
+  };
+
   const card = { background:'var(--surface-raised)', border:'1px solid var(--surface-border)', borderRadius:'14px', padding:'1.5rem' };
   const tab = (a:boolean) => ({ padding:'0.6rem 1.5rem', borderRadius:'8px', border:'none', cursor:'pointer' as const, fontWeight:a?700:400, background:a?'var(--primary-light)':'transparent', color:a?'#fff':'var(--text-secondary)', font:'inherit', fontSize:'0.9rem' });
 
@@ -77,9 +95,12 @@ export default function GSTReportsPage() {
           </h1>
           <p style={{ color:'var(--text-secondary)', marginTop:'0.25rem' }}>GSTR-1 & GSTR-3B monthly reports for filing</p>
         </div>
-        <button onClick={exportCSV} disabled={loading || Boolean(error)} style={{ display:'flex', alignItems:'center', gap:'0.5rem', padding:'0.75rem 1.5rem', background:'var(--primary-light)', color:'#fff', border:'none', borderRadius:'10px', cursor:'pointer', fontWeight:600, font:'inherit' }}>
+        {!isRegisterTab && <div className="gstreg-head-actions"><button onClick={exportCSV} disabled={loading || Boolean(error)} style={{ display:'flex', alignItems:'center', gap:'0.5rem', padding:'0.75rem 1.5rem', background:'var(--primary-light)', color:'#fff', border:'none', borderRadius:'10px', cursor:'pointer', fontWeight:600, font:'inherit' }}>
           <Download size={17} /> Export CSV
         </button>
+          <GstInvoiceZipButton getBills={() => monthBills} count={monthBills.length} periodLabel={periodLabel}
+            fileBase={`GST Bills ${month}`} registers={zipRegisters} auditModule="B2B Invoice" disabled={loading || Boolean(error)} />
+        </div>}
       </div>
 
       <div style={{ ...card, marginBottom:'1.5rem', display:'flex', gap:'1rem', alignItems:'center', flexWrap:'wrap' }}>
@@ -93,6 +114,8 @@ export default function GSTReportsPage() {
         <div style={{ marginLeft:'auto', display:'flex', gap:'0.5rem' }}>
           <button style={tab(activeTab==='gstr1')} onClick={()=>setActiveTab('gstr1')}>GSTR-1</button>
           <button style={tab(activeTab==='gstr3b')} onClick={()=>setActiveTab('gstr3b')}>GSTR-3B</button>
+          <button style={tab(activeTab==='b2b')} onClick={()=>setActiveTab('b2b')}>{t('gst_reports.tab_b2b')}</button>
+          <button style={tab(activeTab==='b2cs')} onClick={()=>setActiveTab('b2cs')}>{t('gst_reports.tab_b2cs')}</button>
         </div>
       </div>
 
@@ -101,6 +124,8 @@ export default function GSTReportsPage() {
           <Loader2 className="animate-spin" style={{ margin:'0 auto 1rem' }} size={36} />
           <p>Loading invoice data...</p>
         </div>
+      ) : isRegisterTab ? (
+        <GstRegisterTab kind={activeTab} tenantId={tenantId} salesDocs={docs} year={selectedYear} monthIndex={selectedMonth} />
       ) : (
         <>
           {orders.some(o => o.missingTax) && <p role="status">

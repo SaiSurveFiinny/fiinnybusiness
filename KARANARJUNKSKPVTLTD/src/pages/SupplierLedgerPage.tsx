@@ -19,6 +19,7 @@ import {
 } from '../utils/billFilters';
 import { purchaseFigures, purchaseBillIso } from '../utils/billFigures';
 import { allocateSupplierPayments, type BillPaidInfo } from '../utils/supplierBillPayments';
+import type { SupplierDebitNote } from '../utils/supplierDebitNote';
 import type { PaymentFilter } from '../components/BillExportFilters';
 import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
@@ -167,12 +168,19 @@ export default function SupplierLedgerPage() {
     Promise.all([
       getDocs(getTenantCollection(db, tenantId, 'purchaseOrders')),
       getDocs(getTenantCollection(db, tenantId, 'supplierPayments')),
-    ]).then(([poSnap, pmSnap]) => {
+      // A debit note settles the bill it is against, like a payment linked to it.
+      // Never fatal: without them the paid status is worked out as before.
+      getDocs(getTenantCollection(db, tenantId, 'supplierDebitNotes')).catch(() => null),
+    ]).then(([poSnap, pmSnap, dnSnap]) => {
       if (cancelled) return;
+      const debitNotes = (dnSnap?.docs ?? []).map(d => {
+        const n = d.data() as SupplierDebitNote;
+        return { id: d.id, supplierId: n.supplierId, supplierName: n.supplierName, amount: n.totalAmount ?? 0, deleted: n.deleted, linkedInvoiceId: n.purchaseInvoiceId ?? null, linkedInvoiceType: 'invoice' as const };
+      });
       setBillPaid(allocateSupplierPayments({
         suppliers,
         purchaseOrders: poSnap.docs.map(d => ({ id: d.id, ...d.data() })),
-        payments: pmSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+        payments: [...pmSnap.docs.map(d => ({ id: d.id, ...d.data() })), ...debitNotes],
         invoices: allInvoices,
       }));
     }).catch(e => console.error('Bill paid-status load failed', e));

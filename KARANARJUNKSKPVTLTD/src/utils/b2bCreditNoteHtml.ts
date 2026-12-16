@@ -7,6 +7,8 @@
 import type { InvoiceTemplateBranding } from '../types/invoiceTemplate';
 
 export interface B2BCreditNoteDoc {
+    /** 'value' = credit note without a goods return (utils/b2bValueCreditNote.ts); absent on a Sales Return. */
+    noteKind?: string;
     returnNumber?: string;
     returnDate?: string;
     originalOrderNumber?: string;
@@ -33,6 +35,7 @@ export interface B2BCreditNoteDoc {
         returnQty?: number;
         unit?: string;
         taxable?: number;
+        tax?: number;
         amount?: number;
     }[];
 }
@@ -42,7 +45,18 @@ const money = (n: unknown) => (Number(n) || 0).toLocaleString('en-IN', { minimum
 
 export function renderB2BCreditNoteHtml(ret: B2BCreditNoteDoc, branding: Partial<InvoiceTemplateBranding> | null): string {
     const b = branding || {};
-    const rows = (ret.lineItems || []).map((li, i) => `
+    // A credit note without a goods return has no quantity or rate to show: it lists the credit per item.
+    const valueOnly = ret.noteKind === 'value';
+    const rows = valueOnly ? (ret.lineItems || []).map((li, i) => `
+        <tr>
+          <td class="c">${i + 1}</td>
+          <td>${esc(li.productName)}</td>
+          <td class="c">${esc(li.hsnCode || '')}</td>
+          <td class="c">${esc(li.gstPct ?? 0)}%</td>
+          <td class="r">${money(li.taxable)}</td>
+          <td class="r">${money(li.tax ?? (Number(li.amount) || 0) - (Number(li.taxable) || 0))}</td>
+          <td class="r">${money(li.amount)}</td>
+        </tr>`).join('') : (ret.lineItems || []).map((li, i) => `
         <tr>
           <td class="c">${i + 1}</td>
           <td>${esc(li.productName)}</td>
@@ -89,7 +103,7 @@ export function renderB2BCreditNoteHtml(ret: B2BCreditNoteDoc, branding: Partial
       <div class="lbl" style="margin-top:4px">Date</div><div>${esc(ret.returnDate)}</div>
     </div>
   </div>
-  <div class="title">CREDIT NOTE (SALES RETURN)</div>
+  <div class="title">${valueOnly ? 'CREDIT NOTE' : 'CREDIT NOTE (SALES RETURN)'}</div>
   <div class="meta">
     <div>
       <div class="lbl">Issued to</div>
@@ -107,7 +121,9 @@ export function renderB2BCreditNoteHtml(ret: B2BCreditNoteDoc, branding: Partial
   </div>
   <table>
     <thead><tr>
-      <th>#</th><th>Item</th><th>HSN</th><th>Batch</th><th>Qty</th><th>Rate (incl. GST)</th><th>GST</th><th>Taxable</th><th>Amount</th>
+      ${valueOnly
+        ? '<th>#</th><th>Item</th><th>HSN</th><th>GST %</th><th>Taxable</th><th>GST</th><th>Credit (incl. GST)</th>'
+        : '<th>#</th><th>Item</th><th>HSN</th><th>Batch</th><th>Qty</th><th>Rate (incl. GST)</th><th>GST</th><th>Taxable</th><th>Amount</th>'}
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>

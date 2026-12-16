@@ -833,3 +833,211 @@ select.input-field option {
 .os-total-amount { font-size: 1.75rem; font-weight: 800; color: var(--danger); }
 .os-total[data-cleared="true"] .os-total-amount { color: var(--success); }
 .os-total-note { margin-top: 0.4rem; font-size: 0.75rem; color: var(--text-secondary); }
+
+/* ── GST Report → B2B / B2C Small registers (components/GstRegisterTab.tsx) ──
+   Same look as the GSTR-1 tab of GSTReportsPage (cards, stat tiles, tables and
+   tax colours); the toolbar reuses the Sales Returns .sr-* controls. */
+.gstreg { display: flex; flex-direction: column; gap: 1.5rem; }
+
+.gstreg-card {
+  background: var(--surface-raised); border: 1px solid var(--surface-border);
+  border-radius: 14px; padding: 1.5rem;
+}
+/* GSTR-1 / GSTR-3B header: the page's own Export CSV button with Export PDFs (ZIP) beside it, same height. */
+.gstreg-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.gstreg-head-actions .sr-export-btn { height: auto; padding: 0.75rem 1.5rem; font-size: inherit; line-height: inherit; }
+.gstreg-toolbar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.gstreg-search { position: relative; flex: 1; min-width: 220px; max-width: 400px; }
+.gstreg-search-icon { position: absolute; left: 1rem; top: 50%; transform: translateY(-50%); color: var(--text-tertiary); pointer-events: none; }
+.gstreg-search .input-field { margin: 0; padding-left: 2.5rem; padding-right: 2.4rem; }
+.gstreg-count { color: var(--text-tertiary); font-size: 0.85rem; }
+.gstreg-filter-label {
+  font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-tertiary);
+}
+.gstreg-period { margin-left: auto; color: var(--text-secondary); font-size: 0.85rem; font-weight: 600; }
+
+.gstreg-loading { text-align: center; padding: 4rem; color: var(--text-secondary); }
+.gstreg-loading svg { display: block; margin: 0 auto 1rem; }
+.gstreg-spin { animation: gstregSpin 0.9s linear infinite; }
+@keyframes gstregSpin { to { transform: rotate(360deg); } }
+
+.gstreg-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 1rem; }
+.gstreg-stat {
+  --gstreg-tone: #6366f1;
+  background: var(--surface-raised); border: 1px solid var(--surface-border); border-left: 4px solid var(--gstreg-tone);
+  border-radius: 14px; padding: 1.25rem;
+}
+.gstreg-stat[data-tone="green"] { --gstreg-tone: #10b981; }
+.gstreg-stat[data-tone="amber"] { --gstreg-tone: #f59e0b; }
+.gstreg-stat[data-tone="blue"] { --gstreg-tone: #3b82f6; }
+.gstreg-stat[data-tone="red"] { --gstreg-tone: #ef4444; }
+.gstreg-stat-label {
+  display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; color: var(--gstreg-tone);
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+}
+.gstreg-stat-value { font-size: 1.25rem; font-weight: 800; }
+
+.gstreg-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0 0 1rem; font-size: 1rem; }
+.gstreg-heading-icon { color: var(--primary-light); flex-shrink: 0; }
+.gstreg-heading-icon[data-tone="green"] { color: #10b981; }
+.gstreg-heading-icon[data-tone="amber"] { color: #f59e0b; }
+.gstreg-heading-note { margin-left: auto; color: var(--text-tertiary); font-size: 0.8rem; font-weight: 400; }
+
+.gstreg-scroll { overflow-x: auto; }
+.gstreg-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+.gstreg-table thead tr, .gstreg-table tfoot tr { background: var(--surface-base); }
+.gstreg-table th {
+  padding: 0.65rem 0.85rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--surface-border);
+  color: var(--text-secondary); font-size: 0.75rem; font-weight: 700; text-transform: uppercase;
+}
+.gstreg-table td { padding: 0.65rem 0.85rem; border-bottom: 1px solid var(--surface-border); vertical-align: top; }
+.gstreg-table tfoot td { border-bottom: none; font-weight: 800; }
+.gstreg-table th.gstreg-num, .gstreg-table td.gstreg-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Second and later GST-rate rows of the same invoice: no rule above them. */
+.gstreg-table tr[data-continued="true"] td { border-bottom-color: transparent; }
+.gstreg-no { font-weight: 600; color: var(--primary-light); white-space: nowrap; }
+.gstreg-date { white-space: nowrap; }
+.gstreg-party { font-weight: 600; }
+.gstreg-gstin { font-family: monospace; font-size: 0.76rem; white-space: nowrap; }
+.gstreg-muted { color: var(--text-tertiary); }
+.gstreg-strong { font-weight: 700; }
+.gstreg-cgst, .gstreg-sgst { color: #f59e0b; }
+.gstreg-igst { color: #3b82f6; }
+.gstreg-tax { color: #ef4444; font-weight: 700; }
+
+.gstreg-badge {
+  display: inline-block; margin-left: 0.4rem; padding: 0.1rem 0.5rem; border-radius: 999px;
+  font-size: 0.68rem; font-weight: 700; white-space: nowrap; vertical-align: middle;
+  background: var(--surface-border); color: var(--text-secondary);
+}
+.gstreg-badge[data-kind="gst"] { background: #8b5cf622; color: #8b5cf6; }
+.gstreg-badge[data-kind="review"], .gstreg-badge[data-kind="warn"] { background: hsla(45, 93%, 47%, 0.16); color: #b45309; }
+.dark-theme .gstreg-badge[data-kind="review"], .dark-theme .gstreg-badge[data-kind="warn"] { color: #f59e0b; }
+
+.gstreg-empty { text-align: center; padding: 2rem; color: var(--text-secondary); }
+.gstreg-empty svg { display: block; margin: 0 auto 0.5rem; opacity: 0.4; }
+.gstreg-note { margin: 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.5; }
+.gstreg-net { margin: 1rem 0 0; color: var(--text-secondary); font-size: 0.88rem; }
+.gstreg-net strong { color: var(--text-primary); }
+.gstreg-alert {
+  padding: 1rem; border-radius: 10px; background: hsla(45, 93%, 47%, 0.08); border: 1px solid hsla(45, 93%, 47%, 0.2);
+  color: var(--text-secondary); font-size: 0.85rem; line-height: 1.5;
+}
+.gstreg-alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.gstreg-alert-head > span { flex: 1; min-width: 240px; }
+.gstreg-alert .gstreg-scroll { margin-top: 0.85rem; }
+.gstreg-link {
+  padding: 0; border: none; background: none; cursor: pointer; white-space: nowrap;
+  color: var(--primary-light); font-family: inherit; font-size: 0.85rem; font-weight: 700;
+}
+.gstreg-link:hover { text-decoration: underline; }
+.gstreg-link:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 2px; border-radius: 4px; }
+.gstreg-more { margin-top: 1rem; text-align: center; }
+
+/* ── Reports → Stock Statement (components/StockStatementTab.tsx) ──
+   Page heading like the GST Report's, and the fold-out list of groups. */
+.gstreg-page-head { display: flex; flex-direction: column; gap: 0.25rem; }
+.gstreg-title { display: flex; align-items: center; gap: 0.75rem; margin: 0; font-size: 2rem; }
+.gstreg-subtitle { margin: 0; color: var(--text-secondary); }
+.gstreg-groups { display: flex; flex-direction: column; gap: 0.6rem; }
+.gstreg-group { border: 1px solid var(--surface-border); border-radius: 10px; overflow: hidden; }
+.gstreg-group-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; width: 100%; padding: 0.75rem 1rem;
+  border: none; background: var(--surface-base); color: var(--text-primary);
+  font-family: inherit; font-size: 0.9rem; text-align: left; cursor: pointer;
+}
+.gstreg-group-head:hover { background: hsla(152, 60%, 40%, 0.08); }
+.gstreg-group-head:focus-visible { outline: 2px solid var(--primary-light); outline-offset: -2px; }
+.gstreg-group-head > svg { flex-shrink: 0; color: var(--text-tertiary); }
+.gstreg-group-name { font-weight: 700; }
+.gstreg-group-meta { color: var(--text-tertiary); font-size: 0.8rem; }
+.gstreg-group-value { margin-left: auto; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gstreg-group-body { padding: 0.25rem 0.5rem 0.75rem; }
+
+/* Lists inside another page's card (Supplier ledger → Debit Notes tab). */
+.gstreg-heading--flush { margin: 0; }
+.gstreg-note--spaced { margin: 0.75rem 0 1rem; }
+.gstreg-link--row { display: inline-flex; align-items: center; gap: 0.25rem; }
+.gstreg-badge--flush { margin-left: 0; }
+.gstreg-table td.gstreg-subrow { padding: 0.25rem 0.5rem 0.75rem 1.5rem; background: var(--surface-base); }
+
+/* ── Document entry modals: Credit Note without goods return
+   (components/B2BCreditNoteModal.tsx) and Debit Note to a supplier
+   (components/SupplierDebitNoteModal.tsx). Same look as B2BReturnModal. */
+.docm-backdrop {
+  position: fixed; inset: 0; z-index: 1000; display: flex; align-items: flex-start; justify-content: center;
+  padding: 2rem 1rem; overflow-y: auto; background: hsla(220, 30%, 4%, 0.72); backdrop-filter: blur(4px);
+}
+.docm-panel { width: 100%; max-width: 1100px; padding: 1.5rem; border-radius: 16px; }
+.docm-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1rem; }
+.docm-title { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-size: 1.25rem; }
+.docm-sub { margin: 0.25rem 0 0; color: var(--text-secondary); font-size: 0.9rem; }
+.docm-close { padding: 0; border: none; background: none; cursor: pointer; color: var(--text-tertiary); }
+.docm-state { padding: 2rem; text-align: center; color: var(--text-secondary); }
+.docm-state[data-tone="error"] { color: var(--danger, #ef4444); }
+.docm-state-icon { display: block; margin: 0 auto 0.75rem; opacity: 0.6; }
+.docm-boxes {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.75rem;
+  padding: 0.75rem 1rem; margin-bottom: 1rem; border-radius: 10px; background: var(--surface-raised);
+}
+.docm-box-label { font-size: 0.65rem; color: var(--text-tertiary); text-transform: uppercase; }
+.docm-box-value { font-weight: 700; }
+.docm-box-value[data-tone="amber"] { color: #f59e0b; }
+.docm-box-value[data-tone="green"] { color: #10b981; }
+.docm-box-value[data-tone="red"] { color: #ef4444; }
+.docm-spread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; font-size: 0.82rem; color: var(--text-secondary); }
+.docm-scroll { overflow-x: auto; margin-bottom: 1rem; }
+.docm-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; white-space: nowrap; }
+.docm-table th {
+  padding: 0.5rem; text-align: left; font-weight: 600; color: var(--text-secondary); border-bottom: 2px solid var(--surface-border);
+}
+.docm-table td { padding: 0.5rem; border-bottom: 1px solid var(--surface-border); }
+.docm-table .docm-num { text-align: right; }
+.docm-table .docm-center { text-align: center; }
+.docm-table tr[data-dim="true"] { opacity: 0.5; }
+.docm-item { min-width: 180px; white-space: normal; font-weight: 600; color: var(--text-primary); }
+.docm-muted { color: var(--text-tertiary); }
+.docm-strong { font-weight: 700; }
+.docm-input {
+  width: 110px; padding: 0.3rem 0.4rem; text-align: right; border: 1px solid var(--surface-border); border-radius: 6px;
+  background: var(--surface-raised); color: var(--text-primary); font-family: inherit; font-size: inherit;
+}
+.docm-input:disabled { opacity: 0.6; cursor: not-allowed; }
+.docm-input--narrow { width: 80px; }
+.docm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.docm-grid .input-field { margin: 0; }
+.docm-label { display: block; margin-bottom: 0.3rem; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
+.docm-hint { margin: 0 0 0.75rem; font-size: 0.8rem; line-height: 1.5; color: var(--text-tertiary); }
+.docm-warn { margin-top: 0.35rem; color: #f59e0b; font-weight: 600; }
+.docm-error { margin-top: 0.35rem; color: #ef4444; font-weight: 600; }
+.docm-foot {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem;
+  padding-top: 1rem; border-top: 1px solid var(--surface-border);
+}
+.docm-total-label { font-size: 0.8rem; color: var(--text-tertiary); }
+.docm-total { font-size: 1.6rem; font-weight: 800; color: var(--primary-light); }
+.docm-total-sub { font-size: 0.75rem; color: var(--text-tertiary); }
+.docm-submit {
+  display: flex; align-items: center; gap: 0.5rem; padding: 0.8rem 1.8rem; border: none; border-radius: 8px;
+  background: #1565C0; color: #fff; font-family: inherit; font-size: 0.95rem; font-weight: 700; cursor: pointer;
+}
+.docm-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+.docm-done { padding: 1.5rem; text-align: center; }
+.docm-done-icon { display: block; margin: 0 auto 0.75rem; color: #10b981; }
+.docm-done-title { margin: 0 0 0.4rem; }
+.docm-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem; margin-top: 1rem; }
+.docm-btn { display: flex; align-items: center; gap: 0.5rem; padding: 0.65rem 1.4rem; border-radius: 8px; font-weight: 700; cursor: pointer; }
+.docm-btn--primary { border: none; background: var(--primary); color: #fff; }
+.docm-btn--small { padding: 0.35rem 0.8rem; font-size: 0.8rem; }
+.docm-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* A row action that opens one of these modals from a list (Order History → Credit Note). */
+.docm-row-btn {
+  display: flex; align-items: center; gap: 0.25rem; padding: 0.3rem 0.7rem; border-radius: 8px;
+  border: 1px solid rgba(59, 130, 246, 0.3); background: rgba(59, 130, 246, 0.1); color: #3b82f6;
+  font-family: inherit; font-size: 0.8rem; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.docm-row-btn[data-tone="amber"] { border-color: rgba(245, 158, 11, 0.25); background: rgba(245, 158, 11, 0.1); color: #f59e0b; }
+
+@media (prefers-reduced-motion: reduce) {
+  .gstreg-spin { animation: none; }
+}
