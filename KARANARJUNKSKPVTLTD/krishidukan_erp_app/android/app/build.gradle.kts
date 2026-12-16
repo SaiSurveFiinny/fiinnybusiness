@@ -47,6 +47,7 @@ android {
         create("agrimass") {
             dimension = "brand"
             applicationId = "com.Agrimass.erp"
+            versionCode = maxOf(4, flutter.versionCode)
         }
     }
 
