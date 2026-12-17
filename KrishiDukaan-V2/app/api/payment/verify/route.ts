@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import Razorpay from 'razorpay';
+import { rzpKeyId, rzpKeySecret } from '../../../lib/razorpay-creds';
 import { markAttemptPaid } from '../../../lib/payment-attempts';
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 export async function POST(request: Request) {
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
     const body = razorpay_order_id + '|' + razorpay_payment_id;
 
     const expectedSignature = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET!)
+      .createHmac('sha256', rzpKeySecret)
       .update(body.toString())
       .digest('hex');
 

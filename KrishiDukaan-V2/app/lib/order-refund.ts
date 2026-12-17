@@ -1,8 +1,10 @@
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "./razorpay-creds";
 import { getAdminDb } from "./firebase-admin";
 import { netFor, refundBaseFor, type OrderLike } from "../dashboard/_lib/seller-earnings";
 import { reverseOrderSellerTransfer } from "./route-transfers";
 import { refundFields, type RazorpayRefundEntity } from "./refund-sync";
+import { rzpErrorMessage } from "./route-transfers";
 
 /**
  * Shared core for every refund path — admin's manual refund, a seller/admin
@@ -19,9 +21,9 @@ import { refundFields, type RazorpayRefundEntity } from "./refund-sync";
  * movement.
  */
 
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+const getRazorpay = () => new Razorpay({
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 export type RefundOutcome =
@@ -135,7 +137,7 @@ export async function refundOrder(params: {
     // claw back. Reversing 0 would error, so go straight to the refund.
     if (reverseAmount > 0) {
       try {
-        const reversal = (await razorpay.transfers.reverse(payment.transferId, {
+        const reversal = (await getRazorpay().transfers.reverse(payment.transferId, {
           amount: reverseAmount,
         } as never)) as { id: string };
         reversalId = reversal.id;
@@ -148,7 +150,7 @@ export async function refundOrder(params: {
           status: 502,
           error:
             "Could not reverse the seller transfer, so no refund was issued. " +
-            (e instanceof Error ? e.message : "Reversal failed.") +
+            rzpErrorMessage(e) +
             " Resolve this in the Razorpay Dashboard before retrying.",
         };
       }
@@ -159,9 +161,9 @@ export async function refundOrder(params: {
   let refundId: string;
   let refundEntity: RazorpayRefundEntity;
   try {
-    const refund = (await razorpay.payments.refund(payment.razorpayPaymentId, {
+    const refund = (await getRazorpay().payments.refund(payment.razorpayPaymentId, {
       amount: Math.round(refundAmount * 100),
-      notes: { orderId, reason },
+      notes: { orderId: orderId.slice(0, 512), reason: reason.slice(0, 512) },
     } as never)) as RazorpayRefundEntity & { id: string };
     refundId = refund.id;
     refundEntity = refund;
@@ -176,7 +178,7 @@ export async function refundOrder(params: {
         "The seller transfer was reversed but the customer refund failed" +
         (reversalId ? ` (reversal ${reversalId})` : "") +
         ": " +
-        (e instanceof Error ? e.message : "Refund failed.") +
+        rzpErrorMessage(e) +
         " Complete the refund in the Razorpay Dashboard.",
     };
   }

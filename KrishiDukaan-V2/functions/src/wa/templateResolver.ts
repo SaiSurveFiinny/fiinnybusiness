@@ -334,6 +334,38 @@ export function resolveTemplateComponents(
       ];
     }
 
+    case "order_refund_initiated":
+      // Sent to the CUSTOMER when a refund is successfully created.
+      // Hindi (hi). Verified against Meta template ID 1176601714704901 on 2026-12-11.
+      // Body:
+      //   {{1}} = customerName   — buyer's name as stored on the order
+      //   {{2}} = productSummary — first item name, "+N more" if multiple items
+      //   {{3}} = refundAmount   — integer rupees; ₹ symbol is baked into the template text
+      //   {{4}} = reason         — rejection/refund reason shown to the customer
+      // Footer: static "KrishiDukan" — no component needed.
+      return [body(p("customerName"), p("productSummary"), p("refundAmount"), p("reason"))];
+
+    case "order_rerouted_notice":
+      // Sent to the ORIGINAL SELLER when an admin reroutes their order.
+      // Hindi (hi). Verified against Meta template ID 1496868432573366 on 2026-12-11.
+      // Body:
+      //   {{1}} = sellerName    — original seller's business name (adminReassignment.fromSellerName)
+      //   {{2}} = productSummary — first item name, "+N more" if multiple items
+      //   {{3}} = orderDate      — original order placement date, DD/MM/YYYY IST
+      //   {{4}} = reason         — admin-supplied rerouting reason (adminReassignment.reason)
+      // Button: static URL "https://krishidukan.com/dashboard/orders" — no component needed.
+      return [body(p("sellerName"), p("productSummary"), p("orderDate"), p("reason"))];
+
+    case "cart_reminder":
+      // Sent to CUSTOMERS in the weekly cart-reminder campaign (Saturday 6pm IST).
+      // Hindi Marketing template. Verified against Meta template ID 1909065773470492 on 2026-12-11.
+      // Body:
+      //   {{1}} = customerName — customer's display name from users/{phone}
+      //   {{2}} = productName  — name of the oldest item in the cart (from products/{productId})
+      //   {{3}} = daysInCart   — integer: floor((now − cart.updatedAt) / DAY_MS)
+      // Button: static URL "https://krishidukan.com/cart" — no component needed.
+      return [body(p("customerName"), p("productName"), p("daysInCart"))];
+
     case "generic":
     default:
       // No template — caller must provide a plain-text message instead

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "../../../lib/razorpay-creds";
 import { recordFailureFromRazorpay, markAttemptPaid } from "../../../lib/payment-attempts";
 import { markPayoutsDueFromWebhook } from "../../../lib/payout-sync";
 import {
@@ -76,8 +77,8 @@ function verifySignature(rawBody: Buffer, signature: string | null): boolean {
 }
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
