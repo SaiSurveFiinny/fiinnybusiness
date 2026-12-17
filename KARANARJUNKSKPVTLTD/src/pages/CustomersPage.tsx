@@ -1,9 +1,7 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
+import { usePartnerPayments } from '../hooks/usePartnerPayments';
 import { useAuth } from '../contexts/AuthContext';
-import { getTenantCollection } from '../utils/tenantPath';
 import { Users, Search, Phone, MapPin, ArrowUpDown, UserPlus, Store, ShoppingBag } from 'lucide-react';
 
 import { useCustomerBooks } from '../hooks/useCustomerBooks';
@@ -39,29 +37,15 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
 
     const { customers: all, books, unassignedDue, unassigned, loading: booksLoading, error } = useCustomerBooks(tenantId);
     const customers = useMemo(() => userRole === 'shopkeeper' ? all.filter(c => c.channel === 'pos') : all, [all, userRole]);
-    const [payments, setPayments] = useState(new Map<string, number>());
-    const [paymentError, setPaymentError] = useState(false);
     const [search, setSearch]       = useState('');
     const [districtFilter, setDistrictFilter] = useState('');
     const [typeFilter, setTypeFilter] = useState<'all' | 'pos' | 'b2b'>('all');
     const [sortKey, setSortKey]     = useState<SortKey>('lastOrder');
     const [sortDir, setSortDir]     = useState<'asc' | 'desc'>('desc');
 
-    // Keep subscriptions stable when a customer's contact details change.
-    const partners = JSON.stringify(customers.filter(c => c.channel !== 'pos').map(c => c.id));
-    useEffect(() => {
-        setPayments(new Map());
-        setPaymentError(false);
-        if (!tenantId) return;
-        const ids: string[] = JSON.parse(partners);
-        const stop = ids.map(id => onSnapshot(getTenantCollection(db, tenantId, 'retailers', id, 'payments'), snap => {
-            const paid = snap.docs.reduce((sum, d) => sum + (Number(d.data().amount) || 0), 0);
-            setPayments(prev => new Map(prev).set(id, paid));
-        }, () => setPaymentError(true)));
-        return () => stop.forEach(unsubscribe => unsubscribe());
-    }, [tenantId, partners]);
-
-    const loading = booksLoading || customers.some(c => c.channel !== 'pos' && !payments.has(c.id));
+    const { payments, paymentError, paymentsLoading } = usePartnerPayments(tenantId,
+        customers.filter(c => c.channel !== 'pos').map(c => c.id));
+    const loading = booksLoading || paymentsLoading;
     const liveFinancials = useMemo(() => {
         const result = new Map(books);
         for (const [id, paid] of payments) {

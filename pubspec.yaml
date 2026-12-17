@@ -1,7 +1,7 @@
 name: lifemap
 description: A premium personal finance & social app (2025)
 publish_to: "none"
-version: 1.0.8+8692
+version: 1.0.9+8695
 
 environment:
   sdk: ">=3.2.0 <4.0.0"
@@ -100,6 +100,8 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  config:
+    enable-swift-package-manager: false
   assets:
     - assets/images/
     - assets/presets/

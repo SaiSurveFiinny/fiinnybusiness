@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "../../../lib/razorpay-creds";
 import { requireAdmin } from "../../../lib/admin-auth";
 import { recordFailureFromRazorpay } from "../../../lib/payment-attempts";
 
@@ -23,8 +24,8 @@ import { recordFailureFromRazorpay } from "../../../lib/payment-attempts";
  */
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 const PAGE_SIZE = 100;

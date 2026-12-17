@@ -1,3 +1,4 @@
+import { resolveSalesBill } from '../utils/salesReport';
 import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { getDocs, getDoc, doc, query, where, collection } from 'firebase/firestore';
@@ -302,10 +303,12 @@ export default function TeamPerformancePage() {
         const retailerInvoiced: Record<string, number> = {};
         soSnap.docs.forEach(d => {
           const so = d.data();
-          const invDate: string = so.invoiceDate || '';
+          const bill = resolveSalesBill(d.id, so);
+          if (!bill) return;
+          const invDate = bill.date;
           if (invDate.startsWith(selectedMonth)) {
             const rid: string = so.retailerId ?? '';
-            if (rid) retailerInvoiced[rid] = (retailerInvoiced[rid] || 0) + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
+            if (rid) retailerInvoiced[rid] = (retailerInvoiced[rid] || 0) + bill.netSales;
           }
         });
 

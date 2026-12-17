@@ -16,7 +16,7 @@ import { getUsers } from "../../_lib/admin-data";
 import { fetchActiveSubscriptions, fetchSellers, fetchUsersByRoles } from "../../_lib/admin-queries";
 import { getDocsByIds, getDocsWhereIn } from "../../../lib/firestore-by-ids";
 import { subscriptionPlanLabel } from "../../../lib/pricing";
-import { collection, doc, getDocs, query, where, serverTimestamp, writeBatch } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, writeBatch } from "firebase/firestore";
 import {
   cleanPhoneBatch, rejectReasonLabel, type PhoneCleanupResult,
 } from "../../../lib/wa/phone-cleanup";
@@ -60,7 +60,8 @@ type TemplateId =
   | "navratri_offer_paid"
   | "yearly_offer_past_subscribers"
   | "first_offer_never_subscribed"
-  | "reel_promo_hindi";
+  | "reel_promo_hindi"
+  | "manual_refund_notification";
 
 /**
  * Cost of a single delivered WhatsApp Marketing message, in INR. Defined once
@@ -123,6 +124,11 @@ const TEMPLATES: { id: TemplateId; label: string; description: string; abandoned
     id: "first_offer_never_subscribed",
     label: "First Offer — Never Subscribed (Marketing)",
     description: "Offer to retailer/manufacturer accounts that have never subscribed. Video + FIRST90 copy-code button. Marketing — billed per message.",
+  },
+  {
+    id: "manual_refund_notification",
+    label: "Manual Refund Notification",
+    description: "Send the refund-initiated WhatsApp message to a customer after completing their refund manually in the Razorpay Dashboard. Does NOT process a refund.",
   },
   // ── Abandoned campaigns — kept for reference, pinned to the bottom of the list ──
   {
@@ -5352,6 +5358,480 @@ function MarketingOfferFlow({ template }: { template: CampaignTemplateId }) {
   );
 }
 
+// ─── Manual Refund Notification flow ─────────────────────────────────────────
+
+type MrnStep = "select" | "compose" | "confirm" | "done";
+
+interface MrnOrder {
+  id: string;
+  buyerName: string;
+  buyerPhone: string;
+  productSummary: string;
+  grandTotal: number;
+  status: string;
+}
+
+function orderToMrn(id: string, data: Record<string, any>): MrnOrder {
+  const items: any[] = Array.isArray(data.items) ? data.items : [];
+  const firstName = items[0]?.name || items[0]?.productName || items[0]?.title || "";
+  const extra = items.length > 1 ? ` +${items.length - 1} more` : "";
+  return {
+    id,
+    buyerName: String(data.buyerName || data.customerName || data.customer?.name || ""),
+    buyerPhone: String(data.buyerPhone || data.customerPhone || data.customer?.phone || "").replace(/\D/g, "").slice(-10),
+    productSummary: firstName ? firstName + extra : "Order",
+    grandTotal: Number(data.grandTotal ?? data.total ?? 0),
+    status: String(data.status ?? ""),
+  };
+}
+
+function ManualRefundNotificationFlow() {
+  const [step, setStep] = useState<MrnStep>("select");
+  const [ordersList, setOrdersList] = useState<MrnOrder[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState("");
+  const [order, setOrder] = useState<MrnOrder | null>(null);
+
+  const [customerName, setCustomerName] = useState("");
+  const [productSummaryVal, setProductSummaryVal] = useState("");
+  const [refundAmount, setRefundAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [messagePreview, setMessagePreview] = useState("");
+  const [previewEdited, setPreviewEdited] = useState(false);
+
+  const [confirmed, setConfirmed] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [notifId, setNotifId] = useState<string | null>(null);
+
+  const loadOrders = useCallback(async () => {
+    setLoadingOrders(true);
+    setLoadError(null);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, "orders"),
+          where("status", "in", ["placed", "rejected"]),
+          limit(100),
+        ),
+      );
+      const rows = snap.docs
+        .map((d) => orderToMrn(d.id, d.data()))
+        .sort((a, b) => {
+          // placed first, then rejected; within each group sort by id desc
+          if (a.status !== b.status) return a.status === "placed" ? -1 : 1;
+          return b.id.localeCompare(a.id);
+        });
+      setOrdersList(rows);
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "Failed to load orders.");
+    } finally {
+      setLoadingOrders(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadOrders(); }, [loadOrders]);
+
+  const buildPreview = useCallback(
+    (name: string, product: string, amount: string, rsn: string) =>
+      `नमस्ते ${name || "___"},\n\nआपके "${product || "___"}" ऑर्डर के लिए ₹${amount || "___"} का रिफंड शुरू कर दिया गया है।${rsn ? `\n\nकारण: ${rsn}` : ""}\n\nरिफंड 5–7 कार्यदिवसों में आपके खाते में वापस आ जाएगा।\n\n— KrishiDukan`,
+    [],
+  );
+
+  const handleSelect = (id: string) => {
+    setSelectedId(id);
+    const o = ordersList.find((r) => r.id === id) ?? null;
+    if (!o) return;
+    setOrder(o);
+    setCustomerName(o.buyerName);
+    setProductSummaryVal(o.productSummary);
+    setRefundAmount(o.grandTotal > 0 ? String(Math.round(o.grandTotal)) : "");
+    setPreviewEdited(false);
+    setMessagePreview(buildPreview(o.buyerName, o.productSummary,
+      o.grandTotal > 0 ? String(Math.round(o.grandTotal)) : "", ""));
+  };
+
+  // Keep preview in sync with variables unless admin has manually edited it
+  useEffect(() => {
+    if (!previewEdited) {
+      setMessagePreview(buildPreview(customerName, productSummaryVal, refundAmount, reason));
+    }
+  }, [customerName, productSummaryVal, refundAmount, reason, previewEdited, buildPreview]);
+
+  const handleSend = async () => {
+    if (!order || !confirmed) return;
+    const amount = parseInt(refundAmount, 10);
+    const phone = toE164(order.buyerPhone);
+    if (!phone || phone.length < 12) { setSendError("This order has no valid buyer phone."); return; }
+    if (isNaN(amount) || amount <= 0) { setSendError("Enter a valid refund amount."); return; }
+
+    setSending(true);
+    setSendError(null);
+    try {
+      const waRef = collection(db, "waNotifications");
+      const newDocRef = doc(waRef);
+      const batch = writeBatch(db);
+      batch.set(newDocRef, {
+        phone,
+        message: messagePreview.trim() || `Refund of ₹${amount} initiated for your order.`,
+        template: "order_refund_initiated",
+        payload: {
+          customerName: customerName.trim() || "Customer",
+          productSummary: productSummaryVal.trim() || "your order",
+          refundAmount: String(amount),
+          reason: reason.trim(),
+        },
+        source: {
+          event: "admin_manual_refund_notification",
+          entityType: "order",
+          entityId: order.id,
+        },
+        status: "pending",
+        type: "order",
+        metaMessageId: null,
+        createdAt: serverTimestamp(),
+        sentAt: null,
+        deliveredAt: null,
+        readAt: null,
+        failedAt: null,
+        retryCount: 0,
+        maxRetries: 3,
+        lastError: null,
+      });
+      await batch.commit();
+      setNotifId(newDocRef.id);
+      setStep("done");
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Failed to queue notification.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleReset = () => {
+    setStep("select");
+    setSelectedId("");
+    setOrder(null);
+    setCustomerName("");
+    setProductSummaryVal("");
+    setRefundAmount("");
+    setReason("");
+    setConfirmed(false);
+    setSendError(null);
+    setNotifId(null);
+    setMessagePreview("");
+    setPreviewEdited(false);
+    void loadOrders();
+  };
+
+  if (step === "done") {
+    return (
+      <div className="space-y-4 max-w-lg">
+        <div className="rounded-xl border border-green-200 bg-green-50 px-5 py-5 space-y-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle className="w-5 h-5 text-green-600 shrink-0" />
+            <p className="text-sm font-bold text-green-800">Notification queued</p>
+          </div>
+          <p className="text-sm text-green-700">
+            The <span className="font-mono text-xs">order_refund_initiated</span> message has been queued for{" "}
+            <span className="font-semibold">{order?.buyerName || order?.buyerPhone}</span>.
+            It will be delivered via WhatsApp within seconds.
+          </p>
+          {notifId && <p className="text-xs text-green-600 font-mono">ID: {notifId}</p>}
+        </div>
+        <button onClick={handleReset} className="px-4 py-2.5 border border-gray-300 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-50 transition-colors">
+          Send Another
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 max-w-lg">
+      {/* ── Select step ───────────────────────────────────────────────────────── */}
+      {step === "select" && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+            This <strong>only sends a WhatsApp message</strong> to the customer — it does not process any refund.
+            Use this after completing the refund manually in the Razorpay Dashboard.
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-sm font-medium text-gray-700">
+                Select Order
+              </label>
+              <button
+                onClick={() => void loadOrders()}
+                disabled={loadingOrders}
+                className="flex items-center gap-1 text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
+              >
+                <RefreshCw className={cn("w-3 h-3", loadingOrders && "animate-spin")} />
+                Refresh
+              </button>
+            </div>
+
+            {loadingOrders ? (
+              <div className="flex items-center gap-2 border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-gray-400">
+                <Loader2 className="w-4 h-4 animate-spin" /> Loading orders…
+              </div>
+            ) : loadError ? (
+              <p className="flex items-center gap-1 text-xs text-red-600">
+                <XCircle className="w-3.5 h-3.5 shrink-0" /> {loadError}
+              </p>
+            ) : ordersList.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-300 px-4 py-6 text-center text-sm text-gray-400">
+                No placed or rejected orders found.
+              </div>
+            ) : (
+              <div className="relative">
+                <select
+                  value={selectedId}
+                  onChange={(e) => handleSelect(e.target.value)}
+                  className="w-full appearance-none border border-gray-300 rounded-xl pl-4 pr-9 py-2.5 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
+                >
+                  <option value="">— Choose an order —</option>
+                  {ordersList.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      [{o.status.toUpperCase()}] {o.id}
+                      {o.buyerName ? ` · ${o.buyerName}` : ""}
+                      {o.grandTotal > 0 ? ` · ₹${Math.round(o.grandTotal)}` : ""}
+                      {o.productSummary !== "Order" ? ` · ${o.productSummary}` : ""}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              </div>
+            )}
+
+            {/* Selected order preview card */}
+            {order && selectedId && (
+              <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className={cn(
+                    "text-xs px-2 py-0.5 rounded-full font-semibold capitalize",
+                    order.status === "placed" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700",
+                  )}>
+                    {order.status}
+                  </span>
+                  <span className="text-xs font-mono text-gray-700">{order.id}</span>
+                </div>
+                <p className="text-sm font-semibold text-gray-800">
+                  {order.buyerName || <span className="italic text-gray-400">No name on record</span>}
+                </p>
+                <p className="text-xs text-gray-500">
+                  <span className="font-mono">{order.buyerPhone || "—"}</span>
+                  {order.productSummary !== "Order" && <span> · {order.productSummary}</span>}
+                  {order.grandTotal > 0 && <span> · ₹{Math.round(order.grandTotal)}</span>}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <button
+            onClick={() => { setConfirmed(false); setStep("compose"); }}
+            disabled={!selectedId || !order}
+            className="flex items-center gap-2 px-5 py-2.5 bg-primary text-white rounded-xl text-sm font-semibold hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            Continue
+          </button>
+        </div>
+      )}
+
+      {/* ── Compose step ─────────────────────────────────────────────────────── */}
+      {step === "compose" && order && (
+        <div className="space-y-5">
+          {/* Order card */}
+          <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Selected Order</p>
+              <button onClick={() => setStep("select")} className="text-xs text-primary hover:underline">Change</button>
+            </div>
+            <p className="text-sm font-semibold text-gray-800 font-mono">{order.id}</p>
+            <p className="text-xs text-gray-500">
+              {order.buyerName && <span>{order.buyerName} · </span>}
+              <span className="font-mono">{order.buyerPhone}</span>
+              {order.status && (
+                <span className={cn(
+                  "ml-2 font-medium capitalize",
+                  order.status === "placed" || order.status === "accepted" ? "text-amber-600" : "text-gray-500",
+                )}>
+                  · {order.status}
+                </span>
+              )}
+            </p>
+          </div>
+
+          {/* Editable variables */}
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">
+                Customer Name <span className="text-gray-400 font-normal">— template variable 1</span>
+              </label>
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">
+                Product Summary <span className="text-gray-400 font-normal">— template variable 2</span>
+              </label>
+              <input
+                type="text"
+                value={productSummaryVal}
+                onChange={(e) => setProductSummaryVal(e.target.value)}
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">
+                Refund Amount (₹) <span className="text-gray-400 font-normal">— template variable 3, integer rupees</span>
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={refundAmount}
+                onChange={(e) => setRefundAmount(e.target.value)}
+                placeholder="Enter amount in rupees"
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary placeholder:text-gray-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">
+                Reason <span className="text-gray-400 font-normal">— template variable 4, shown to customer</span>
+              </label>
+              <input
+                type="text"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="e.g. Out of stock, Item not available"
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary placeholder:text-gray-400"
+              />
+            </div>
+
+            {/* Message preview — editable; auto-rebuilt from variables unless manually changed */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-gray-600">
+                  WhatsApp Message Preview
+                  <span className="text-gray-400 font-normal ml-1">— editable, stored with notification</span>
+                </label>
+                {previewEdited && (
+                  <button
+                    type="button"
+                    onClick={() => { setPreviewEdited(false); setMessagePreview(buildPreview(customerName, productSummaryVal, refundAmount, reason)); }}
+                    className="text-xs text-primary hover:underline"
+                  >
+                    Regenerate
+                  </button>
+                )}
+              </div>
+              <textarea
+                value={messagePreview}
+                onChange={(e) => { setPreviewEdited(true); setMessagePreview(e.target.value); }}
+                rows={5}
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-gray-800 font-sans resize-none focus:outline-none focus:ring-2 focus:ring-primary placeholder:text-gray-400"
+                placeholder="Message preview will appear here…"
+              />
+              <p className="text-[10px] text-gray-400 mt-1">
+                Actual WhatsApp text is the approved Hindi template on Meta — this is the human-readable note stored with the notification.
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={() => { setConfirmed(false); setStep("confirm"); }}
+            disabled={!customerName.trim() || !productSummaryVal.trim() || !refundAmount || Number(refundAmount) <= 0}
+            className="flex items-center gap-2 px-5 py-2.5 bg-primary text-white rounded-xl text-sm font-semibold hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            <Send className="w-4 h-4" />
+            Review &amp; Send
+          </button>
+        </div>
+      )}
+
+      {/* ── Confirm step ─────────────────────────────────────────────────────── */}
+      {step === "confirm" && order && (
+        <div className="space-y-5">
+          {/* Hard gate — Razorpay confirmation */}
+          <div className="rounded-xl border border-red-300 bg-red-50 px-5 py-4 space-y-3">
+            <div className="flex gap-2">
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-red-800">Confirm before sending</p>
+                <p className="text-sm text-red-700">
+                  This action <strong>only sends a WhatsApp message</strong>. It does <strong>not</strong> process
+                  any refund. The refund must already be done in the Razorpay Dashboard.
+                </p>
+              </div>
+            </div>
+            <label className="flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-red-400 text-red-600 focus:ring-red-400 cursor-pointer"
+              />
+              <span className="text-sm text-red-800 font-medium leading-snug">
+                Yes, I have already refunded ₹{refundAmount} for order{" "}
+                <span className="font-mono text-xs">{order.id}</span> from the Razorpay Dashboard.
+              </span>
+            </label>
+          </div>
+
+          {/* Message preview */}
+          <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 space-y-2">
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Message Preview</p>
+            <div className="space-y-1.5 text-sm">
+              <p className="text-gray-600 text-xs">
+                To: <span className="font-semibold text-gray-800">{order.buyerName || "—"}</span>
+                {" · "}
+                <span className="font-mono">{toE164(order.buyerPhone)}</span>
+              </p>
+              <p className="text-gray-400 text-xs">
+                Template: <span className="font-mono">order_refund_initiated</span>
+              </p>
+              <div className="mt-2 rounded-lg bg-gray-50 px-3 py-2 text-xs space-y-1 text-gray-700">
+                <p><span className="text-gray-400">Customer Name:</span> {customerName}</p>
+                <p><span className="text-gray-400">Product:</span> {productSummaryVal}</p>
+                <p><span className="text-gray-400">Amount:</span> ₹{refundAmount}</p>
+              </div>
+            </div>
+          </div>
+
+          {sendError && (
+            <p className="flex items-center gap-1 text-xs text-red-600">
+              <XCircle className="w-3.5 h-3.5 shrink-0" /> {sendError}
+            </p>
+          )}
+
+          <div className="flex gap-3">
+            <button
+              onClick={() => setStep("compose")}
+              className="px-4 py-2.5 border border-gray-300 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-50 transition-colors"
+            >
+              Back
+            </button>
+            <button
+              onClick={() => void handleSend()}
+              disabled={!confirmed || sending}
+              className="flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              Send Refund Notification
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StatPill({ label, value, tone }: { label: string; value: number; tone: "green" | "red" | "amber" }) {
   const tones = {
     green: "bg-green-50 border-green-200 text-green-700",
@@ -5423,6 +5903,7 @@ export default function SendMessagesPage() {
         {templateId === "app_update" && <AppUpdateFlow />}
         {templateId === "yearly_offer_past_subscribers" && <MarketingOfferFlow key="yearly" template="yearly_offer_past_subscribers" />}
         {templateId === "first_offer_never_subscribed" && <MarketingOfferFlow key="first" template="first_offer_never_subscribed" />}
+        {templateId === "manual_refund_notification" && <ManualRefundNotificationFlow />}
         {/* Abandoned campaigns (navratri free/paid, reel promo) — never sent; kept for reference. */}
         {selected.abandoned && (
           <div className="rounded-xl border border-red-300 bg-red-50 px-5 py-5 space-y-2 max-w-xl">

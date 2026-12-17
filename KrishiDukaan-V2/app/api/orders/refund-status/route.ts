@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "../../../lib/razorpay-creds";
 import { getAdminAuth, getAdminDb } from "../../../lib/firebase-admin";
 import { applyRazorpayRefund, type RazorpayRefundEntity } from "../../../lib/refund-sync";
 
@@ -17,8 +18,8 @@ import { applyRazorpayRefund, type RazorpayRefundEntity } from "../../../lib/ref
 const RECHECK_MS = 5 * 60 * 1000;
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 function refundView(payment: Record<string, unknown> | undefined) {

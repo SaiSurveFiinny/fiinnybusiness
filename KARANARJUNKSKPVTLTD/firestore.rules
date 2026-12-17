@@ -91,6 +91,26 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.get('superAdmin', false) == true;
     }
 
+    // ── Retailer B2B credit settings (creditLimit / creditLimitType) ──
+    // Set from Onboard New Retailer and Admin → Edit Retailer Details only.
+    // Shopkeepers may still create/update retailer docs (POS customers, B2B
+    // invoice bookkeeping) but never the credit fields; a credit value must be
+    // well-formed. null (or absent) means no limit.
+    function validRetailerCredit(data) {
+      return (data.get('creditLimit', null) == null
+                || (data.creditLimit is number && data.creditLimit >= 0))
+        && (data.get('creditLimitType', null) == null
+                || data.creditLimitType in ['hard', 'soft']);
+    }
+    function createsRetailerCredit() {
+      return request.resource.data.get('creditLimit', null) != null
+        || request.resource.data.get('creditLimitType', null) != null;
+    }
+    function changesRetailerCredit() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(['creditLimit', 'creditLimitType']);
+    }
+
     // A user doc with no tenant and no portal link — holds no privilege anywhere.
     function isTenantlessUserDoc(data) {
       return data.get('tenantId', null) == null && data.get('linkedId', null) == null;
@@ -330,8 +350,10 @@ service cloud.firestore {
         isAdminOrAnalyst() || isSales() || isShopkeeper() ||
         isPortalUser('retailer', 'master', rId)
       );
-      allow create: if request.auth != null && isMasterTenant() && (isAdminOrAnalyst() || isShopkeeper());
-      allow update: if request.auth != null && isMasterTenant() && (isAdminOrAnalyst() || isShopkeeper());
+      allow create: if request.auth != null && isMasterTenant() && (isAdminOrAnalyst() || (isShopkeeper() && !createsRetailerCredit()))
+        && validRetailerCredit(request.resource.data);
+      allow update: if request.auth != null && isMasterTenant() && (isAdminOrAnalyst() || (isShopkeeper() && !changesRetailerCredit()))
+        && (!changesRetailerCredit() || validRetailerCredit(request.resource.data));
       allow delete: if request.auth != null && isMasterTenant() && isAdminOrAnalyst();
 
       match /payments/{payId} {
@@ -709,9 +731,11 @@ service cloud.firestore {
           isPortalUser('retailer', tenantId, rId)
         );
         allow create: if request.auth != null && isTenantMember(tenantId) &&
-          (isAdminOrAnalyst() || isShopkeeper());
+          (isAdminOrAnalyst() || (isShopkeeper() && !createsRetailerCredit())) &&
+          validRetailerCredit(request.resource.data);
         allow update: if request.auth != null && isTenantMember(tenantId) &&
-          (isAdminOrAnalyst() || isShopkeeper());
+          (isAdminOrAnalyst() || (isShopkeeper() && !changesRetailerCredit())) &&
+          (!changesRetailerCredit() || validRetailerCredit(request.resource.data));
         allow delete: if request.auth != null && isTenantMember(tenantId) && isAdminOrAnalyst();
 
         match /payments/{payId} {

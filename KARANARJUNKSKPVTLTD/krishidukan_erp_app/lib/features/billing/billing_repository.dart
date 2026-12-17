@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/audit.dart';
+import '../analytics/models.dart' show isLiveBill, Bill;
 import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
 import '../../core/time_range.dart';
@@ -175,8 +176,8 @@ class BillingRepository {
     ]);
     var sales = 0.0, paid = 0.0;
     for (final d in results[0].docs) {
-      if (d.data()['deleted'] == true) continue;
-      sales += dbl(d.data()['grandTotal'] ?? d.data()['netAmount'] ?? d.data()['totalAmount']);
+      if (!isLiveBill(d.data())) continue;
+      sales += Bill.fromSalesOrder(d.id, d.data()).netSales;
     }
     for (final d in results[1].docs) {
       paid += dbl(d.data()['amount']);

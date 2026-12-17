@@ -46,7 +46,7 @@ if (keystorePropertiesFile != null) {
 }
 
 android {
-    namespace = "com.fiinny.app"
+    namespace = "com.KaranArjunTechnologies.lifemap"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
@@ -61,9 +61,9 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.fiinny.app"
+        applicationId = "com.KaranArjunTechnologies.lifemap"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

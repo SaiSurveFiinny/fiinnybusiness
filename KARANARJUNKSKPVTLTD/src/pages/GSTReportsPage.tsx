@@ -3,7 +3,7 @@ import { useState, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
 import { erpDateKey } from '../utils/dateRanges';
-import { isLiveSalesOrder, salesReportChannel, salesReportDate } from '../utils/salesReport';
+import { salesAmountAfterReturns, isLiveSalesOrder, salesReportChannel, salesReportDate } from '../utils/salesReport';
 import { fmtINR, round2 } from '../utils/gstCalculator';
 import { FileText, Download, Loader2, Calendar, TrendingUp, AlertCircle, CheckCircle2, BarChart3, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -132,7 +132,7 @@ export default function GSTReportsPage() {
             {orders.filter(o => o.missingTax).length} bills lack tax details. Their value is included in sales. Review them before using the tax totals.
           </p>}
           <p style={{ color: 'var(--text-secondary)' }}>
-            B2C counter sales for the selected month · ₹{fmtINR(orders.filter(o => salesReportChannel(o) === 'sale_pos').reduce((sum, o) => sum + o.netAmount, 0))}.
+            Net B2C counter sales for the selected month · ₹{fmtINR(orders.filter(o => salesReportChannel(o) === 'sale_pos').reduce((sum, o) => sum + salesAmountAfterReturns(o, o.netAmount), 0))}.
             The invoice groups below use buyer GSTIN, so a wholesale invoice without a GSTIN appears in the unregistered group.
           </p>
           {/* Stat Cards */}
@@ -232,7 +232,7 @@ export default function GSTReportsPage() {
                 <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'1rem' }}>
                   {[
                     { label:'Count', value:summary.b2cInvoices.length },
-                    { label:'Total Value', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.netAmount||0),0))}` },
+                    { label:'Invoice Value', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.netAmount||0),0))}` },
                     { label:'Taxable', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.taxableValue||0),0))}` },
                     { label:'Tax', value:`₹${fmtINR(summary.b2cInvoices.reduce((s,o)=>s+(o.totalTax||0),0))}` },
                   ].map(s=>(

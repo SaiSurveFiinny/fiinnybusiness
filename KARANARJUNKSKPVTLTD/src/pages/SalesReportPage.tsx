@@ -48,9 +48,9 @@ const COL_LABELS: Record<ColKey, string> = {
     channel:     'Type',
     customer:    'Customer Name',
     address:     'Address',
-    billAmount:  'Bill Amount',
+    billAmount:  'Net Sales',
     paymentType: 'Payment Status',
-    amountPaid:  'Amount Paid',
+    amountPaid:  'Payment Applied',
     outstanding: 'Credit / Outstanding',
 };
 
@@ -119,6 +119,7 @@ const PAYMENT_SEL_OPTS: { key: PaymentSel; label: string }[] = [
     { key: 'cash',    label: 'Paid' },
     { key: 'credit',  label: 'Pending' },
     { key: 'partial', label: 'Partial' },
+    { key: 'returned', label: 'Returned' },
 ];
 
 function periodRange(p: Period, cf: string, ct: string): [string, string] {
@@ -146,6 +147,7 @@ const CHANNEL_CHIP: Record<'b2b' | 'pos', { label: string; bg: string; color: st
 };
 
 const PAYMENT_CHIP: Record<PaymentType, { bg: string; color: string }> = {
+    returned: { bg: 'rgba(100,116,139,0.14)', color: 'var(--text-secondary)' },
     cash:    { bg: 'hsla(152,60%,40%,0.12)', color: '#10b981' },
     partial: { bg: 'hsla(38,92%,50%,0.14)',  color: '#d97706' },
     credit:  { bg: 'hsla(0,84%,60%,0.14)',   color: '#ef4444' },
@@ -360,7 +362,8 @@ export default function SalesReportPage() {
     const { docs, loading, error } = useAnalyticsCollection(tenantId, 'salesOrders');
     const bills = useMemo(() => docs.flatMap(doc => {
         const row = resolveSalesBill(doc.id, doc.data() as RawSalesOrder);
-        return row && row.date >= dateFrom && row.date <= dateTo ? [row] : [];
+        return row && row.date >= dateFrom && row.date <= dateTo
+            ? [row] : [];
     }).sort((a, b) => b.date.localeCompare(a.date)), [docs, dateFrom, dateTo]);
 
     useLayoutEffect(() => {
@@ -380,8 +383,8 @@ export default function SalesReportPage() {
             if (filterAddress.trim() && !r.address.toLowerCase().includes(filterAddress.trim().toLowerCase())) return false;
             if (filterDateFrom && r.date && r.date < filterDateFrom) return false;
             if (filterDateTo && r.date && r.date > filterDateTo) return false;
-            if (isNumActive(fBillAmount) && !matchNum(r.billAmount, fBillAmount)) return false;
-            if (isNumActive(fAmountPaid) && !matchNum(r.amountPaid, fAmountPaid)) return false;
+            if (isNumActive(fBillAmount) && !matchNum(r.netSales, fBillAmount)) return false;
+            if (isNumActive(fAmountPaid) && !matchNum(r.appliedPaid, fAmountPaid)) return false;
             if (isNumActive(fOutstanding) && !matchNum(r.outstanding, fOutstanding)) return false;
             return true;
         });
@@ -389,8 +392,8 @@ export default function SalesReportPage() {
         if (sortCol) {
             const getVal = (r: SalesBillRow): number => {
                 switch (sortCol) {
-                    case 'billAmount':  return r.billAmount;
-                    case 'amountPaid':  return r.amountPaid;
+                    case 'billAmount':  return r.netSales;
+                    case 'amountPaid':  return r.appliedPaid;
                     case 'outstanding': return r.outstanding;
                     case 'date':        return r.date ? Date.parse(r.date) : 0;
                     default:            return 0;
@@ -407,64 +410,10 @@ export default function SalesReportPage() {
         let billAmount = 0, amountPaid = 0, outstanding = 0;
         for (const r of displayRows) {
             if (r.customerName) customers.add(r.customerName.trim().toLowerCase());
-            billAmount += r.billAmount; amountPaid += r.amountPaid; outstanding += r.outstanding;
+            billAmount += r.netSales; amountPaid += r.appliedPaid; outstanding += r.outstanding;
         }
         return { billCount: displayRows.length, customerCount: customers.size, billAmount, amountPaid, outstanding };
     }, [displayRows]);
-
-    // ── Applied-filter summary shown in the export menu ──────────────────────
-    const appliedFilterLines = useMemo(() => {
-        const lines: string[] = [];
-
-        // Date range (All Time = no constraint)
-        if (period !== 'all_time') {
-            if (period === 'custom') {
-                lines.push('Date Range: Custom Range');
-                if (customFrom) lines.push(`From: ${fmtDate(customFrom)}`);
-                if (customTo)   lines.push(`To: ${fmtDate(customTo)}`);
-            } else {
-                const label = PERIODS.find(p => p.key === period)?.label ?? period;
-                lines.push(`Date Range: ${label}`);
-            }
-        }
-
-        // Payment type
-        if (paymentSel !== 'all') {
-            const label = PAYMENT_SEL_OPTS.find(o => o.key === paymentSel)?.label ?? paymentSel;
-            lines.push(`Payment Type: ${label}`);
-        }
-
-        // Channel
-        if (channelSel !== 'all') {
-            const label = CHANNEL_SEL_OPTS.find(o => o.key === channelSel)?.label ?? channelSel;
-            lines.push(`Type: ${label}`);
-        }
-
-        // Column-level text filters
-        if (filterBill.trim())     lines.push(`Bill Number: "${filterBill.trim()}"`);
-        if (filterCustomer.trim()) lines.push(`Customer: "${filterCustomer.trim()}"`);
-        if (filterAddress.trim())  lines.push(`Address: "${filterAddress.trim()}"`);
-        if (filterDateFrom || filterDateTo) {
-            const from = filterDateFrom ? fmtDate(filterDateFrom) : '—';
-            const to   = filterDateTo   ? fmtDate(filterDateTo)   : '—';
-            lines.push(`Date Column: ${from} – ${to}`);
-        }
-
-        // Column-level numeric filters
-        const numLabel = (f: NumFilter, col: string) => {
-            if (!isNumActive(f)) return null;
-            const op = NUM_OPS.find(o => o.key === f.op)?.label ?? f.op;
-            return `${col} ${op} ${f.value}`;
-        };
-        const ba = numLabel(fBillAmount, 'Bill Amount');
-        const ap = numLabel(fAmountPaid, 'Amount Paid');
-        const os = numLabel(fOutstanding, 'Outstanding');
-        if (ba) lines.push(ba);
-        if (ap) lines.push(ap);
-        if (os) lines.push(os);
-
-        return lines;
-    }, [period, customFrom, customTo, paymentSel, channelSel, filterBill, filterCustomer, filterAddress, filterDateFrom, filterDateTo, fBillAmount, fAmountPaid, fOutstanding]);
 
     // ── All Data export — mirrors the on-screen Sales Report table exactly ──────
     const exportRows = () => displayRows.map((r, i) => ({
@@ -474,9 +423,11 @@ export default function SalesReportPage() {
         'Type': r.channel === 'sale_b2b' ? 'B2B' : 'B2C',
         'Customer Name': r.customerName,
         'Address': r.address,
-        'Bill Amount': r.billAmount.toFixed(2),
+        'Original Bill': r.billAmount.toFixed(2),
+        'Returns': (r.billAmount - r.netSales).toFixed(2),
+        'Net Sales': r.netSales.toFixed(2),
         'Payment Status': PAYMENT_TYPE_LABEL[r.paymentType],
-        'Amount Paid': r.amountPaid.toFixed(2),
+        'Payment Applied': r.appliedPaid.toFixed(2),
         'Credit / Outstanding': r.outstanding.toFixed(2),
     }));
 
@@ -486,7 +437,7 @@ export default function SalesReportPage() {
         for (const r of displayRows) {
             const key = r.customerName.trim().toLowerCase() || '—';
             const cur = map.get(key) ?? { name: r.customerName || '—', bills: 0, billAmount: 0, amountPaid: 0, outstanding: 0 };
-            cur.bills += 1; cur.billAmount += r.billAmount; cur.amountPaid += r.amountPaid; cur.outstanding += r.outstanding;
+            cur.bills += 1; cur.billAmount += r.netSales; cur.amountPaid += r.appliedPaid; cur.outstanding += r.outstanding;
             map.set(key, cur);
         }
         const rows = [...map.values()].sort((a, b) => b.outstanding - a.outstanding);
@@ -494,8 +445,8 @@ export default function SalesReportPage() {
             'Sr. No.': i + 1,
             'Customer Name': r.name,
             'Bills': r.bills,
-            'Total Bill Amount': r.billAmount.toFixed(2),
-            'Total Amount Paid': r.amountPaid.toFixed(2),
+            'Total Net Sales': r.billAmount.toFixed(2),
+            'Total Payment Applied': r.amountPaid.toFixed(2),
             'Total Credit / Outstanding': r.outstanding.toFixed(2),
         }));
     };
@@ -750,7 +701,7 @@ export default function SalesReportPage() {
             case 'billAmount': inner = (
                 <div style={hdrColStyle}>
                     <span onClick={() => toggleSort('billAmount')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', cursor: 'pointer', userSelect: 'none' }}>
-                        Bill Amount <SortIndicator col="billAmount" />
+                        Net Sales <SortIndicator col="billAmount" />
                     </span>
                     {inlineNumFilter(fBillAmount, setFBillAmount)}
                 </div>
@@ -767,7 +718,7 @@ export default function SalesReportPage() {
             case 'amountPaid': inner = (
                 <div style={hdrColStyle}>
                     <span onClick={() => toggleSort('amountPaid')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', cursor: 'pointer', userSelect: 'none' }}>
-                        Amount Paid <SortIndicator col="amountPaid" />
+                        Payment Applied <SortIndicator col="amountPaid" />
                     </span>
                     {inlineNumFilter(fAmountPaid, setFAmountPaid)}
                 </div>
@@ -821,7 +772,7 @@ export default function SalesReportPage() {
             case 'address':
                 return <td key={key} style={{ ...getTdStyle(colIdx, 'left', rowIdx), color: 'var(--text-secondary)', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', wordBreak: 'break-word' }}>{r.address || '—'}</td>;
             case 'billAmount':
-                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), fontWeight: 700, color: 'var(--text-primary)' }}>{fmtInr(r.billAmount)}</td>;
+                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), fontWeight: 700, color: 'var(--text-primary)' }}>{fmtInr(r.netSales)}</td>;
             case 'paymentType': {
                 const chip = PAYMENT_CHIP[r.paymentType];
                 return (
@@ -831,7 +782,7 @@ export default function SalesReportPage() {
                 );
             }
             case 'amountPaid':
-                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), color: r.amountPaid > 0 ? '#10b981' : 'var(--text-tertiary)', fontWeight: r.amountPaid > 0 ? 600 : 400 }}>{r.amountPaid > 0 ? fmtInr(r.amountPaid) : '—'}</td>;
+                return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), color: r.appliedPaid > 0 ? '#10b981' : 'var(--text-tertiary)', fontWeight: r.appliedPaid > 0 ? 600 : 400 }}>{r.appliedPaid > 0 ? fmtInr(r.appliedPaid) : '—'}</td>;
             case 'outstanding':
                 return <td key={key} style={{ ...getTdStyle(colIdx, 'right', rowIdx), color: r.outstanding > 0 ? '#ef4444' : 'var(--text-tertiary)', fontWeight: r.outstanding > 0 ? 700 : 400 }}>{r.outstanding > 0 ? fmtInr(r.outstanding) : '—'}</td>;
             default: return <td key={key} style={getTdStyle(colIdx, 'left', rowIdx)} />;
@@ -919,7 +870,7 @@ export default function SalesReportPage() {
                         <ReceiptText size={26} /> Sales Report
                     </h1>
                     <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-                        All sales bills — customer, amount, payment status, paid &amp; credit outstanding across the selected data range.
+                        B2B and POS sales after returns by original invoice date. Online orders are separate. Payments applied exclude refunds and excess credit.
                     </p>
                     <p style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem', marginTop: '0.2rem' }}>
                         Data range: {fmtDate(dateFrom)} – {fmtDate(dateTo)}
@@ -962,20 +913,6 @@ export default function SalesReportPage() {
                                     ] as const).map((group, gi) => (
                                         <div key={group.section} style={{ marginTop: gi > 0 ? '0.5rem' : 0, paddingTop: gi > 0 ? '0.5rem' : 0, borderTop: gi > 0 ? '1px solid var(--surface-border)' : 'none' }}>
                                             <div style={{ padding: '0 0.15rem 0.35rem', fontSize: '0.66rem', fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{group.section}</div>
-                                            {gi === 0 && (
-                                                <div style={{ padding: '0 0.15rem 0.5rem', fontSize: '0.7rem', lineHeight: 1.6 }}>
-                                                    {appliedFilterLines.length === 0 ? (
-                                                        <span style={{ color: 'var(--text-tertiary)', fontStyle: 'italic' }}>All Records</span>
-                                                    ) : (
-                                                        <>
-                                                            <div style={{ fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.1rem' }}>Applied Filters:</div>
-                                                            {appliedFilterLines.map((line, i) => (
-                                                                <div key={i} style={{ color: 'var(--text-secondary)', paddingLeft: '0.4rem' }}>· {line}</div>
-                                                            ))}
-                                                        </>
-                                                    )}
-                                                </div>
-                                            )}
                                             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                                                 {([
                                                     { label: 'PDF',   Icon: FileText,        run: () => exportPDF(group.rows(), group.title, group.fileBase) },

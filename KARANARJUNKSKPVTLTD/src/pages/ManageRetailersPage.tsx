@@ -10,6 +10,8 @@ import { logAudit } from '../utils/auditLog';
 import { LOCATION_DATA, STATES } from '../utils/locationData';
 import { checkContactNumber } from '../utils/phoneValidator';
 import { functionUrl } from '../utils/functionsUrl';
+import RetailerCreditFields from '../components/RetailerCreditFields';
+import { creditSettingsFields, parseCreditLimitInput, type CreditLimitType } from '../utils/retailerCreditLimit';
 
 interface Retailer {
     id: string;
@@ -26,6 +28,8 @@ interface Retailer {
     licenseNumber?: string;
     portfolioSize?: string;
     channel?: string;
+    creditLimit?: number | null;
+    creditLimitType?: CreditLimitType | null;
 }
 
 
@@ -43,6 +47,7 @@ export default function ManageRetailersPage() {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [numberError, setNumberError] = useState<string | null>(null);
+    const [creditLimitError, setCreditLimitError] = useState<string | null>(null);
 
     // Invited portal users — keyed by linkedId (= retailer doc id)
     const [invitedUsersMap, setInvitedUsersMap] = useState<Map<string, { uid: string; name: string; email: string }>>(new Map());
@@ -67,7 +72,9 @@ export default function ManageRetailersPage() {
         fullAddress: '',
         gstin: '',
         licenseNumber: '',
-        portfolioSize: ''
+        portfolioSize: '',
+        creditLimit: '',
+        creditLimitType: 'hard' as CreditLimitType,
     });
 
     useEffect(() => {
@@ -168,9 +175,13 @@ export default function ManageRetailersPage() {
             fullAddress: retailer.fullAddress || '',
             gstin: retailer.gstin || '',
             licenseNumber: retailer.licenseNumber || '',
-            portfolioSize: retailer.portfolioSize || 'Small'
+            portfolioSize: retailer.portfolioSize || 'Small',
+            // Retailers saved before credit limits existed load as "no limit".
+            creditLimit: retailer.creditLimit != null ? String(retailer.creditLimit) : '',
+            creditLimitType: retailer.creditLimitType === 'soft' ? 'soft' : 'hard',
         });
         setNumberError(null);
+        setCreditLimitError(null);
         setIsModalOpen(true);
     };
 
@@ -183,11 +194,30 @@ export default function ManageRetailersPage() {
             return;
         }
         setNumberError(null);
+
+        // B2B credit settings: written only when they actually change, so saving
+        // an unrelated edit never touches (or adds) the credit fields.
+        let creditUpdate: ReturnType<typeof creditSettingsFields> | null = null;
+        const prevCredit = { creditLimit: editingRetailer.creditLimit ?? null, creditLimitType: editingRetailer.creditLimitType ?? null };
+        if (editingRetailer.channel !== 'pos') {
+            const creditCheck = parseCreditLimitInput(formData.creditLimit);
+            if (!creditCheck.valid) {
+                setCreditLimitError(creditCheck.error);
+                return;
+            }
+            const next = creditSettingsFields(creditCheck.value, formData.creditLimitType);
+            if (next.creditLimit !== prevCredit.creditLimit || next.creditLimitType !== prevCredit.creditLimitType) creditUpdate = next;
+        }
+        setCreditLimitError(null);
+
         setIsSaving(true);
         try {
             const docRef = getTenantDoc(db, tenantId!, 'retailers', editingRetailer.id);
             const before = { name: editingRetailer.name, number: editingRetailer.number, district: editingRetailer.district };
             const after  = { name: formData.name, number: formData.number, district: formData.district };
+            // Credit changes are recorded in the audit trail alongside the profile change.
+            const auditBefore = creditUpdate ? { ...before, ...prevCredit } : before;
+            const auditAfter  = creditUpdate ? { ...after, ...creditUpdate } : after;
 
             const updatePayload: Record<string, any> = {
                 name: formData.name,
@@ -205,6 +235,7 @@ export default function ManageRetailersPage() {
                 updatePayload.gstin = formData.gstin;
                 updatePayload.licenseNumber = formData.licenseNumber;
                 updatePayload.portfolioSize = formData.portfolioSize;
+                if (creditUpdate) Object.assign(updatePayload, creditUpdate);
             }
 
             if (editingRetailer.channel === 'pos' && (before.name !== after.name || before.number !== after.number)) {
@@ -212,7 +243,7 @@ export default function ManageRetailersPage() {
             }
             await updateDoc(docRef, updatePayload);
             const module = editingRetailer.channel === 'pos' ? 'Manage Customers (POS)' : 'Manage Retailers (B2B)';
-            logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module, action: 'Update', entityName: formData.name, entityId: editingRetailer.id, description: 'Profile updated', before, after });
+            logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module, action: 'Update', entityName: formData.name, entityId: editingRetailer.id, description: creditUpdate ? 'Profile and credit limit updated' : 'Profile updated', before: auditBefore, after: auditAfter });
             setIsModalOpen(false);
             setEditingRetailer(null);
             alert(t('manage_retailers.update_success'));
@@ -525,7 +556,7 @@ export default function ManageRetailersPage() {
 
                         <form onSubmit={handleSave} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }}>
                             <div style={{ gridColumn: 'span 2' }}>
-                                <label className="input-label">{t('onboarding.business_name')}</label>
+                                <label className="input-label">{t('onboarding.business_name_label')}</label>
                                 <input required className="input-field" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} />
                             </div>
 
@@ -616,6 +647,16 @@ export default function ManageRetailersPage() {
                                             <option value="Medium">{t('manage_retailers.retailer_type_medium')}</option>
                                             <option value="Big">{t('manage_retailers.retailer_type_big')}</option>
                                         </select>
+                                    </div>
+                                    <div style={{ gridColumn: 'span 2' }}>
+                                        <RetailerCreditFields
+                                            idPrefix="edit-retailer"
+                                            limit={formData.creditLimit}
+                                            type={formData.creditLimitType}
+                                            error={creditLimitError}
+                                            onLimitChange={value => { setFormData(prev => ({ ...prev, creditLimit: value })); if (creditLimitError) setCreditLimitError(null); }}
+                                            onTypeChange={value => setFormData(prev => ({ ...prev, creditLimitType: value }))}
+                                        />
                                     </div>
                                 </>
                             )}

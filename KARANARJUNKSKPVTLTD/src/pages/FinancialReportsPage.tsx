@@ -4,7 +4,7 @@ import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
 import { useBusinessPosition } from '../hooks/useBusinessPosition';
 import { erpDateKey, erpRecordDate, erpWeekStart, shiftCalendarDay } from '../utils/dateRanges';
 import { resolveSalesBill } from '../utils/salesReport';
-import { salesFigures } from '../utils/billFigures';
+import { netSalesFigures } from '../utils/billFigures';
 import { fmtINR } from '../utils/gstCalculator';
 import {
     TrendingUp, TrendingDown, Download, Loader2, Calendar, BarChart3,
@@ -65,7 +65,10 @@ export default function FinancialReportsPage() {
 
     const position = useBusinessPosition(tab === 'balance' ? tenantId : null);
     const positionRows = [
-        ['Customer receivables', position.figures.retailerOutstanding],
+        ['Partner Worklist dues', position.figures.partnerDue],
+        ['POS Khata dues', position.figures.posDue],
+        ['Unlinked B2B invoices', position.figures.unlinkedDue],
+        ['Total customer receivables', position.figures.retailerOutstanding],
         ['Inventory value at selling price', position.figures.inventoryValue],
         ['Supplier dues', position.figures.supplierOutstanding],
         ['Net position', position.figures.netPosition],
@@ -82,7 +85,7 @@ export default function FinancialReportsPage() {
         const raw = doc.data();
         const bill = resolveSalesBill(doc.id, raw);
         if (!bill || bill.date < from || bill.date > to) return [];
-        const tax = salesFigures(raw);
+        const tax = netSalesFigures(raw, bill);
         return [{ ...bill, taxable: tax.taxable, tax: tax.totalTax }];
     }), [sales.docs, from, to]);
 
@@ -102,15 +105,15 @@ export default function FinancialReportsPage() {
 
     // ── Derived metrics ──────────────────────────────────────────────────────
     const metrics = useMemo(() => {
-        const totalSales   = orders.reduce((s, o) => s + o.billAmount, 0);
+        const totalSales   = orders.reduce((s, o) => s + o.netSales, 0);
         const totalTaxable = orders.reduce((s, o) => s + o.taxable, 0);
         const totalGst     = orders.reduce((s, o) => s + o.tax, 0);
         const totalExpenses = expenses.reduce((s, e) => s + (e.amount || 0), 0);
         const totalPurchases = purchases.reduce((s, p) => s + (p.totalAmount || 0), 0);
 
-        const cashIn  = orders.filter(o => o.paymentMode?.trim().toLowerCase() === 'cash').reduce((s, o) => s + o.amountPaid, 0);
+        const cashIn  = orders.filter(o => o.paymentMode?.trim().toLowerCase() === 'cash').reduce((s, o) => s + o.appliedPaid, 0);
         const cashOut = expenses.reduce((s, e) => s + (e.amount || 0), 0);
-        const paymentsReceived = orders.reduce((s, o) => s + o.amountPaid, 0);
+        const paymentsReceived = orders.reduce((s, o) => s + o.appliedPaid, 0);
         const purchasesAndExpenses = totalPurchases + totalExpenses;
 
         const billedLessCosts = totalSales - totalPurchases - totalExpenses;
@@ -133,7 +136,7 @@ export default function FinancialReportsPage() {
     const dayBook = useMemo(() => {
         const entries: { date: string; description: string; debit: number; credit: number; type: string; ref: string }[] = [];
         for (const o of orders) {
-            entries.push({ date: o.date, description: `Sale — ${o.customerName}`, debit: 0, credit: o.billAmount, type: 'sale', ref: o.billNumber });
+            entries.push({ date: o.date, description: `Net sale — ${o.customerName}`, debit: 0, credit: o.netSales, type: 'sale', ref: o.billNumber });
         }
         for (const p of purchases) {
             entries.push({ date: p.invoiceDate, description: `Purchase — ${p.supplierName || 'Supplier'}`, debit: p.totalAmount || 0, credit: 0, type: 'purchase', ref: p.invoiceNumber || p.id });
@@ -154,27 +157,27 @@ export default function FinancialReportsPage() {
             rows = [
                 [`Business Summary — ${periodStr}`], [''],
                 ['Metric', 'Amount'],
-                ['Total Sales', String(metrics.totalSales)],
+                ['Net Sales (B2B + POS)', String(metrics.totalSales)],
                 ['Total Purchases', String(metrics.totalPurchases)],
                 ['Total Expenses', String(metrics.totalExpenses)],
-                ['Cash In', String(metrics.cashIn)],
+                ['Cash Applied to Sales', String(metrics.cashIn)],
                 ['Cash Out', String(metrics.cashOut)],
-                ['Payments on Selected Bills', String(metrics.paymentsReceived)],
+                ['Payments Applied to Selected Bills', String(metrics.paymentsReceived)],
                 ['Purchases and Expenses', String(metrics.purchasesAndExpenses)],
-                ['Billed less purchases and expenses', String(metrics.billedLessCosts)],
-                ['Billed less sales GST, purchases and expenses', String(metrics.billedLessTaxAndCosts)],
+                ['Net sales less purchases and expenses', String(metrics.billedLessCosts)],
+                ['Net sales less sales GST, purchases and expenses', String(metrics.billedLessTaxAndCosts)],
             ];
         } else if (tab === 'pl') {
             rows = [
                 [`Sales and Expenses — ${periodStr}`], [''],
-                ['INCOME', ''], ['Total Revenue', String(metrics.totalSales)],
+                ['INCOME', ''], ['Net Revenue', String(metrics.totalSales)],
                 ['  Taxable (Ex-GST)', String(metrics.totalTaxable)],
                 ['  GST on Sales', String(metrics.totalGst)], [''],
                 ['EXPENSES', ''],
                 ...Object.entries(metrics.expByCategory).map(([k, v]) => [k, String(v)]),
                 ['Total Expenses', String(metrics.totalExpenses)], [''],
-                ['Billed less purchases and expenses', String(metrics.billedLessCosts)],
-                ['Billed less sales GST, purchases and expenses', String(metrics.billedLessTaxAndCosts)],
+                ['Net sales less purchases and expenses', String(metrics.billedLessCosts)],
+                ['Net sales less sales GST, purchases and expenses', String(metrics.billedLessTaxAndCosts)],
             ];
         } else if (tab === 'daybook') {
             rows = [['Date', 'Description', 'Ref', 'Debit', 'Credit', 'Balance'],
@@ -207,7 +210,7 @@ export default function FinancialReportsPage() {
                     <h1 className="primary-gradient-text" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                         <BarChart3 size={32} /> Financial Reports
                     </h1>
-                    <p style={{ color: 'var(--text-secondary)', marginTop: '0.25rem' }}>Summary · Sales and Expenses · Business Position · Day Book</p>
+                    <p style={{ color: 'var(--text-secondary)', marginTop: '0.25rem' }}>Sales include B2B and POS bills after returns, grouped by invoice date. Online orders are separate.</p>
                 </div>
                 <button onClick={exportCSV} disabled={loading || Boolean(error)} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 1.5rem', background: 'var(--primary-light)', color: '#fff', border: 'none', borderRadius: '10px', cursor: 'pointer', fontWeight: 600, font: 'inherit' }}>
                     <Download size={17} /> Export CSV
@@ -256,11 +259,11 @@ export default function FinancialReportsPage() {
                             {/* Top KPI row */}
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: '1rem' }}>
                                 {[
-                                    { label: 'Total Sales', value: metrics.totalSales, color: '#10b981', icon: <TrendingUp size={18} /> },
+                                    { label: 'Net Sales (B2B + POS)', value: metrics.totalSales, color: '#10b981', icon: <TrendingUp size={18} /> },
                                     { label: 'Total Purchases', value: metrics.totalPurchases, color: '#6366f1', icon: <ArrowDownCircle size={18} /> },
                                     { label: 'Total Expenses', value: metrics.totalExpenses, color: '#ef4444', icon: <TrendingDown size={18} /> },
-                                    { label: 'Billed less purchases and expenses', value: metrics.billedLessCosts, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444', icon: <BarChart3 size={18} /> },
-                                    { label: 'Billed less sales GST, purchases and expenses', value: metrics.billedLessTaxAndCosts, color: periodResultColor, icon: metrics.billedLessTaxAndCosts >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
+                                    { label: 'Net sales less purchases and expenses', value: metrics.billedLessCosts, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444', icon: <BarChart3 size={18} /> },
+                                    { label: 'Net sales less sales GST, purchases and expenses', value: metrics.billedLessTaxAndCosts, color: periodResultColor, icon: metrics.billedLessTaxAndCosts >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
                                 ].map(s => (
                                     <div key={s.label} style={{ background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderLeft: `4px solid ${s.color}`, borderRadius: '14px', padding: '1.25rem' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: s.color, marginBottom: '0.4rem', fontSize: '0.73rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{s.icon}{s.label}</div>
@@ -272,9 +275,9 @@ export default function FinancialReportsPage() {
                             {/* Cash flow + payments row */}
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: '1rem' }}>
                                 {[
-                                    { label: 'Cash In', value: metrics.cashIn, color: '#10b981', icon: <ArrowUpCircle size={18} /> },
+                                    { label: 'Cash Applied to Sales', value: metrics.cashIn, color: '#10b981', icon: <ArrowUpCircle size={18} /> },
                                     { label: 'Cash Out', value: metrics.cashOut, color: '#f59e0b', icon: <ArrowDownCircle size={18} /> },
-                                    { label: 'Payments on Selected Bills', value: metrics.paymentsReceived, color: '#22c55e', icon: <ArrowUpCircle size={18} /> },
+                                    { label: 'Payments Applied to Selected Bills', value: metrics.paymentsReceived, color: '#22c55e', icon: <ArrowUpCircle size={18} /> },
                                     { label: 'Purchases and Expenses', value: metrics.purchasesAndExpenses, color: '#ec4899', icon: <ArrowDownCircle size={18} /> },
                                     { label: 'GST on Sales', value: metrics.totalGst, color: '#f59e0b', icon: <FileText size={18} /> },
                                 ].map(s => (
@@ -290,17 +293,17 @@ export default function FinancialReportsPage() {
                                 <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: '0.9rem' }}>
                                     <tbody>
                                         {[
-                                            { label: 'Total Sales (Invoiced)', value: metrics.totalSales, color: '#10b981' },
+                                            { label: 'Net Sales (after returns)', value: metrics.totalSales, color: '#10b981' },
                                             { label: '  Taxable Value (Ex-GST)', value: metrics.totalTaxable, color: undefined },
                                             { label: '  GST on Sales', value: metrics.totalGst, color: '#f59e0b' },
                                             { label: 'Total Purchases', value: metrics.totalPurchases, color: '#6366f1' },
                                             { label: 'Total Expenses', value: metrics.totalExpenses, color: '#ef4444' },
-                                            { label: 'Cash Payments on Selected Bills', value: metrics.cashIn, color: '#10b981' },
+                                            { label: 'Cash Payments Applied to Selected Bills', value: metrics.cashIn, color: '#10b981' },
                                             { label: 'Cash Out (Expenses)', value: metrics.cashOut, color: '#f59e0b' },
-                                            { label: 'Payments on Selected Bills', value: metrics.paymentsReceived, color: '#22c55e' },
+                                            { label: 'Payments Applied to Selected Bills', value: metrics.paymentsReceived, color: '#22c55e' },
                                             { label: 'Purchases and Expenses', value: metrics.purchasesAndExpenses, color: '#ec4899' },
-                                            { label: 'Billed less purchases and expenses', value: metrics.billedLessCosts, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444' },
-                                            { label: 'Billed less sales GST, purchases and expenses', value: metrics.billedLessTaxAndCosts, color: periodResultColor },
+                                            { label: 'Net sales less purchases and expenses', value: metrics.billedLessCosts, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444' },
+                                            { label: 'Net sales less sales GST, purchases and expenses', value: metrics.billedLessTaxAndCosts, color: periodResultColor },
                                         ].map(({ label: l, value, color }) => (
                                             <tr key={l} style={{ borderBottom: '1px solid var(--surface-border)' }}>
                                                 <td style={{ padding: '0.65rem 1rem', color: 'var(--text-secondary)' }}>{l}</td>
@@ -318,15 +321,15 @@ export default function FinancialReportsPage() {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: '1rem' }}>
                                 {[
-                                    { label: 'Total Revenue', value: `₹${fmtINR(metrics.totalSales)}`, color: '#10b981', icon: <TrendingUp size={18} /> },
+                                    { label: 'Net Revenue', value: `₹${fmtINR(metrics.totalSales)}`, color: '#10b981', icon: <TrendingUp size={18} /> },
                                     { label: 'Taxable (Ex GST)', value: `₹${fmtINR(metrics.totalTaxable)}`, color: '#6366f1', icon: <BarChart3 size={18} /> },
                                     { label: 'GST on Sales', value: `₹${fmtINR(metrics.totalGst)}`, color: '#f59e0b', icon: <FileText size={18} /> },
                                     { label: 'Total Expenses', value: `₹${fmtINR(metrics.totalExpenses)}`, color: '#ef4444', icon: <TrendingDown size={18} /> },
-                                    { label: 'Billed less sales GST, purchases and expenses', value: `₹${fmtINR(metrics.billedLessTaxAndCosts)}`, color: periodResultColor, icon: metrics.billedLessTaxAndCosts >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
+                                    { label: 'Net sales less sales GST, purchases and expenses', value: `₹${fmtINR(metrics.billedLessTaxAndCosts)}`, color: periodResultColor, icon: metrics.billedLessTaxAndCosts >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} /> },
                                 ].map(s => (
                                     <div key={s.label} style={{ background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderLeft: `4px solid ${s.color}`, borderRadius: '14px', padding: '1.25rem' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: s.color, marginBottom: '0.4rem', fontSize: '0.73rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{s.icon}{s.label}</div>
-                                        <div style={{ fontSize: '1.2rem', fontWeight: 800, color: s.label === 'Billed less sales GST, purchases and expenses' ? periodResultColor : 'inherit' }}>{s.value}</div>
+                                        <div style={{ fontSize: '1.2rem', fontWeight: 800, color: s.label === 'Net sales less sales GST, purchases and expenses' ? periodResultColor : 'inherit' }}>{s.value}</div>
                                     </div>
                                 ))}
                             </div>
@@ -339,7 +342,7 @@ export default function FinancialReportsPage() {
                                         <tr style={{ background: 'hsla(152,60%,40%,0.06)' }}>
                                             <td colSpan={2} style={{ padding: '0.65rem 1rem', fontWeight: 800, fontSize: '0.82rem', textTransform: 'uppercase' as const, letterSpacing: '0.06em', color: '#10b981' }}>INCOME</td>
                                         </tr>
-                                        {[['Total Sales (Invoiced)', `₹${fmtINR(metrics.totalSales)}`], ['  Taxable Value (Ex-GST)', `₹${fmtINR(metrics.totalTaxable)}`], ['  GST on Sales', `₹${fmtINR(metrics.totalGst)}`], [`  Invoices (${metrics.orderCount})`, '']].map(([k, v]) => (
+                                        {[['Net Sales (after returns)', `₹${fmtINR(metrics.totalSales)}`], ['  Taxable Value (Ex-GST)', `₹${fmtINR(metrics.totalTaxable)}`], ['  GST on Sales', `₹${fmtINR(metrics.totalGst)}`], [`  Invoices (${metrics.orderCount})`, '']].map(([k, v]) => (
                                             <tr key={k} style={{ borderBottom: '1px solid var(--surface-border)' }}>
                                                 <td style={{ padding: '0.65rem 1.25rem', color: 'var(--text-secondary)' }}>{k}</td>
                                                 <td style={{ padding: '0.65rem 1rem', textAlign: 'right', fontWeight: 600 }}>{v}</td>
@@ -365,11 +368,11 @@ export default function FinancialReportsPage() {
                                             <td colSpan={2} style={{ padding: '0.65rem 1rem', fontWeight: 800, fontSize: '0.82rem', textTransform: 'uppercase' as const, letterSpacing: '0.06em', color: periodResultColor }}>Period totals</td>
                                         </tr>
                                         <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
-                                            <td style={{ padding: '0.65rem 1.25rem', color: 'var(--text-secondary)' }}>Billed less purchases and expenses</td>
+                                            <td style={{ padding: '0.65rem 1.25rem', color: 'var(--text-secondary)' }}>Net sales less purchases and expenses</td>
                                             <td style={{ padding: '0.65rem 1rem', textAlign: 'right', fontWeight: 700, color: metrics.billedLessCosts >= 0 ? '#10b981' : '#ef4444' }}>₹{fmtINR(metrics.billedLessCosts)}</td>
                                         </tr>
                                         <tr style={{ background: metrics.billedLessTaxAndCosts >= 0 ? 'hsla(160,84%,39%,0.08)' : 'hsla(0,84%,60%,0.08)' }}>
-                                            <td style={{ padding: '1rem 1.25rem', fontWeight: 900, fontSize: '1rem' }}>Billed less sales GST, purchases and expenses</td>
+                                            <td style={{ padding: '1rem 1.25rem', fontWeight: 900, fontSize: '1rem' }}>Net sales less sales GST, purchases and expenses</td>
                                             <td style={{ padding: '1rem', textAlign: 'right', fontWeight: 900, fontSize: '1.15rem', color: periodResultColor }}>₹{fmtINR(metrics.billedLessTaxAndCosts)}</td>
                                         </tr>
                                     </tbody>

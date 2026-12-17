@@ -147,30 +147,6 @@ async function fallBackToSelf(orderId: string, o: FirebaseFirestore.DocumentData
 }
 
 /**
- * Seller chose "Manual Delivery" at acceptance time — record this explicitly so
- * the trigger does not need to infer it from the absence of a shipment doc, and
- * so the UI can show a consistent "seller delivers" state.
- */
-export async function setSellerDelivery(orderId: string): Promise<void> {
-  const snap = await orderRef(orderId).get();
-  const o = snap.data();
-  if (!o) return;
-  // If a shipment is already in flight (e.g., automation fired before the flag
-  // arrived), do not overwrite it.
-  if (o.shipment?.stage) return;
-  await orderRef(orderId).update({
-    shipment: {
-      mode: "self",
-      stage: "self",
-      active: false,
-      sellerKey: key10(o.sellerPhone ?? o.sellerId),
-      decidedAt: nowIso(),
-    },
-    updatedAt: nowIso(),
-  });
-}
-
-/**
  * Courier automation was switched off (admin → Courier delivery) while an order
  * sat in "booking": hand it to the seller rather than leave it stuck.
  */

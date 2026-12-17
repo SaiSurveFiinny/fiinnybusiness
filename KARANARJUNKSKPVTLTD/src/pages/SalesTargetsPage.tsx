@@ -1,3 +1,4 @@
+import { resolveSalesBill } from '../utils/salesReport';
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Target, ReceiptText, Wallet, ChevronLeft, ChevronRight, Trophy, Loader2, TrendingUp } from 'lucide-react';
@@ -217,9 +218,11 @@ export default function SalesTargetsPage() {
         let invTotal = 0;
         soSnap.docs.forEach(d => {
           const so = d.data();
-          const invDate: string = so.invoiceDate || '';
+          const bill = resolveSalesBill(d.id, so);
+          if (!bill) return;
+          const invDate = bill.date;
           if (invDate.startsWith(selectedMonth) && scopedRetailerIds.has(so.retailerId ?? '')) {
-            invTotal += Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0);
+            invTotal += bill.netSales;
           }
         });
 

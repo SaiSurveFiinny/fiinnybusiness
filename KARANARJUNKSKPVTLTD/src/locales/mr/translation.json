@@ -134,7 +134,16 @@
     "full_address": "पूर्ण पत्ता (ऐच्छिक)",
     "placeholder_full_address": "रस्ता, खूण, इ.",
     "select_state": "राज्य निवडा…",
-    "select_district": "जिल्हा निवडा…"
+    "select_district": "जिल्हा निवडा…",
+    "credit_settings": "क्रेडिट सेटिंग्ज",
+    "credit_limit": "क्रेडिट मर्यादा (₹)",
+    "credit_limit_placeholder": "मर्यादा नसल्यास रिकामे ठेवा",
+    "credit_limit_type": "क्रेडिट मर्यादेचा प्रकार",
+    "credit_limit_hard": "हार्ड मर्यादा",
+    "credit_limit_soft": "सॉफ्ट मर्यादा",
+    "credit_limit_help": "ही मर्यादा रिटेलरच्या एकूण थकबाकी B2B रकमेवर लागू होते (सर्व इनव्हॉइस, भरणा, परतावा व क्रेडिट नोट वजा करून). मर्यादा नसल्यास रिकामे ठेवा.",
+    "credit_limit_hard_help": "हार्ड मर्यादा: ज्या नवीन B2B इनव्हॉइसमुळे थकबाकी मर्यादेपेक्षा जास्त होईल, ते सेव्ह होणार नाही.",
+    "credit_limit_soft_help": "सॉफ्ट मर्यादा: इशारा दिसतो, पण इनव्हॉइस तरीही सेव्ह करता येते."
   },
   "manage_retailers": {
     "title": "किरकोळ विक्रेते व्यवस्थापित करा",
@@ -186,6 +195,8 @@
   },
   "worklist_details": {
     "back_to_worklist": "वर्कलिस्टवर परत",
+    "credit_limit": "क्रेडिट मर्यादा",
+    "credit_limit_not_set": "निश्चित नाही",
     "retailer_deleted": "किरकोळ विक्रेता यशस्वीरित्या हटवला",
     "delete_error": "आयटम हटवताना त्रुटी",
     "add_task_placeholder": "नवीन कार्य जोडा...",

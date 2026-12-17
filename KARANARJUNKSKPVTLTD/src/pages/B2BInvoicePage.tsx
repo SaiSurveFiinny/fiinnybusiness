@@ -1,8 +1,9 @@
 import { erpDateKey } from '../utils/dateRanges';
 import { salesReportDate } from '../utils/salesReport';
 import { useState, useEffect, useRef } from 'react';
-import { Save, Loader2, Printer, Plus, Trash2, UserPlus, ArrowLeft, Truck, Lock, LockOpen } from 'lucide-react';
+import { Save, Loader2, Printer, Plus, Trash2, UserPlus, ArrowLeft, Truck, Lock, LockOpen, ShieldCheck, ShieldAlert, FileText } from 'lucide-react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
+import { createPortal } from 'react-dom';
 import UpiQrCode from '../components/UpiQrCode';
 import {
     addDoc, collection, deleteDoc, getDoc, getDocs, runTransaction, serverTimestamp, updateDoc, writeBatch, doc,
@@ -22,8 +23,16 @@ import { getAllConfiguredLicenses } from '../utils/invoiceCategories';
 import { validateGSTIN } from '../utils/gstinValidator';
 import { INVOICE_CONTACT_LABEL } from '../utils/constants';
 import { logAudit } from '../utils/auditLog';
-import { b2bReturnedAmount } from '../utils/retailerFinancials';
+import { b2bReturnedAmount, type RetailerSalesOrder } from '../utils/retailerFinancials';
 import { getB2BRetailerError } from '../utils/b2bInvoiceValidation';
+import {
+    evaluateCreditLimit, formatINR, projectRetailerOutstanding, readCreditSettings,
+    type CreditLimitEvaluation,
+} from '../utils/retailerCreditLimit';
+import {
+    DRAFT_COUNTER_ID, INVOICE_DRAFTS_SUBCOLLECTION, canManageInvoiceDrafts, formatDraftNumber, withoutUndefined,
+    type InvoiceDraft,
+} from '../utils/b2bInvoiceDraft';
 
 // ─────────────────────────────────────────────
 // Types
@@ -75,6 +84,9 @@ interface B2BRow {
 }
 
 const PAYMENT_MODES = ['Cash', '15 Days', '30 Days', '45 Days', 'Credit'];
+
+// Thrown inside the draft → invoice transaction when the draft has vanished.
+const DRAFT_GONE = 'B2B_INVOICE_DRAFT_GONE';
 
 // Digits-only phone comparison — partner numbers are stored in inconsistent
 // shapes across imports and manual entry.
@@ -141,9 +153,12 @@ function numberToWords(num: number): string {
 export default function B2BInvoicePage() {
     const { tenantId, tenantData, currentUser, userName, userRole } = useAuth();
     const { showToast } = useToast();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const navigate = useNavigate();
     const prefilledRetailerId = searchParams.get('retailerId') || '';
+    // ?draftId= (with ?retailerId=) continues a saved invoice draft, opened
+    // from Retailer Detail → Drafts. See utils/b2bInvoiceDraft.
+    const prefilledDraftId = searchParams.get('draftId') || '';
 
     const [branding, setBranding] = useState<any>(null);
     const [products, setProducts] = useState<Product[]>([]);
@@ -261,6 +276,9 @@ export default function B2BInvoicePage() {
         if (!prefilledRetailerId || retailers.length === 0) return;
         const r = retailers.find((x: any) => x.id === prefilledRetailerId);
         if (!r) return;
+        // Continuing a draft: its saved buyer details are restored by the draft
+        // load below and must not be overwritten. Prev. Bal is still live.
+        if (prefilledDraftId) { applyRetailerBalance(r); return; }
         setHeader(prev => ({
             ...prev,
             retailerId: r.id,
@@ -275,11 +293,61 @@ export default function B2BInvoicePage() {
     useEffect(() => {
         prefillFromRetailerParam();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [prefilledRetailerId, retailers]);
+    }, [prefilledRetailerId, prefilledDraftId, retailers]);
 
     // ─── Load existing order by orderId query param ───
     const prefilledOrderId = searchParams.get('orderId') || '';
     const [existingOrder, setExistingOrder] = useState<any>(null);
+
+    // ─── Invoice draft (?retailerId=&draftId=) ───
+    // The draft being continued. Its id/number are needed to update it on the
+    // next Save as Draft, and to delete it when it is saved as a real invoice.
+    type LoadedDraft = Pick<InvoiceDraft, 'id' | 'draftNumber' | 'retailerId' | 'createdAt' | 'createdBy'>;
+    const [loadedDraft, setLoadedDraft] = useState<LoadedDraft | null>(null);
+    // `${retailerId}/${draftId}` of a draft this page just wrote, so pointing the
+    // URL at it does not reload (and reset) the form that is already showing it.
+    const draftInFormRef = useRef('');
+
+    /** Drop ?draftId= from the URL, keeping ?retailerId=. */
+    const clearDraftParam = () => {
+        const next = new URLSearchParams(searchParams);
+        if (!next.has('draftId')) return;
+        next.delete('draftId');
+        setSearchParams(next, { replace: true });
+    };
+
+    useEffect(() => {
+        // Drafts are for new invoices only: never mixed with ?orderId= editing.
+        if (!prefilledDraftId || !prefilledRetailerId || !tenantId || prefilledOrderId) return;
+        if (draftInFormRef.current === `${prefilledRetailerId}/${prefilledDraftId}`) return;
+        let cancelled = false;
+        const draftRef = getTenantDoc(db, tenantId, 'retailers', prefilledRetailerId, INVOICE_DRAFTS_SUBCOLLECTION, prefilledDraftId);
+        getDoc(draftRef).then(snap => {
+            if (cancelled) return;
+            if (!snap.exists()) {
+                showToast('This draft no longer exists — it may have been saved as an invoice or deleted. Starting a new invoice.', 'error', 7000);
+                clearDraftParam();
+                return;
+            }
+            const d = snap.data() as Omit<InvoiceDraft, 'id'>;
+            const retailerId = d.retailerId || prefilledRetailerId;
+            setHeader(prev => ({ ...prev, ...d.header, invoiceNo: '', retailerId }));
+            const restored: B2BRow[] = (d.rows || []).map(r => ({ ...EMPTY_ROW(), ...r }));
+            while (restored.length < 5) restored.push(EMPTY_ROW());
+            setRows(restored);
+            setRowSearch({});
+            if (d.billFormat === 'A5' || d.billFormat === 'A4') setBillFormat(d.billFormat);
+            draftInFormRef.current = `${retailerId}/${snap.id}`;
+            setLoadedDraft({ id: snap.id, draftNumber: d.draftNumber, retailerId, createdAt: d.createdAt, createdBy: d.createdBy });
+        }).catch(e => {
+            if (cancelled) return;
+            console.error('Failed to load invoice draft:', e);
+            showToast('Could not open the draft. Starting a new invoice.', 'error', 7000);
+            clearDraftParam();
+        });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [prefilledDraftId, prefilledRetailerId, tenantId, prefilledOrderId]);
     useEffect(() => {
         if (!prefilledOrderId || !tenantId) return;
         getDoc(getTenantDoc(db, tenantId, 'salesOrders', prefilledOrderId)).then(snap => {
@@ -399,6 +467,66 @@ export default function B2BInvoicePage() {
             setPreviousBalance(String(Number(r?.outstandingAmount) || 0));
         }
     };
+
+    // ─── Credit limit: live data for the selected retailer ───
+    // Only loaded when the selected retailer HAS a credit limit configured, so
+    // retailers without one cost no extra reads and behave exactly as before.
+    // Keyed by retailerId; a stale entry for a previously selected retailer is
+    // simply ignored (see creditView below). The save re-reads both fresh.
+    type CreditPayment = { amount?: number | string; orderId?: string; source?: string };
+    const [creditData, setCreditData] = useState<{
+        retailerId: string; orders?: RetailerSalesOrder[]; payments?: CreditPayment[]; error?: boolean;
+    } | null>(null);
+    // In-app credit-limit dialog. Presentation only: it replaces the browser
+    // alert/confirm and resolves with the same yes/no the save already acted on.
+    //   'blocked' — Hard limit: one action, the save never happens.
+    //   'confirm' — Soft limit: Cancel (false) or Save anyway (true).
+    // `evaluation` is absent when the outstanding could not be checked.
+    type CreditPrompt = {
+        kind: 'blocked' | 'confirm';
+        evaluation?: CreditLimitEvaluation;
+        settings: { creditLimit: number; creditLimitType: 'hard' | 'soft' };
+        isPrint: boolean;
+        resolve: (ok: boolean) => void;
+    };
+    const [creditPrompt, setCreditPrompt] = useState<CreditPrompt | null>(null);
+    const askCredit = (p: Omit<CreditPrompt, 'resolve'>) =>
+        new Promise<boolean>(resolve => setCreditPrompt({ ...p, resolve }));
+    const closeCreditPrompt = (ok: boolean) => {
+        if (!creditPrompt) return;
+        creditPrompt.resolve(ok);
+        setCreditPrompt(null);
+    };
+    // Escape = the safe choice (go back without saving).
+    useEffect(() => {
+        if (!creditPrompt) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') { creditPrompt.resolve(false); setCreditPrompt(null); }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [creditPrompt]);
+
+    const selectedCreditSettings = readCreditSettings(retailers.find(r => r.id === header.retailerId));
+    const hasCreditLimit = !!selectedCreditSettings;
+    useEffect(() => {
+        if (!tenantId || !header.retailerId || !hasCreditLimit) return;
+        const rid = header.retailerId;
+        const merge = (patch: { orders?: RetailerSalesOrder[]; payments?: CreditPayment[]; error?: boolean }) =>
+            setCreditData(prev => ({ ...(prev?.retailerId === rid ? prev : { retailerId: rid }), ...patch }));
+        const onError = (e: unknown) => { console.error('Credit limit data unavailable:', e); merge({ error: true }); };
+        const unsubOrders = onSnapshot(
+            query(getTenantCollection(db, tenantId, 'salesOrders'), where('retailerId', '==', rid)),
+            snap => merge({ orders: snap.docs.map(d => ({ id: d.id, ...d.data() } as RetailerSalesOrder)) }),
+            onError,
+        );
+        const unsubPayments = onSnapshot(
+            getTenantCollection(db, tenantId, 'retailers', rid, 'payments'),
+            snap => merge({ payments: snap.docs.map(d => d.data() as CreditPayment) }),
+            onError,
+        );
+        return () => { unsubOrders(); unsubPayments(); };
+    }, [tenantId, header.retailerId, hasCreditLimit]);
 
     // ─── Auto-fill buyer by phone ───
     // Matches on digits only: numbers are stored inconsistently (numeric type,
@@ -606,6 +734,78 @@ ${styles}
     // New invoices must be linked to a saved retailer (null = OK / editing).
     const retailerError = getB2BRetailerError({ isEditing, retailerId: header.retailerId, buyerName: header.buyerName, retailers });
 
+    // The status this save writes. 'confirmed' enters the tracking pipeline
+    // (Order Placed → Dispatched → Delivered). Cash invoices are immediately
+    // settled so 'paid' is correct there. On edit we preserve the existing
+    // tracking status if it's already in the pipeline. Shared by the order
+    // payload and the credit-limit projection so the two always agree.
+    const resolveOrderStatus = (): string => {
+        if (header.modeOfPayment === 'Cash') return 'paid';
+        if (isEditing) {
+            const cur = existingOrder?.status || '';
+            if (['confirmed', 'dispatched', 'delivered', 'cancelled'].includes(cur)) return cur;
+        }
+        return 'confirmed';
+    };
+    // Cash invoices record a payment entry for the full amount (see the save's
+    // bookkeeping), which is the only up-front payment a B2B invoice carries.
+    const upfrontPayment = header.modeOfPayment === 'Cash' ? netAmount : 0;
+
+    /** Credit-limit outcome for this invoice against the given orders/payments. */
+    const evaluateInvoiceCredit = (orders: RetailerSalesOrder[], payments: CreditPayment[]): CreditLimitEvaluation | null => {
+        if (!selectedCreditSettings) return null;
+        const { current, projected } = projectRetailerOutstanding(orders, payments, {
+            grandTotal: netAmount,
+            status: resolveOrderStatus(),
+            upfrontPayment,
+            editingOrderId: isEditing ? prefilledOrderId : undefined,
+        });
+        return evaluateCreditLimit(selectedCreditSettings, current, projected);
+    };
+    // Live panel: only data for the currently selected retailer counts.
+    const creditView = creditData && creditData.retailerId === header.retailerId ? creditData : null;
+    const liveCredit = creditView?.orders && creditView?.payments ? evaluateInvoiceCredit(creditView.orders, creditView.payments) : null;
+
+    /**
+     * Credit-limit check, run by Save AND Save & Print before stock validation
+     * and before an invoice number is generated, so a blocked save never
+     * writes anything or consumes a number. Reads the retailer's orders and
+     * payments fresh. Returns true when the save may go ahead.
+     * No limit configured → true without any read (behaviour unchanged).
+     */
+    const passesCreditLimit = async (isPrint: boolean): Promise<{ ok: boolean; note?: string }> => {
+        if (!tenantId || !header.retailerId || !selectedCreditSettings) return { ok: true };
+        const settings = selectedCreditSettings;
+        const isHard = settings.creditLimitType === 'hard';
+        let result: CreditLimitEvaluation | null;
+        try {
+            const [ordersSnap, paymentsSnap] = await Promise.all([
+                getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), where('retailerId', '==', header.retailerId))),
+                getDocs(getTenantCollection(db, tenantId, 'retailers', header.retailerId, 'payments')),
+            ]);
+            result = evaluateInvoiceCredit(
+                ordersSnap.docs.map(d => ({ id: d.id, ...d.data() } as RetailerSalesOrder)),
+                paymentsSnap.docs.map(d => d.data() as CreditPayment),
+            );
+        } catch (e) {
+            console.error('Credit limit check failed:', e);
+            if (isHard) {
+                await askCredit({ kind: 'blocked', settings, isPrint });
+                return { ok: false };
+            }
+            const go = await askCredit({ kind: 'confirm', settings, isPrint });
+            return go ? { ok: true, note: 'Soft credit limit could not be checked — saved anyway' } : { ok: false };
+        }
+        if (!result || !result.exceeds) return { ok: true };
+        if (result.blocks) {
+            await askCredit({ kind: 'blocked', evaluation: result, settings, isPrint });
+            return { ok: false };
+        }
+        return await askCredit({ kind: 'confirm', evaluation: result, settings, isPrint })
+            ? { ok: true, note: `Soft credit limit exceeded — outstanding ${formatINR(result.projected)} vs limit ${formatINR(result.settings.creditLimit)}` }
+            : { ok: false };
+    };
+
     const handleUnlock = async () => {
         if (!tenantId || !prefilledOrderId) return;
         await updateDoc(getTenantDoc(db, tenantId, 'salesOrders', prefilledOrderId), { manuallyUnlocked: true });
@@ -622,6 +822,35 @@ ${styles}
         if (retailerError) { alert(retailerError); return; }
         // Salesperson is OPTIONAL — it may be left empty. (Transporter is optional too.)
         if (activeRows.length === 0) { alert('Please add at least one item.'); return; }
+
+        // ── Continuing a draft: it must still exist ─────────────────────────
+        // A draft already saved as an invoice (e.g. in another tab) or deleted
+        // must not produce a second invoice. Checked before any number is used.
+        const convertingDraft = !isEditing ? loadedDraft : null;
+        const draftDocRef = convertingDraft
+            ? getTenantDoc(db, tenantId, 'retailers', convertingDraft.retailerId, INVOICE_DRAFTS_SUBCOLLECTION, convertingDraft.id)
+            : null;
+        if (draftDocRef) {
+            let draftExists = false;
+            try { draftExists = (await getDoc(draftDocRef)).exists(); } catch (e) { console.error('Draft check failed:', e); }
+            if (!draftExists) {
+                alert(`Draft ${convertingDraft!.draftNumber} no longer exists — it may already have been saved as an invoice or deleted. Nothing was saved. Check the retailer's B2B Orders before saving again.`);
+                return;
+            }
+        }
+
+        // ── Retailer credit limit (Hard blocks, Soft warns) ──────────────
+        // Before stock validation and invoice-number generation: a blocked or
+        // cancelled save writes nothing and consumes no number.
+        setIsProcessing(true);
+        let credit: { ok: boolean; note?: string };
+        try {
+            credit = await passesCreditLimit(isPrint);
+        } finally {
+            setIsProcessing(false);
+        }
+        if (!credit.ok) return;
+        const creditNote = credit.note ? ` · ${credit.note}` : '';
 
         // Resolve productId by exact name match when the row was typed but the
         // autocomplete suggestion was never clicked — otherwise stock deduction
@@ -728,17 +957,8 @@ ${styles}
                 // only — never affects totals). Omitted when no custom design is
                 // published, so the invoice falls back to the Classic layout.
                 ...(hasCustomDesign ? { invoiceDesign: { id: publishedDesign.id, version: publishedDesign.version } } : {}),
-                // 'confirmed' enters the tracking pipeline (Order Placed → Dispatched → Delivered).
-                // Cash invoices are immediately settled so 'paid' is correct there.
-                // On edit we preserve the existing tracking status if it's already in the pipeline.
-                status: (() => {
-                    if (header.modeOfPayment === 'Cash') return 'paid';
-                    if (isEditing) {
-                        const cur = existingOrder?.status || '';
-                        if (['confirmed', 'dispatched', 'delivered', 'cancelled'].includes(cur)) return cur;
-                    }
-                    return 'confirmed';
-                })(),
+                // See resolveOrderStatus (shared with the credit-limit projection).
+                status: resolveOrderStatus(),
                 paymentStatus: header.modeOfPayment === 'Cash' ? 'Paid' : 'Pending',
                 // amountPaid mirrors paymentStatus here so the same field every other
                 // screen reads (WorklistDetailsPage's order cards, Add Payment, etc.)
@@ -752,14 +972,32 @@ ${styles}
                     ...orderPayload,
                     updatedAt: serverTimestamp(),
                 });
-                logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Update', entityName: header.buyerName || 'Customer', entityId: prefilledOrderId, description: `B2B Invoice edited · ${invNo} · ₹${netAmount.toLocaleString('en-IN')}`, after: { orderNumber: invNo, grandTotal: netAmount, modeOfPayment: header.modeOfPayment } });
+                logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Update', entityName: header.buyerName || 'Customer', entityId: prefilledOrderId, description: `B2B Invoice edited · ${invNo} · ₹${netAmount.toLocaleString('en-IN')}${creditNote}`, after: { orderNumber: invNo, grandTotal: netAmount, modeOfPayment: header.modeOfPayment } });
             } else {
-                const ref = await addDoc(getTenantCollection(db, tenantId, 'salesOrders'), {
-                    ...orderPayload,
-                    createdAt: serverTimestamp(),
-                });
-                savedOrderId = ref.id;
-                logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Generate Invoice', entityName: header.buyerName || 'Customer', entityId: savedOrderId, description: `B2B Invoice created · ${invNo} · ₹${netAmount.toLocaleString('en-IN')}`, after: { orderNumber: invNo, grandTotal: netAmount, modeOfPayment: header.modeOfPayment } });
+                if (draftDocRef && convertingDraft) {
+                    // From a draft: the invoice is written and the draft deleted in
+                    // ONE transaction, so the draft can never outlive its invoice
+                    // (or be converted twice). If it vanished since the check above,
+                    // nothing is written.
+                    const orderRef = doc(getTenantCollection(db, tenantId, 'salesOrders'));
+                    await runTransaction(db, async tx => {
+                        const draftSnap = await tx.get(draftDocRef);
+                        if (!draftSnap.exists()) throw new Error(DRAFT_GONE);
+                        tx.set(orderRef, { ...orderPayload, createdAt: serverTimestamp() });
+                        tx.delete(draftDocRef);
+                    });
+                    savedOrderId = orderRef.id;
+                    setLoadedDraft(null);
+                    draftInFormRef.current = '';
+                } else {
+                    const ref = await addDoc(getTenantCollection(db, tenantId, 'salesOrders'), {
+                        ...orderPayload,
+                        createdAt: serverTimestamp(),
+                    });
+                    savedOrderId = ref.id;
+                }
+                const draftNote = convertingDraft ? ` · from draft ${convertingDraft.draftNumber} (draft removed)` : '';
+                logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Generate Invoice', entityName: header.buyerName || 'Customer', entityId: savedOrderId, description: `B2B Invoice created · ${invNo} · ₹${netAmount.toLocaleString('en-IN')}${creditNote}${draftNote}`, after: { orderNumber: invNo, grandTotal: netAmount, modeOfPayment: header.modeOfPayment, ...(convertingDraft ? { fromDraftId: convertingDraft.id, fromDraftNumber: convertingDraft.draftNumber } : {}) } });
 
                 // ── FIFO batch deduction for new invoices ─────────────────
                 const saleLines = lineItems
@@ -947,9 +1185,99 @@ ${styles}
             // bookkeeping has its own handler — so "nothing was saved" is
             // accurate, and retrying is genuinely the right thing to do.
             console.error(e);
-            alert('Error saving invoice — nothing was saved. Please try again.');
+            if (e instanceof Error && e.message === DRAFT_GONE) {
+                alert(`Draft ${convertingDraft?.draftNumber || ''} no longer exists — it may already have been saved as an invoice or deleted. Nothing was saved. Check the retailer's B2B Orders before saving again.`);
+            } else {
+                alert('Error saving invoice — nothing was saved. Please try again.');
+            }
         }
         setIsProcessing(false);
+    };
+
+    // ─── Save as Draft ───
+    // Saves the form, unfinished, under the selected retailer. It writes ONLY
+    // the draft document (and, for a new draft, the separate draft counter):
+    // never salesOrders, payments, stock, the retailer's totals, or the invoice
+    // counter. No credit-limit or stock check: nothing is billed until the
+    // draft is saved as an invoice through handleSave, which runs them all.
+    // Offered only to roles the rules let write retailer subcollections.
+    const canSaveDraft = canManageInvoiceDrafts(userRole) && !prefilledOrderId && !isEditing;
+    const handleSaveDraft = async () => {
+        if (!tenantId || !canSaveDraft || isProcessing) return;
+        if (retailerError) { showToast(retailerError, 'error', 6000); return; }
+        if (activeRows.length === 0) { showToast('Add at least one item before saving a draft.', 'error'); return; }
+
+        const retailerId = header.retailerId;
+        const { invoiceNo: _invoiceNo, ...draftHeader } = header;
+        void _invoiceNo; // the official number is never stored on a draft
+        const by = { uid: currentUser?.uid || '', name: userName || currentUser?.email || 'Unknown' };
+        const body = {
+            retailerId,
+            retailerName: header.buyerName,
+            header: draftHeader,
+            rows: activeRows.map(r => withoutUndefined({ ...r })),
+            billFormat,
+            itemCount: activeRows.length,
+            netAmount,
+            updatedAt: serverTimestamp(),
+            updatedBy: by,
+        };
+        const draftsOf = (rid: string) => getTenantCollection(db, tenantId, 'retailers', rid, INVOICE_DRAFTS_SUBCOLLECTION);
+
+        setIsProcessing(true);
+        try {
+            let saved: LoadedDraft;
+            if (loadedDraft && loadedDraft.retailerId === retailerId) {
+                // Same draft, same retailer: update in place (fails if it was
+                // converted or deleted meanwhile — it is not silently recreated).
+                await updateDoc(doc(draftsOf(retailerId), loadedDraft.id), body);
+                saved = loadedDraft;
+            } else if (loadedDraft) {
+                // Retailer changed: move the draft under the new retailer, keeping
+                // its draft number, in one batch.
+                const newRef = doc(draftsOf(retailerId));
+                const createdAt = loadedDraft.createdAt ?? serverTimestamp();
+                const createdBy = loadedDraft.createdBy ?? by;
+                const wb = writeBatch(db);
+                wb.set(newRef, { ...body, draftNumber: loadedDraft.draftNumber, createdAt, createdBy });
+                wb.delete(doc(draftsOf(loadedDraft.retailerId), loadedDraft.id));
+                await wb.commit();
+                saved = { ...loadedDraft, id: newRef.id, retailerId, createdBy };
+            } else {
+                // New draft: next draft number and the draft itself in one
+                // transaction (counters/b2bDraftCounter — not the invoice counter).
+                const newRef = doc(draftsOf(retailerId));
+                const counterRef = getTenantDoc(db, tenantId, 'counters', DRAFT_COUNTER_ID);
+                const draftNumber = await runTransaction(db, async tx => {
+                    const snap = await tx.get(counterRef);
+                    const seq = (snap.exists() ? Number(snap.data().lastDraftNumber) || 0 : 0) + 1;
+                    const num = formatDraftNumber(seq);
+                    tx.set(counterRef, { lastDraftNumber: seq }, { merge: true });
+                    tx.set(newRef, { ...body, draftNumber: num, createdAt: serverTimestamp(), createdBy: by });
+                    return num;
+                });
+                saved = { id: newRef.id, draftNumber, retailerId, createdBy: by };
+            }
+            setLoadedDraft(saved);
+            // Point the URL at the draft (refresh-safe) without reloading the form.
+            draftInFormRef.current = `${saved.retailerId}/${saved.id}`;
+            const next = new URLSearchParams(searchParams);
+            next.set('retailerId', saved.retailerId);
+            next.set('draftId', saved.id);
+            setSearchParams(next, { replace: true });
+            showToast(`Draft ${saved.draftNumber} saved. No invoice was created.`, 'success');
+        } catch (e) {
+            console.error('Save as Draft failed:', e);
+            const code = (e as { code?: string })?.code;
+            showToast(
+                code === 'permission-denied' ? 'You do not have permission to save invoice drafts.'
+                    : code === 'not-found' ? 'This draft no longer exists — it may have been saved as an invoice or deleted. Nothing was saved.'
+                    : 'Could not save the draft — nothing was saved. Please try again.',
+                'error', 7000,
+            );
+        } finally {
+            setIsProcessing(false);
+        }
     };
 
     const resetForm = () => {
@@ -959,6 +1287,12 @@ ${styles}
         setRowSearch({});
         setSalesmanSearch('');
         autoFilledBatchesRef.current.clear();
+        // A draft is finished once its invoice saves (the save deleted it): the
+        // next invoice starts fresh, so drop ?draftId= (the prefill effect then
+        // re-runs for the retailer).
+        setLoadedDraft(null);
+        draftInFormRef.current = '';
+        clearDraftParam();
         // Opened from a retailer's page (?retailerId=): keep that retailer for
         // the next invoice, exactly as on first open. Prev. Bal is recomputed
         // live, so it now includes the invoice just saved.
@@ -1114,14 +1448,57 @@ ${styles}
     };
 
 
+    // Live credit-limit summary — rendered once, in the top toolbar. Same data
+    // and conditions as before (liveCredit / creditView); only its position moved.
+    const creditPanel = selectedCreditSettings && header.retailerId && !isLocked ? (() => {
+        const isHard = selectedCreditSettings.creditLimitType === 'hard';
+        const tone = !liveCredit ? '#64748b' : liveCredit.blocks ? '#c62828' : liveCredit.warns ? '#d97706' : '#2E7D32';
+        const Icon = liveCredit?.exceeds ? ShieldAlert : ShieldCheck;
+        const stat = (label: string, value: string, strong = false) => (
+            <span style={{ whiteSpace: 'nowrap' }}>{label}: <strong style={{ fontWeight: strong ? 800 : 600 }}>{value}</strong></span>
+        );
+        return (
+            <div data-testid="credit-limit-panel" role={liveCredit?.exceeds ? 'alert' : 'status'} className="b2b-toolbar-credit"
+                style={{ padding: '0.6rem 0.9rem', borderRadius: '10px', border: `1px solid ${tone}55`, background: `${tone}14`, color: tone, fontSize: '0.82rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, marginBottom: '0.3rem' }}>
+                    <Icon size={16} />
+                    Credit limit {formatINR(selectedCreditSettings.creditLimit)} · {isHard ? 'Hard Limit' : 'Soft Limit'}
+                </div>
+                {creditView?.error ? (
+                    <div>The outstanding balance could not be loaded here. It is checked again when you save{isHard ? ', and the invoice is not saved if it cannot be checked' : ''}.</div>
+                ) : !liveCredit ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><Loader2 className="animate-spin" size={13} /> Checking outstanding balance…</div>
+                ) : (
+                    <>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 1.1rem', color: 'var(--text-secondary, #333)' }}>
+                            {stat('Current outstanding', formatINR(liveCredit.current))}
+                            {stat('This invoice adds', formatINR(Math.max(0, liveCredit.increase)))}
+                            {stat('After this invoice', formatINR(liveCredit.projected), true)}
+                            {stat('Available before this invoice', formatINR(liveCredit.available))}
+                        </div>
+                        {liveCredit.blocks && (
+                            <div style={{ marginTop: '0.3rem', fontWeight: 600 }}>
+                                Over the Hard limit by {formatINR(liveCredit.excess)} — this invoice cannot be saved.
+                            </div>
+                        )}
+                        {liveCredit.warns && (
+                            <div style={{ marginTop: '0.3rem', fontWeight: 600 }}>
+                                Over the Soft limit by {formatINR(liveCredit.excess)} — you will be asked to confirm before saving.
+                            </div>
+                        )}
+                        {!liveCredit.exceeds && liveCredit.alreadyOver && (
+                            <div style={{ marginTop: '0.3rem' }}>
+                                This retailer is already above the limit. This invoice does not add to the outstanding, so it can be saved.
+                            </div>
+                        )}
+                    </>
+                )}
+            </div>
+        );
+    })() : null;
+
     return (
         <div style={{ background: 'var(--surface-base)', padding: '2rem', minHeight: '100vh' }} className="b2b-wrapper">
-            {prefilledRetailerId && (
-                <button className="btn btn-secondary no-print" onClick={() => navigate(`/worklist/${prefilledRetailerId}`)}
-                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem', fontSize: '0.875rem', padding: '0.5rem 1rem' }}>
-                    <ArrowLeft size={16} /> Back to Partner
-                </button>
-            )}
             <style>{`
                 @media print {
                     @page { ${billFormat === 'A4' ? 'size: A4 portrait; margin: 8mm;' : 'size: A5 landscape; margin: 4mm;'} }
@@ -1142,11 +1519,23 @@ ${styles}
                 .b2b-dropdown { position: absolute; top: 100%; left: 0; min-width: 220px; max-height: 200px; overflow-y: auto; background: #fff; border: 1px solid #ccc; box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 1000; }
                 .b2b-dropdown-item { padding: 6px 10px; cursor: pointer; font-size: 0.85rem; border-bottom: 1px solid #eee; text-align: left; }
                 .b2b-dropdown-item:hover { background: #e8f5e9; }
+                /* Toolbar credit panel: centred between the left controls and
+                   Onboard New Retailer; drops to its own full-width row when narrow. */
+                .b2b-toolbar-credit { flex: 1 1 380px; min-width: 0; max-width: 640px; }
+                @media (max-width: 900px) {
+                    .b2b-toolbar-credit { order: 3; flex-basis: 100%; max-width: none; }
+                }
             `}</style>
 
-            {/* ── Toolbar: paper-size selector + Onboard Retailer (no-print) ── */}
-            <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem', maxWidth: '1050px', marginLeft: 'auto', marginRight: 'auto' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+            {/* ── Toolbar: Back to Partner + paper size | credit limit | Onboard Retailer (no-print) ── */}
+            <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem 1rem', flexWrap: 'wrap', marginBottom: '0.75rem', maxWidth: '1050px', marginLeft: 'auto', marginRight: 'auto' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.75rem', flex: '0 0 auto' }}>
+                    {prefilledRetailerId && (
+                        <button className="btn btn-secondary" onClick={() => navigate(`/worklist/${prefilledRetailerId}`)}
+                            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem', padding: '0.5rem 1rem' }}>
+                            <ArrowLeft size={16} /> Back to Partner
+                        </button>
+                    )}
                     {/* Paper-size selector — accountant can print A5 or A4 */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Print size:</span>
@@ -1160,9 +1549,10 @@ ${styles}
                         </div>
                     </div>
                 </div>
+                {creditPanel}
                 <Link
                     to="/onboarding"
-                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1.1rem', background: 'var(--primary-light)', color: '#fff', borderRadius: '10px', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', fontFamily: 'inherit' }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1.1rem', background: 'var(--primary-light)', color: '#fff', borderRadius: '10px', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', fontFamily: 'inherit', flex: '0 0 auto' }}
                 >
                     <UserPlus size={16} /> Onboard New Retailer
                 </Link>
@@ -1996,7 +2386,12 @@ ${styles}
                                 {retailerError}
                             </div>
                         )}
-                        <div style={{ display: 'flex', gap: '1rem' }}>
+                        {loadedDraft && !isEditing && (
+                            <div data-testid="invoice-draft-banner" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1rem', background: 'rgba(84,110,122,0.08)', border: '1px solid rgba(84,110,122,0.3)', borderRadius: '8px', fontSize: '0.82rem', color: 'var(--text-secondary, #455A64)', fontWeight: 600, textAlign: 'center' }}>
+                                <FileText size={14} /> Continuing draft {loadedDraft.draftNumber} — the invoice number is assigned only when you save the invoice.
+                            </div>
+                        )}
+                        <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
                             <button onClick={() => handleSave(true)} disabled={isDisabled}
                                 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 2rem', fontSize: '1rem', borderRadius: '8px', background: isDisabled ? '#9cb8e0' : '#1565C0', color: '#fff', border: 'none', cursor: isDisabled ? 'not-allowed' : 'pointer', fontWeight: 700 }}>
                                 {isProcessing ? <Loader2 className="animate-spin" size={18} /> : <Printer size={18} />} Save & Print
@@ -2005,10 +2400,105 @@ ${styles}
                                 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 2rem', fontSize: '1rem', borderRadius: '8px', background: isDisabled ? '#7fb57f' : '#2E7D32', color: '#fff', border: 'none', cursor: isDisabled ? 'not-allowed' : 'pointer', fontWeight: 700 }}>
                                 {isProcessing ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />} Save Invoice
                             </button>
+                            {canSaveDraft && (() => {
+                                const draftDisabled = isProcessing || missingFields.length > 0;
+                                return (
+                                    <button onClick={handleSaveDraft} disabled={draftDisabled} data-testid="save-as-draft"
+                                        title="Save this form for the selected retailer without creating an invoice"
+                                        style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 2rem', fontSize: '1rem', borderRadius: '8px', background: '#fff', color: draftDisabled ? '#90A4AE' : '#37474F', border: `1.5px solid ${draftDisabled ? '#CFD8DC' : '#78909C'}`, cursor: draftDisabled ? 'not-allowed' : 'pointer', fontWeight: 700 }}>
+                                        {isProcessing ? <Loader2 className="animate-spin" size={18} /> : <FileText size={18} />} {loadedDraft ? 'Update Draft' : 'Save as Draft'}
+                                    </button>
+                                );
+                            })()}
                         </div>
                     </div>
                 );
             })()}
+
+            {/* ── CREDIT LIMIT DIALOG (Hard: blocked · Soft: confirm) ── */}
+            {creditPrompt && createPortal((() => {
+                const { kind, evaluation: ev, settings, isPrint } = creditPrompt;
+                const isHard = settings.creditLimitType === 'hard';
+                const tone = kind === 'blocked' ? 'var(--danger, #dc2626)' : '#d97706';
+                const toneBg = kind === 'blocked' ? 'hsla(0,84%,60%,0.1)' : 'hsla(38,92%,50%,0.12)';
+                const who = header.buyerName.trim() || 'This retailer';
+                const title = !ev
+                    ? 'Credit limit could not be checked'
+                    : kind === 'blocked' ? 'Hard credit limit exceeded' : 'Soft credit limit exceeded';
+                const row = (label: string, value: string, opts: { strong?: boolean; color?: string } = {}) => (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', padding: '0.55rem 0', borderBottom: '1px solid var(--surface-border)' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+                        <span style={{ fontWeight: opts.strong ? 800 : 600, color: opts.color || 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>{value}</span>
+                    </div>
+                );
+                return (
+                    <div className="no-print" onClick={() => closeCreditPrompt(false)}
+                        style={{ position: 'fixed', inset: 0, zIndex: 10000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)' }}>
+                        <div className="glass-panel" role="alertdialog" aria-modal="true" aria-labelledby="credit-dialog-title" aria-describedby="credit-dialog-body"
+                            data-testid="credit-limit-dialog" onClick={e => e.stopPropagation()}
+                            style={{ width: '100%', maxWidth: '480px', padding: '1.5rem', borderRadius: '14px', borderTop: `4px solid ${tone}` }}>
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '1rem' }}>
+                                <div style={{ flexShrink: 0, width: '40px', height: '40px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: toneBg, color: tone }}>
+                                    <ShieldAlert size={22} />
+                                </div>
+                                <div>
+                                    <h3 id="credit-dialog-title" style={{ fontSize: '1.1rem', fontWeight: 700, margin: 0 }}>{title}</h3>
+                                    <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>{who}</div>
+                                </div>
+                            </div>
+
+                            <div style={{ fontSize: '0.9rem', marginBottom: '1rem' }}>
+                                {row('Credit limit', `${formatINR(settings.creditLimit)} · ${isHard ? 'Hard Limit' : 'Soft Limit'}`)}
+                                {ev ? (
+                                    <>
+                                        {row('Current outstanding', formatINR(ev.current))}
+                                        {row('This invoice adds', formatINR(Math.max(0, ev.increase)))}
+                                        {row('Outstanding after this invoice', formatINR(ev.projected), { strong: true })}
+                                        {row('Over the limit by', formatINR(ev.excess), { strong: true, color: tone })}
+                                    </>
+                                ) : (
+                                    row('Current outstanding', 'Could not be loaded')
+                                )}
+                            </div>
+
+                            <div id="credit-dialog-body" style={{ padding: '0.75rem 0.9rem', borderRadius: '10px', background: toneBg, color: tone, fontSize: '0.85rem', lineHeight: 1.5, marginBottom: '1.25rem' }}>
+                                {kind === 'blocked' ? (
+                                    <>
+                                        <strong>This invoice cannot be saved.</strong>{' '}
+                                        {ev
+                                            ? 'Collect a payment, reduce the invoice, bill it as Cash, or ask an admin to raise the limit.'
+                                            : 'The outstanding balance could not be checked (no connection, or your role cannot read this retailer\'s payments). Try again, or ask an admin to save it.'}
+                                        <div style={{ marginTop: '0.35rem' }}>No invoice was saved and no invoice number was used.</div>
+                                    </>
+                                ) : (
+                                    <>
+                                        <strong>{ev ? 'This invoice goes over the Soft credit limit.' : 'The outstanding balance could not be checked.'}</strong>{' '}
+                                        You can still save it; the override is recorded in the audit log. Nothing has been saved yet.
+                                    </>
+                                )}
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                {kind === 'blocked' ? (
+                                    <button autoFocus className="btn btn-secondary" onClick={() => closeCreditPrompt(false)}>
+                                        <ArrowLeft size={16} /> Back to invoice
+                                    </button>
+                                ) : (
+                                    <>
+                                        <button autoFocus className="btn btn-secondary" onClick={() => closeCreditPrompt(false)}>
+                                            Cancel
+                                        </button>
+                                        <button className="btn btn-primary" onClick={() => closeCreditPrompt(true)}
+                                            style={{ background: '#d97706', borderColor: '#d97706', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                            {isPrint ? <Printer size={16} /> : <Save size={16} />} {isPrint ? 'Save & Print anyway' : 'Save anyway'}
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            })(), document.body)}
         </div>
     );
 }

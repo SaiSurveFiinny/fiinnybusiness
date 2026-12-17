@@ -13,9 +13,6 @@ export function resolveTemplateLanguage(template: WaTemplate): string {
     case "navratri_offer_free":
     case "navratri_offer_paid":
     case "order_tracking_link":
-    case "order_refund_initiated":
-    case "order_rerouted_notice":
-    case "cart_reminder":
     case "enquiry_hindi":
       return "hi";
     case "yearly_offer_past_subscribers":
@@ -344,8 +341,9 @@ export function resolveTemplateComponents(
       //   {{1}} = customerName   — buyer's name as stored on the order
       //   {{2}} = productSummary — first item name, "+N more" if multiple items
       //   {{3}} = refundAmount   — integer rupees; ₹ symbol is baked into the template text
+      //   {{4}} = reason         — rejection/refund reason shown to the customer
       // Footer: static "KrishiDukan" — no component needed.
-      return [body(p("customerName"), p("productSummary"), p("refundAmount"))];
+      return [body(p("customerName"), p("productSummary"), p("refundAmount"), p("reason"))];
 
     case "order_rerouted_notice":
       // Sent to the ORIGINAL SELLER when an admin reroutes their order.

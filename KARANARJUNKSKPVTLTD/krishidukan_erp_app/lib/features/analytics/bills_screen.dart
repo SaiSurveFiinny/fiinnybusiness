@@ -38,7 +38,11 @@ class BillsScreen extends ConsumerWidget {
       for (final f in BillStatusFilter.values) f: base.where(f.matches).length,
     };
     final bills = base.where(status.matches).toList();
-    final total = bills.fold<double>(0, (s, b) => s + b.amount);
+    final total = bills.fold<double>(
+        0,
+        (s, b) =>
+            s +
+            (status == BillStatusFilter.received ? b.appliedPaid : b.netSales));
     final due = bills.fold<double>(0, (s, b) => s + b.outstanding);
 
     return Column(
@@ -113,6 +117,9 @@ class BillsScreen extends ConsumerWidget {
                           child: _TotalsStrip(
                             count: bills.length,
                             total: total,
+                            label: status == BillStatusFilter.received
+                                ? 'Applied'
+                                : 'Net sales',
                             due: bills.any((b) => b.paymentAmountMissing)
                                 ? null
                                 : due,
@@ -169,7 +176,7 @@ class _StatusTabs extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Container(
-      height: 40,
+      constraints: const BoxConstraints(minHeight: 40),
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: AppColors.tile,
@@ -201,6 +208,7 @@ class _StatusTabs extends ConsumerWidget {
                   ),
                   child: Text(
                     '${f.label} (${counts[f] ?? 0})',
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight:
@@ -274,11 +282,13 @@ class _TotalsStrip extends StatelessWidget {
   const _TotalsStrip({
     required this.count,
     required this.total,
+    required this.label,
     required this.due,
   });
 
   final int count;
   final double total;
+  final String label;
   final double? due;
 
   @override
@@ -304,8 +314,8 @@ class _TotalsStrip extends StatelessWidget {
       child: Row(
         children: [
           cell('Bills', '$count', AppColors.ink),
-          cell('Total', fmtInr(total), AppColors.ink),
-          cell('Due', due == null ? '—' : fmtInr(due!),
+          cell(label, fmtInrExact(total), AppColors.ink),
+          cell('Due', due == null ? '—' : fmtInrExact(due!),
               (due ?? 0) > 0 ? AppColors.critical : AppColors.good),
         ],
       ),

@@ -1,5 +1,5 @@
 import { billBalance } from '../utils/customerLedger';
-import { isLiveSalesOrder, salesReportChannel } from '../utils/salesReport';
+import { isLiveSalesOrder, resolveBillAmount, salesReportChannel } from '../utils/salesReport';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -176,7 +176,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
     // re-issue from POS) must not count towards anyone's dues.
     const enriched = useMemo(() => entries.map(e => {
         const { total, paid, outstanding, paymentStatus } = billBalance(e);
-        const status = paymentStatus.toLowerCase();
+        const status = total === 0 && resolveBillAmount(e) > 0 ? 'returned' : paymentStatus.toLowerCase();
         const ts = e.createdAt?.toDate ? e.createdAt.toDate() : new Date(e.createdAt || e.invoiceDate || 0);
         // Last-activity timestamp for customer-list sorting — falls back to the
         // bill date when nothing (edit/payment) has touched the record since.
@@ -214,7 +214,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
             .map(c => ({
                 ...c,
                 name: c.name || 'Walk-in Customer',
-                status: c.outstanding <= 0 ? 'paid' : c.paid > 0 ? 'partial' : 'pending',
+                status: c.bills.every(b => b.status === 'returned') ? 'returned' : c.outstanding <= 0 ? 'paid' : c.paid > 0 ? 'partial' : 'pending',
                 bills: c.bills.sort((a, b) => b.ts.getTime() - a.ts.getTime()),
             }))
             .sort((a, b) => b.lastTs.getTime() - a.lastTs.getTime());
@@ -1036,6 +1036,7 @@ export default function DigitalKhataPage({ fullWidth = false }: { fullWidth?: bo
         const map: Record<string, { bg: string; color: string; label: string }> = {
             pending: { bg: '#ef444422', color: '#ef4444', label: 'Pending' },
             partial: { bg: '#f59e0b22', color: '#f59e0b', label: 'Partial' },
+            returned: { bg: '#f59e0b22', color: '#f59e0b', label: 'Returned' },
             paid:    { bg: '#10b98122', color: '#10b981', label: 'Paid' },
         };
         const s = map[status] || map.pending;

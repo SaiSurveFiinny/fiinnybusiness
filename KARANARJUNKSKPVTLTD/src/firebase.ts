@@ -32,4 +32,5 @@ if (import.meta.env.VITE_USE_EMULATOR === 'true') {
 }
 
 // ✅ Firebase Performance Monitoring (tracks page load, network calls)
-export const perf = getPerformance(app);
+// Firebase Installations has no local emulator. Avoid sending demo credentials.
+export const perf = import.meta.env.VITE_USE_EMULATOR === 'true' ? undefined : getPerformance(app);

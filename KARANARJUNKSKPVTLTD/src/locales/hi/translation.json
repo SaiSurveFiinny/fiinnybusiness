@@ -134,7 +134,16 @@
     "full_address": "पूरा पता (वैकल्पिक)",
     "placeholder_full_address": "गली, लैंडमार्क, आदि",
     "select_state": "राज्य चुनें…",
-    "select_district": "जिला चुनें…"
+    "select_district": "जिला चुनें…",
+    "credit_settings": "क्रेडिट सेटिंग्स",
+    "credit_limit": "क्रेडिट सीमा (₹)",
+    "credit_limit_placeholder": "कोई सीमा न हो तो खाली छोड़ें",
+    "credit_limit_type": "क्रेडिट सीमा का प्रकार",
+    "credit_limit_hard": "हार्ड सीमा",
+    "credit_limit_soft": "सॉफ्ट सीमा",
+    "credit_limit_help": "यह रिटेलर की कुल बकाया B2B राशि पर लागू होती है (सभी इनवॉइस, भुगतान, रिटर्न और क्रेडिट नोट घटाकर)। कोई सीमा न हो तो खाली छोड़ें।",
+    "credit_limit_hard_help": "हार्ड सीमा: जिस नए B2B इनवॉइस से बकाया सीमा से ऊपर जाए, वह सेव नहीं होगा।",
+    "credit_limit_soft_help": "सॉफ्ट सीमा: चेतावनी दिखाई जाती है, लेकिन इनवॉइस फिर भी सेव किया जा सकता है।"
   },
   "manage_retailers": {
     "title": "खुदरा विक्रेताओं को प्रबंधित करें",
@@ -186,6 +195,8 @@
   },
   "worklist_details": {
     "back_to_worklist": "कार्यसूची पर वापस जाएँ",
+    "credit_limit": "क्रेडिट सीमा",
+    "credit_limit_not_set": "तय नहीं",
     "retailer_deleted": "खुदरा विक्रेता सफलतापूर्वक हटा दिया गया",
     "delete_error": "आइटम हटाने में त्रुटि",
     "add_task_placeholder": "एक नया कार्य जोड़ें...",

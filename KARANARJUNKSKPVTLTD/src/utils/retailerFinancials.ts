@@ -12,7 +12,7 @@
  * allocation flows already keep up to date. Retailer payments are never
  * subtracted from an individual order a second time.
  */
-import { isLiveSalesOrder, resolveAmountPaid, resolveBillAmount, type RawSalesOrder } from './salesReport';
+import { isLiveSalesOrder, salesAmountAfterReturns, resolveAmountPaid, resolveBillAmount, type RawSalesOrder } from './salesReport';
 
 export type RetailerSalesOrder = RawSalesOrder & {
     id: string;
@@ -42,9 +42,13 @@ export const salesOrderGrossTotal = (so: RawSalesOrder): number =>
 export const b2bReturnedAmount = (so: { invoiceType?: string; returnTotal?: number | string }): number =>
     so.invoiceType === 'B2B_GST' ? Math.max(0, Number(so.returnTotal) || 0) : 0;
 
-/** The order total. `amount` is deliberately not an alias here: salesOrders never use it. */
-export const salesOrderTotal = (so: RawSalesOrder): number =>
-    resolveBillAmount({ ...so, amount: 0 }) || 0;
+/**
+ * What the retailer owes for an order: the billed total less any B2B Sales
+ * Returns against it. The original invoice total is never changed in Firestore;
+ * the return is netted here, the same way POS / Khata net B2C returns.
+ */
+export const salesOrderTotal = (so: RawSalesOrder & { invoiceType?: string; returnTotal?: number | string }): number =>
+    salesAmountAfterReturns({ status: so.status, returnTotal: b2bReturnedAmount(so) }, salesOrderGrossTotal(so));
 
 export function computeRetailerFinancials<T extends RetailerSalesOrder>(
     salesOrders: T[],

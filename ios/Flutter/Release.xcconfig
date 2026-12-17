@@ -1,3 +1,4 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
 
 // ---- Manual Signing for Release (for CI/CD or Archive) ----
@@ -9,6 +10,6 @@ CODE_SIGN_IDENTITY = Apple Distribution
 
 // ---- Recommended for smooth CI builds and iOS App Store deployment ----
 ENABLE_BITCODE = NO
-BUILD_LIBRARY_FOR_DISTRIBUTION = YES
+BUILD_LIBRARY_FOR_DISTRIBUTION = NO
 EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64
 DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
