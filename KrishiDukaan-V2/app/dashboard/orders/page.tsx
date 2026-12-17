@@ -1149,7 +1149,8 @@ export default function OrdersPage() {
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token ?? ""}` },
           body: JSON.stringify({ orderId, reason: rejectReason }),
         });
-        const json = await res.json();
+        let json: Record<string, any> = {};
+        try { json = await res.json(); } catch { /* empty body on infra 500 */ }
         if (!res.ok) throw new Error(json.error ?? "Could not reject the order.");
         setActionInfo(
           json.reassigning

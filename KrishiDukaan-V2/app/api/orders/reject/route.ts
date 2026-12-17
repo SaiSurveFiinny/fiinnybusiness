@@ -43,15 +43,24 @@ async function authenticate(req: NextRequest): Promise<AuthResult> {
   }
 
   const db = getAdminDb();
-  const [byUid, idx] = await Promise.all([
-    db.collection("users").doc(uid).get(),
-    db.collection("uidIndex").doc(uid).get(),
-  ]);
-  let isAdmin = byUid.exists && byUid.data()?.role === "admin";
-  let phone: string | null = idx.exists ? String(idx.data()?.phone ?? "") || null : null;
-  if (!isAdmin && phone) {
-    const byPhone = await db.collection("users").doc(phone).get();
-    isAdmin = byPhone.exists && byPhone.data()?.role === "admin";
+  let isAdmin = false;
+  let phone: string | null = null;
+  try {
+    const [byUid, idx] = await Promise.all([
+      db.collection("users").doc(uid).get(),
+      db.collection("uidIndex").doc(uid).get(),
+    ]);
+    isAdmin = byUid.exists && byUid.data()?.role === "admin";
+    phone = idx.exists ? String(idx.data()?.phone ?? "") || null : null;
+    if (!isAdmin && phone) {
+      const byPhone = await db.collection("users").doc(phone).get();
+      isAdmin = byPhone.exists && byPhone.data()?.role === "admin";
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Could not verify identity. Try again." }, { status: 503 }),
+    };
   }
   return { ok: true, uid, isAdmin };
 }

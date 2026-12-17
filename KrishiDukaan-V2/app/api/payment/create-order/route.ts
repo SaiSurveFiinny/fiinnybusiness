@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
+import { rzpKeyId, rzpKeySecret } from '../../../lib/razorpay-creds';
 import { getAdminAuth, getAdminDb } from '../../../lib/firebase-admin';
 import { recordAttempt } from '../../../lib/payment-attempts';
 import { resolveActiveReferralCode } from '../../../lib/referrals';
@@ -21,8 +22,8 @@ import {
 } from '../../../lib/pricing';
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 /**
@@ -290,7 +291,7 @@ export async function POST(request: Request) {
       discountPercent,
       // Return the key used to create this order so the mobile always opens
       // Razorpay with the matching key (prevents key-mismatch errors).
-      key_id: process.env.RAZORPAY_KEY_ID,
+      key_id: rzpKeyId,
     });
   } catch (error) {
     console.error('Error creating Razorpay order:', error);

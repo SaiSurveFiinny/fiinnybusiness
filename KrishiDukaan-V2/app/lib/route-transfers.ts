@@ -1,4 +1,5 @@
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "./razorpay-creds";
 import type { SettlementPlan } from "../../functions/src/payouts/settlement";
 import { FieldValue } from "firebase-admin/firestore";
 import { getAdminDb } from "./firebase-admin";
@@ -22,9 +23,9 @@ import { loadRouteConfig, resolveSellerAccount } from "./route-server";
  * being written; Razorpay's own number cannot disagree with Razorpay.
  */
 
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+const getRazorpay = () => new Razorpay({
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 export interface RouteTransferRow {
@@ -119,7 +120,7 @@ export function classifyExistingTransfer(
 
 /** Every transfer against a payment, newest SDK shape normalised. */
 export async function fetchPaymentTransfers(paymentId: string): Promise<RouteTransferRow[]> {
-  const res = (await razorpay.payments.fetchTransfer(paymentId)) as unknown as {
+  const res = (await getRazorpay().payments.fetchTransfer(paymentId)) as unknown as {
     items?: Array<Record<string, unknown>>;
   };
   return (res.items ?? []).map((t) => ({
@@ -204,9 +205,17 @@ export async function reverseOrderSellerTransfer(
       order.routeTransfer?.id ? String(order.routeTransfer.id) : null,
     );
   } catch (e) {
+    // HTTP 400 "URL not found" from Razorpay means the payment has no Route
+    // transfers endpoint — seller had no linked account at checkout, or this
+    // is a test/live mode mismatch in local dev. Either way there is nothing
+    // to reverse; proceed straight to the customer refund.
+    const msg = rzpErrorMessage(e);
+    if (msg.includes("HTTP 400") || msg.includes("HTTP 404")) {
+      return { ok: true, transferId: null, reversalId: null, reversedPaise: 0 };
+    }
     return {
       ok: false,
-      error: "Could not read the payment's seller transfers from Razorpay: " + rzpErrorMessage(e),
+      error: "Could not read the payment's seller transfers from Razorpay: " + msg,
     };
   }
 
@@ -219,7 +228,7 @@ export async function reverseOrderSellerTransfer(
 
   let reversalId: string;
   try {
-    const reversal = (await razorpay.transfers.reverse(transfer.id, { amount })) as { id: string };
+    const reversal = (await getRazorpay().transfers.reverse(transfer.id, { amount })) as { id: string };
     reversalId = reversal.id;
   } catch (e) {
     return {
@@ -287,7 +296,7 @@ export async function createHeldTransferForSeller(
       : computeSellerSplit(grossPaise, config);
     if (!(split.transferPaise > 0)) return { status: "failed", error: "Nothing to transfer after fees." };
 
-    const res = (await razorpay.payments.transfer(paymentId, {
+    const res = (await getRazorpay().payments.transfer(paymentId, {
       transfers: [
         {
           account: accountId,

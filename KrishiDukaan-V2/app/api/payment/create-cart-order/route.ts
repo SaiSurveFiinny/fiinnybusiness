@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
+import { rzpKeyId, rzpKeySecret } from '../../../lib/razorpay-creds';
 import { getAdminDb, getAdminAuth } from '../../../lib/firebase-admin';
 import { recordAttempt, type AttemptItem } from '../../../lib/payment-attempts';
 import { allocateShares, assertTransfersFit, computeSellerSplit, type SellerSplit } from '../../../lib/route-split';
@@ -28,8 +29,8 @@ import { loadActiveCampaign } from '../../../lib/delivery-campaign';
 import { planSettlement, type SettlementPlan } from '../../../../functions/src/payouts/settlement';
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 /** One priced cart line plus the seller phone used to find its delivery settings. */
@@ -845,7 +846,7 @@ export async function POST(request: Request) {
       splitSummary,
       // Return the key used to create this order so the mobile client
       // always opens Razorpay with the matching key (prevents key-mismatch errors).
-      key_id: process.env.RAZORPAY_KEY_ID,
+      key_id: rzpKeyId,
     });
   } catch (error) {
     console.error('[create-cart-order] unhandled error:', error);

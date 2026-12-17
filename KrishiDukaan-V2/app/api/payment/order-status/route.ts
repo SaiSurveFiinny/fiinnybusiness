@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
+import { rzpKeyId, rzpKeySecret } from '../../../lib/razorpay-creds';
 import { getAdminAuth } from '../../../lib/firebase-admin';
 import { markAttemptPaid } from '../../../lib/payment-attempts';
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 /**
