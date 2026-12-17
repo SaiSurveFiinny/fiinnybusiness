@@ -49,6 +49,7 @@
 
 import { lineDeliveryShare, type FreeDeliverySettings } from './free-delivery';
 import Razorpay from 'razorpay';
+import { rzpKeyId, rzpKeySecret } from './razorpay-creds';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminDb } from './firebase-admin';
 import { resolveSellerAccount } from './route-server';
@@ -67,8 +68,8 @@ import { parseVariantWeightKg } from '../utils/weight';
 import { phoneVariants } from './manual-order-search';
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 /** One product the admin picked for the manual order. */

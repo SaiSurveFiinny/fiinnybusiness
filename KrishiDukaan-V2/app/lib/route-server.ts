@@ -11,6 +11,7 @@
  * by — and every lookup goes through resolveSellerAccount().
  */
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "./razorpay-creds";
 import { getAdminDb } from "./firebase-admin";
 import {
   DEFAULT_ROUTE_CONFIG,
@@ -20,8 +21,8 @@ import {
 } from "./route-split";
 
 export const razorpayClient = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 /** Collections a seller account can live in, in lookup order. */

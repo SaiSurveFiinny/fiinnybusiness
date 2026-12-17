@@ -109,6 +109,11 @@ export const notifyCustomerRefundInitiated = onDocumentUpdated(
     // Refund amount as an integer rupee string — ₹ is baked into the template text.
     const refundAmount = String(Math.round(Number(after.payment?.refundedAmount ?? 0)));
     const customerName = String(after.customerName ?? "");
+    // Strip the internal "Order rejected: " prefix so the customer only sees the
+    // actual reason. Falls back to rejectionReason in case the trigger fires on a
+    // write where payment.refundReason isn't set yet (e.g. a partial refund path).
+    const rawReason = String(after.payment?.refundReason ?? after.rejectionReason ?? "");
+    const reason = rawReason.replace(/^Order rejected:\s*/i, "").trim();
     const orderId = event.params.orderId;
 
     // Stable document ID keyed to the refund — concurrent executions that both
@@ -121,7 +126,7 @@ export const notifyCustomerRefundInitiated = onDocumentUpdated(
         phone,
         message: `Refund of ₹${refundAmount} initiated for order ${orderId}`,
         template: "order_refund_initiated",
-        payload: { customerName, productSummary, refundAmount },
+        payload: { customerName, productSummary, refundAmount, reason },
         source: { event: "refund_initiated", entityType: "order", entityId: orderId },
         status: "pending",
         type: "order",

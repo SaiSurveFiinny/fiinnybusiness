@@ -25,13 +25,14 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "../../../lib/razorpay-creds";
 import { getAdminDb, getAdminAuth } from "../../../lib/firebase-admin";
 import { loadRouteConfig } from "../../../lib/route-server";
 import { readPlan } from "../../../../functions/src/payouts/settlement";
 
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+const getRazorpay = () => new Razorpay({
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 /** Razorpay returns paise; the order docs store rupees. */
@@ -78,7 +79,7 @@ async function platformFeeFor(order: Record<string, any>): Promise<number | null
  */
 async function orderWasRouted(paymentId: string): Promise<boolean> {
   try {
-    const res = await razorpay.payments.fetchTransfer(paymentId);
+    const res = await getRazorpay().payments.fetchTransfer(paymentId);
     return (res?.items?.length ?? 0) > 0;
   } catch (e) {
     console.error("[api/payment/fee] transfer lookup failed:", e);
@@ -206,7 +207,7 @@ export async function POST(req: NextRequest) {
         ? await platformFeeFor(order)
         : 0;
 
-    const payment = await razorpay.payments.fetch(paymentId);
+    const payment = await getRazorpay().payments.fetch(paymentId);
 
     // Razorpay's capture time is the last-resort source when neither the order
     // nor the attempt doc carried one. `created_at` is epoch seconds.

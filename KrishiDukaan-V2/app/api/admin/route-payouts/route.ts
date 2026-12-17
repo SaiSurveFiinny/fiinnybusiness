@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
+import { rzpKeyId, rzpKeySecret } from "../../../lib/razorpay-creds";
 import { AggregateField, FieldValue, type Query } from "firebase-admin/firestore";
 import { getAdminAuth, getAdminDb } from "../../../lib/firebase-admin";
 import { fetchPaymentTransfers, matchSellerTransfer, outstandingPaise } from "../../../lib/route-transfers";
@@ -21,8 +22,8 @@ import { fetchPaymentTransfers, matchSellerTransfer, outstandingPaise } from "..
  */
 
 const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  key_id: rzpKeyId,
+  key_secret: rzpKeySecret,
 });
 
 const SELLER_COLLECTIONS = ["retailers", "manufacturers"] as const;
