@@ -9,6 +9,8 @@ import { useToast } from '../contexts/ToastContext';
 import { getTenantCollection } from '../utils/tenantPath';
 import { LOCATION_DATA, STATES } from '../utils/locationData';
 import { checkContactNumber } from '../utils/phoneValidator';
+import RetailerCreditFields from '../components/RetailerCreditFields';
+import { creditSettingsFields, parseCreditLimitInput, type CreditLimitType } from '../utils/retailerCreditLimit';
 
 const INITIAL_FORM = {
     name: '',
@@ -23,6 +25,10 @@ const INITIAL_FORM = {
     gstin: '',
     licenseNumber: '',
     portfolioSize: 'Small',
+    // Credit settings (optional). Form-only strings: saved as
+    // creditLimit: number | null and creditLimitType: 'hard' | 'soft' | null.
+    creditLimit: '',
+    creditLimitType: 'hard' as CreditLimitType,
 };
 
 export default function OnboardingPage() {
@@ -31,6 +37,7 @@ export default function OnboardingPage() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error'>('idle');
     const [numberError, setNumberError] = useState<string | null>(null);
+    const [creditLimitError, setCreditLimitError] = useState<string | null>(null);
     const { t } = useTranslation();
 
     const navigate = useNavigate();
@@ -100,12 +107,22 @@ export default function OnboardingPage() {
         }
         setNumberError(null);
 
+        // The credit inputs are form strings; the validated values are stored instead.
+        const { creditLimit: creditLimitInput, creditLimitType, ...profile } = formData;
+        const creditCheck = parseCreditLimitInput(creditLimitInput);
+        if (!creditCheck.valid) {
+            setCreditLimitError(creditCheck.error);
+            return;
+        }
+        setCreditLimitError(null);
+
         setIsSubmitting(true);
         setSubmitStatus('idle');
 
         try {
             await addDoc(getTenantCollection(db, tenantId, 'retailers'), {
-                ...formData,
+                ...profile,
+                ...creditSettingsFields(creditCheck.value, creditLimitType),
                 location: `${formData.atPost}, ${formData.taluka}, ${formData.district}`, // For backward compatibility
                 createdAt: serverTimestamp(),
                 totalSales: 0,
@@ -277,6 +294,15 @@ export default function OnboardingPage() {
                             <option value="Big">{t('onboarding.big_distributor')}</option>
                         </select>
                     </div>
+
+                    <RetailerCreditFields
+                        idPrefix="onboarding"
+                        limit={formData.creditLimit}
+                        type={formData.creditLimitType}
+                        error={creditLimitError}
+                        onLimitChange={value => { setFormData(prev => ({ ...prev, creditLimit: value })); if (creditLimitError) setCreditLimitError(null); }}
+                        onTypeChange={value => setFormData(prev => ({ ...prev, creditLimitType: value }))}
+                    />
 
                     {submitStatus === 'error' && (
                         <div style={{ padding: '1rem', background: 'hsla(0, 84%, 60%, 0.1)', color: 'var(--danger)', borderRadius: '8px', marginBottom: '1.5rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>

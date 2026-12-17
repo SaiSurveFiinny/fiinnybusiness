@@ -3,7 +3,8 @@ import { salesReportDate } from '../utils/salesReport';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, User, Phone, MapPin, Calendar, MessageCircle, FileText, CheckSquare, ShoppingCart, Loader2, Trash2, Mic, TrendingUp, X, AlertTriangle, FilePen, Printer, PlusCircle, Square, Wallet, Pencil, Paperclip, Link2, Download, Package, Search, Lock, LockOpen, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
+import { ArrowLeft, User, Phone, MapPin, Calendar, MessageCircle, FileText, CheckSquare, ShoppingCart, Loader2, Trash2, Mic, TrendingUp, X, AlertTriangle, FilePen, Printer, PlusCircle, Square, Wallet, Pencil, Paperclip, Link2, Download, Package, Search, Lock, LockOpen, ChevronDown, ChevronRight, RotateCcw, ShieldCheck } from 'lucide-react';
+import { formatINR, readCreditSettings } from '../utils/retailerCreditLimit';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell } from 'recharts';
 import { useTranslation } from 'react-i18next';
 import { getDoc, getDocs, query, orderBy, onSnapshot, addDoc, serverTimestamp, deleteDoc, updateDoc, where, writeBatch, arrayUnion, arrayRemove, doc as fsDoc, collection } from 'firebase/firestore';
@@ -26,6 +27,9 @@ import { type FinancialPeriod, getFinancialDateRange } from '../utils/financialP
 import { printB2BInvoice } from '../utils/printB2BInvoice';
 import { logAudit } from '../utils/auditLog';
 import RetailerSalesReturnsTab from '../components/RetailerSalesReturnsTab';
+import RetailerInvoiceDraftsTab from '../components/RetailerInvoiceDraftsTab';
+import { useRetailerInvoiceDrafts } from '../hooks/useRetailerInvoiceDrafts';
+import { canManageInvoiceDrafts } from '../utils/b2bInvoiceDraft';
 import { isReturnedB2BInvoice } from '../utils/retailerSalesReturns';
 
 
@@ -43,6 +47,8 @@ interface Retailer {
     licenseNumber?: string;
     portfolioSize: string;
     location: string;
+    creditLimit?: number | null;
+    creditLimitType?: 'hard' | 'soft' | null;
     totalSales?: number;
     totalPaid?: number;
     outstandingAmount?: number;
@@ -149,7 +155,12 @@ export default function WorklistDetailsPage() {
     const [retailer, setRetailer] = useState<Retailer | null>(null);
     const [loading, setLoading] = useState(true);
 
-    const [activeTab, setActiveTab] = useState<'overview' | 'tasks' | 'notes' | 'orders' | 'payments' | 'productSales' | 'salesReturns'>('orders');
+    const [activeTab, setActiveTab] = useState<'overview' | 'tasks' | 'notes' | 'orders' | 'payments' | 'productSales' | 'salesReturns' | 'drafts'>('orders');
+    // B2B invoice drafts (retailers/{id}/invoiceDrafts): only roles the rules let
+    // read/write retailer subcollections (admin/analyst) see the tab, so no
+    // other role ever runs a listener that would be denied.
+    const canSeeDrafts = !isViewOnly && canManageInvoiceDrafts(userRole) && can('worklist.retailerProfile.b2bOrders.view');
+    const { drafts: invoiceDrafts, state: invoiceDraftsState } = useRetailerInvoiceDrafts(tenantId, id, canSeeDrafts);
     const [payChartView, setPayChartView] = useState<'circle' | 'bar'>(
         () => (localStorage.getItem('partnerPayChartView') as 'circle' | 'bar') || 'circle'
     );
@@ -1489,11 +1500,39 @@ export default function WorklistDetailsPage() {
                     <div>
                         <h1 style={{ fontSize: '2rem', marginBottom: '0.25rem' }}>{retailer.name}</h1>
                         <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                            {t(`onboarding.portfolio_${retailer.portfolioSize?.split(' ')[0].toLowerCase()}`)} {t('manage_retailers.retailer_type').split(':')[0]}
+                            {/* Same label as Manage Retailers ("Type: Small"); the keys live under dashboard.portfolio_*. */}
+                            {(() => {
+                                const size = String(retailer.portfolioSize || '').trim().split(' ')[0].toLowerCase();
+                                if (!size) return null;
+                                const label = ['small', 'medium', 'big'].includes(size) ? t(`dashboard.portfolio_${size}`) : retailer.portfolioSize;
+                                return t('manage_retailers.retailer_type', { type: label });
+                            })()}
                         </div>
                         <span style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
                             <MapPin size={14} /> {retailer.atPost || ''} {retailer.taluka ? `| ${retailer.taluka}` : ''} {retailer.district ? `| ${retailer.district}` : ''}
                         </span>
+                        {/* Credit limit — read from the live retailer doc (onSnapshot above), so
+                            edits in Manage Retailers → Edit Retailer Details show up immediately.
+                            Same reader the B2B invoice check uses; no limit → "Not set". */}
+                        {(() => {
+                            const credit = readCreditSettings(retailer);
+                            const isHard = credit?.creditLimitType === 'hard';
+                            return (
+                                <span data-testid="retailer-credit-limit" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.3rem', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+                                    <ShieldCheck size={14} /> {t('worklist_details.credit_limit')}:
+                                    {credit ? (
+                                        <>
+                                            <strong style={{ color: 'var(--text-primary)' }}>{formatINR(credit.creditLimit)}</strong>
+                                            <span style={{ padding: '1px 8px', borderRadius: '20px', fontSize: '0.72rem', fontWeight: 700, background: isHard ? 'hsla(0,84%,60%,0.12)' : 'hsla(38,92%,50%,0.14)', color: isHard ? 'var(--danger)' : '#d97706', border: `1px solid ${isHard ? 'hsla(0,84%,60%,0.3)' : 'hsla(38,92%,50%,0.35)'}` }}>
+                                                {t(isHard ? 'onboarding.credit_limit_hard' : 'onboarding.credit_limit_soft')}
+                                            </span>
+                                        </>
+                                    ) : (
+                                        <span style={{ color: 'var(--text-tertiary)' }}>{t('worklist_details.credit_limit_not_set')}</span>
+                                    )}
+                                </span>
+                            );
+                        })()}
                         <button
                             onClick={() => setShowStatementModal(true)}
                             style={{ marginTop: '0.6rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', padding: '0.35rem 0.9rem', background: 'hsla(152,60%,40%,0.1)', border: '1px solid hsla(152,60%,40%,0.3)', borderRadius: '8px', color: 'var(--primary-light)', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}
@@ -1748,6 +1787,7 @@ export default function WorklistDetailsPage() {
                     { id: 'payments',     label: 'Payments',      icon: Wallet, count: displayPayments.length,          perm: 'worklist.retailerProfile.payments.view' },
                     { id: 'productSales', label: 'Product Sales', icon: Package,                                         perm: 'worklist.retailerProfile.productSalesOverview.view' },
                     { id: 'salesReturns', label: t('salesReturns.title'), icon: RotateCcw, count: displaySalesOrders.filter(isReturnedB2BInvoice).length, perm: 'worklist.retailerProfile.salesReturns.view' },
+                    ...(canSeeDrafts ? [{ id: 'drafts', label: 'Drafts', icon: FileText, count: invoiceDrafts.length, perm: 'worklist.retailerProfile.b2bOrders.view' }] : []),
                     { id: 'overview',     label: 'Overview',      icon: User,                                            perm: null },
                 ].filter(tab => tab.perm === null || can(tab.perm)).map(tab => (
                     <button
@@ -2275,6 +2315,17 @@ export default function WorklistDetailsPage() {
                         visibleSalesOrders={displaySalesOrders}
                         periodActive={profilePeriod !== 'all'}
                         ordersState={ordersState}
+                    />
+                )}
+
+                {activeTab === 'drafts' && canSeeDrafts && id && tenantId && (
+                    <RetailerInvoiceDraftsTab
+                        tenantId={tenantId}
+                        retailerId={id}
+                        drafts={invoiceDrafts}
+                        state={invoiceDraftsState}
+                        canEdit={can('worklist.partners.newB2BInvoice')}
+                        audit={{ userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown' }}
                     />
                 )}
 

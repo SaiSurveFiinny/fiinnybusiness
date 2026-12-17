@@ -135,7 +135,16 @@
     "full_address": "Full Address (Optional)",
     "placeholder_full_address": "Street, landmark, etc.",
     "select_state": "Select state…",
-    "select_district": "Select district…"
+    "select_district": "Select district…",
+    "credit_settings": "Credit Settings",
+    "credit_limit": "Credit Limit (₹)",
+    "credit_limit_placeholder": "Leave blank for no limit",
+    "credit_limit_type": "Credit Limit Type",
+    "credit_limit_hard": "Hard Limit",
+    "credit_limit_soft": "Soft Limit",
+    "credit_limit_help": "Applies to the retailer's total outstanding B2B balance (all invoices, less payments, returns and credit notes). Leave blank for no limit.",
+    "credit_limit_hard_help": "Hard Limit: a new B2B invoice that would take the outstanding above the limit cannot be saved.",
+    "credit_limit_soft_help": "Soft Limit: a warning is shown, but the invoice can still be saved."
   },
   "manage_retailers": {
     "title": "Manage Retailers",
@@ -187,6 +196,8 @@
   },
   "worklist_details": {
     "back_to_worklist": "Back to Worklist",
+    "credit_limit": "Credit Limit",
+    "credit_limit_not_set": "Not set",
     "retailer_deleted": "Retailer deleted successfully",
     "delete_error": "Error deleting item",
     "add_task_placeholder": "Add a new task...",
