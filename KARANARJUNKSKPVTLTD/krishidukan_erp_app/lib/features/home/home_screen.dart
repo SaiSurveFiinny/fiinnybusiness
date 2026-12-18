@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/navigation.dart';
+import '../../core/access.dart';
 import '../../app/theme.dart';
 import '../../core/erp_links.dart';
 import '../../core/format.dart';
@@ -370,6 +371,7 @@ class _QuickAccess extends ConsumerWidget {
     return _TileCard(
       title: 'Quick access',
       tiles: [
+        if (ref.watch(accessProvider)?.bills == true) ...[
         FeatureTile(
           icon: Icons.receipt_long_outlined,
           label: 'All Bills',
@@ -381,6 +383,7 @@ class _QuickAccess extends ConsumerWidget {
           badge: badge(unpaid),
           onTap: () => openBills(ref, status: BillStatusFilter.unpaid),
         ),
+        ],
         FeatureTile(
           icon: Icons.account_balance_wallet_outlined,
           label: 'Customer Dues',
@@ -404,6 +407,7 @@ class _CreateInErp extends ConsumerWidget {
   const _CreateInErp();
 
   static const _pinned = [
+    '/worklist',
     '/pos',
     '/b2b-invoice',
     '/quotations',
@@ -417,13 +421,14 @@ class _CreateInErp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final type = ref.watch(businessTypeProvider);
+    final access = ref.watch(accessProvider);
     final all = {
       for (final g in erpFeatureGroups)
         for (final f in g.features) f.path: f,
     };
     final shown = [
       for (final p in _pinned)
-        if (all[p] != null && erpFeatureVisible(all[p]!, type)) all[p]!,
+        if ((access?.webPage(p) ?? false) && all[p] != null && erpFeatureVisible(all[p]!, type)) all[p]!,
     ].take(7);
 
     return _TileCard(

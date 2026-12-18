@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/access.dart';
 import '../../app/theme.dart';
 import '../../core/format.dart';
 import '../../widgets/form_bits.dart';
@@ -53,7 +54,8 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
     }).toList();
     final lowCount = all.where((p) => p.isLowStock && !p.isOutOfStock).length;
     final outCount = all.where((p) => p.isOutOfStock).length;
-    final canEdit = user?.can.canEditProducts ?? false;
+    final canEdit = user?.can.canEditProducts == true &&
+        ref.watch(accessProvider)?.feature('inventory.productMaster.add') == true;
 
     return Scaffold(
       floatingActionButton: canEdit
@@ -212,9 +214,11 @@ class ProductDetailScreen extends ConsumerWidget {
         body: const Center(child: Text('This product no longer exists.')),
       );
     }
-    final canBatches = user?.can.canViewBatches ?? false;
+    final canBatches = user?.can.canViewBatches == true &&
+        ref.watch(accessProvider)?.feature('inventory.registers.view') == true;
     final batches = canBatches ? ref.watch(productBatchesProvider(p.id)) : null;
-    final canEdit = user?.can.canEditProducts ?? false;
+    final canEdit = user?.can.canEditProducts == true &&
+        ref.watch(accessProvider)?.feature('inventory.productMaster.edit') == true;
     final hasBatches = (batches?.valueOrNull ?? const []).isNotEmpty;
 
     return Scaffold(

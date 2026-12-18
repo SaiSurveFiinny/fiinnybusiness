@@ -30,11 +30,13 @@ class CustomerDetailScreen extends ConsumerWidget {
     final access = ref.watch(accessProvider);
     final all = ref.watch(customersProvider).valueOrNull ?? const <Customer>[];
     final c = all.where((x) => x.id == customerId).firstOrNull;
-    if (c == null || user == null) {
+    if (c == null || user == null || access == null ||
+        !(c.isPosCustomer ? access.counterCustomers : access.profiles)) {
       return Scaffold(appBar: AppBar(), body: const Center(child: Text('Customer not found.')));
     }
     final ledger = ref.watch(customerLedgerProvider(c.id));
-    final canCollect = c.isPosCustomer ? user.can.canCollectKhata : user.can.canRecordPayment;
+    final canCollect = c.isPosCustomer ? access.khata :
+        user.can.canRecordPayment && access.feature('worklist.partners.recordPayment');
 
     Future<void> openPayment() async {
       final ok = await showModalBottomSheet<bool>(
@@ -54,7 +56,7 @@ class CustomerDetailScreen extends ConsumerWidget {
       appBar: AppBar(
         title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          if (user.can.canEditCustomers)
+          if (user.can.canEditCustomers && (c.isPosCustomer || access.feature('worklist.partners.edit')))
             IconButton(
               tooltip: 'Edit',
               icon: const Icon(Icons.edit_outlined),
@@ -132,14 +134,14 @@ class CustomerDetailScreen extends ConsumerWidget {
                       icon: const Icon(Icons.payments_rounded, size: 18),
                       label: Text(c.isPosCustomer ? 'Collect khata' : 'Record payment'),
                     ),
-                  if (access?.pos ?? false)
+                  if (access.pos)
                     OutlinedButton.icon(
                       onPressed: () => Navigator.of(context)
                           .push(MaterialPageRoute(builder: (_) => PosScreen(customer: c))),
                       icon: const Icon(Icons.point_of_sale_rounded, size: 18),
                       label: const Text('POS bill'),
                     ),
-                  if ((access?.b2b ?? false) && !c.isPosCustomer)
+                  if (access.b2b && access.feature('worklist.partners.newB2BInvoice') && !c.isPosCustomer)
                     OutlinedButton.icon(
                       onPressed: () => Navigator.of(context)
                           .push(MaterialPageRoute(builder: (_) => B2bInvoiceScreen(customer: c))),
@@ -147,7 +149,7 @@ class CustomerDetailScreen extends ConsumerWidget {
                       label: const Text('B2B invoice'),
                     ),
                 ]),
-                if ((access?.b2b ?? false) && !c.isPosCustomer) ...[
+                if (access.b2b && access.feature('worklist.partners.newB2BInvoice') && !c.isPosCustomer) ...[
                   if (c.credit != null)
                     KvRow(c.credit!.hard ? 'Hard credit limit' : 'Soft credit limit', fmtInr2(c.credit!.limit)),
                   _CustomerDrafts(customer: c),

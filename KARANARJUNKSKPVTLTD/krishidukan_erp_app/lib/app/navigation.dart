@@ -46,7 +46,7 @@ const tabMeta = <AppTab, TabMeta>{
 /// Every screen this role + plan may open, in drawer order.
 List<AppTab> tabsFor(Access a) => [
       if (a.analytics) AppTab.home,
-      if (a.can.canViewBills) AppTab.sell,
+      if (a.anyBilling || a.bills) AppTab.sell,
       if (a.bills) AppTab.bills,
       if (a.customers) AppTab.customers,
       if (a.products) AppTab.stock,

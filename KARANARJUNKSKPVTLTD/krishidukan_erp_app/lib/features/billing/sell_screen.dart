@@ -121,8 +121,8 @@ class SellScreen extends ConsumerWidget {
                     ),
                   ),
               ]),
-            const SectionTitle('Recent bills'),
-            recent.when(
+            if (access?.bills == true) const SectionTitle('Recent bills'),
+            if (access?.bills == true) recent.when(
               loading: () => const Padding(
                   padding: EdgeInsets.all(20),
                   child: Center(child: CircularProgressIndicator())),

@@ -3,12 +3,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../features/auth/auth_repository.dart';
 import '../features/subscription/subscription_repository.dart';
 import 'roles.dart';
+import 'tenant_permissions.dart';
 
 /// Role (firestore.rules) AND plan (subscriptionPlans.ts) — the web applies
 /// both gates to every route, so the app does too. Screen keys are the web's
 /// AppScreen ids for the matching route in routePermissions.ts.
 class Access {
-  const Access({required this.can, required this.sub, required this.planLoaded});
+  const Access(
+      {required this.can,
+      required this.sub,
+      required this.planLoaded,
+      required this.role,
+      required this.permissions});
 
   final Capabilities can;
   final TenantSubscription? sub;
@@ -18,54 +24,96 @@ class Access {
   /// later.
   final bool planLoaded;
 
-  bool _plan(String screen) => sub?.allowsScreen(screen) ?? false;
+  final String role;
+  final TenantPermissions permissions;
 
-  /// /pos → 'pos'
-  bool get pos => can.canBill && _plan('pos');
+  bool screen(String id) =>
+      (sub?.allowsScreen(id) ?? false) && permissions.screen(role, id);
+  bool feature(String id) =>
+      (sub?.allowsFeature(id) ?? false) && permissions.feature(role, id);
+  bool group(String id) => sub?.allowsFeatureGroup(id) ?? false;
 
-  /// /b2b-invoice → 'worklist'
-  bool get b2b => can.canBill && _plan('worklist');
-
+  bool get worklist =>
+      screen('worklist') &&
+      group('worklist') &&
+      feature('navbar.worklist.view');
+  bool get partners => worklist && feature('worklist.partners.view');
+  bool get profiles => partners && feature('worklist.retailerProfile.view');
+  bool get counterCustomers =>
+      screen('customers') ||
+      (screen('pos') && feature('posBilling.customers.view'));
+  bool get pos => can.canBill && webPage('/pos');
+  bool get b2b => can.canBill && webPage('/b2b-invoice');
   bool get anyBilling => pos || b2b;
+  bool get products => can.canViewProducts && webPage('/rates');
+  bool get customers => can.canViewCustomers && (partners || counterCustomers);
+  bool get analytics => can.canViewAnalytics && webPage('/analytics');
+  bool get khata => can.canCollectKhata && webPage('/digital-khata');
+  bool get stockMovements =>
+      can.canEditProducts &&
+      screen('inventory') &&
+      feature('inventory.stockMovements.view');
+  bool get expenses => can.canViewAnalytics && webPage('/expenses');
+  bool get suppliers =>
+      can.canViewAnalytics &&
+      webPage('/supplier-ledger') &&
+      feature('supplierLedger.suppliers.view');
+  bool get onlineOrders => can.canViewAnalytics && screen('online_orders');
+  bool get bills => can.canViewBills && webPage('/order-history');
 
-  /// /inventory → 'inventory'
-  bool get products => can.canViewProducts && _plan('inventory');
-
-  /// /worklist (B2B partners) or /customers (POS customers).
-  bool get customers =>
-      can.canViewCustomers && (_plan('worklist') || _plan('customers'));
-
-  /// The owner tabs predate plan gating in this app and stay role-only so an
-  /// existing install keeps every screen it had.
-  bool get analytics => can.canViewAnalytics;
-
-  /// /digital-khata → 'khata' (admin/analyst/shopkeeper on the web).
-  bool get khata => can.canCollectKhata && _plan('khata');
-
-  /// /inventory/stock-movement → 'inventory'; stockMovements is admin-only.
-  bool get stockMovements => can.canEditProducts && _plan('inventory');
-
-  /// /expenses → 'expenses'; expenses are admin/analyst only in the rules.
-  bool get expenses => can.canViewAnalytics && _plan('expenses');
-
-  /// /supplier-ledger → 'worklist'; suppliers are admin/analyst only.
-  bool get suppliers => can.canViewAnalytics && _plan('worklist');
-
-  /// /online-orders → 'online_orders'; onlineOrders is admin/analyst only.
-  bool get onlineOrders => can.canViewAnalytics && _plan('online_orders');
-
-  /// Managers keep the Bills tab they always had; a shopkeeper needs the
-  /// plan's order_history screen, exactly like /order-history on the web.
-  bool get bills =>
-      can.canViewAnalytics || (can.canViewBills && _plan('order_history'));
+  // Browser-only shortcuts follow the same screen and section grants as the ERP.
+  bool webPage(String path) {
+    if (role == 'sales' && path != '/worklist') return false;
+    return switch (path) {
+      '/worklist' => worklist,
+      '/onboarding' => partners && feature('worklist.partners.create'),
+      '/b2b-invoice' => worklist &&
+          ((partners && feature('worklist.partners.newB2BInvoice')) ||
+              (feature('worklist.invoices.view') &&
+                  feature('worklist.invoices.create'))),
+      '/payment-reminders' => worklist && feature('worklist.reminders.view'),
+      '/payment-links' || '/quotations' || '/delivery-challans' => worklist,
+      '/supplier-ledger' || '/supplier-invoice' => screen('worklist') &&
+          group('supplierLedger') &&
+          feature('navbar.supplierLedger.view'),
+      '/pos' => screen('pos') &&
+          feature('navbar.pos.view') &&
+          feature('posBilling.billing.view'),
+      '/returns' => screen('pos') && feature('posBilling.salesReturns.view'),
+      '/digital-khata' => screen('khata') && feature('posBilling.khata.view'),
+      '/order-history' =>
+        screen('order_history') && feature('posBilling.orderHistory.view'),
+      '/customers' => screen('customers'),
+      '/rates' => screen('inventory') &&
+          feature('navbar.inventory.view') &&
+          feature('inventory.productMaster.view'),
+      '/inventory-batches' =>
+        screen('inventory') && feature('inventory.registers.view'),
+      '/warehouses' => screen('inventory'),
+      '/barcode' => screen('inventory') && feature('navbar.barcode.view'),
+      '/dispatch' => screen('dispatch'),
+      '/online-orders' => screen('online_orders'),
+      '/reports' => screen('analytics') &&
+          group('reports') &&
+          feature('navbar.reports.view'),
+      '/analytics' => screen('analytics') && feature('navbar.analytics.view'),
+      '/expenses' => screen('expenses') && feature('navbar.expenses.view'),
+      '/settings' => screen('settings'),
+      _ => false,
+    };
+  }
 }
 
 final accessProvider = Provider<Access?>((ref) {
   final user = ref.watch(appUserProvider).valueOrNull;
   if (user == null) return null;
+  final permissions = ref.watch(tenantPermissionsProvider);
   final sub = ref.watch(subscriptionProvider);
+  if (permissions == null || sub.isLoading) return null;
   return Access(
     can: user.can,
+    role: user.role == 'master' ? 'admin' : user.role,
+    permissions: permissions,
     sub: sub.valueOrNull,
     planLoaded: sub.hasValue || sub.hasError,
   );

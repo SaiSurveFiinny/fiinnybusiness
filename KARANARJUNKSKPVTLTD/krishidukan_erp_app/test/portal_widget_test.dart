@@ -58,7 +58,7 @@ Widget _app({Map<String, Map<String, bool>>? features, Widget? home}) {
   return ProviderScope(
     overrides: [
       authStateProvider.overrideWith((ref) => Stream.value(null)),
-      appUserProvider.overrideWith((ref) async => _user),
+      appUserProvider.overrideWith((ref) => Stream.value(_user)),
       portalAccessProvider.overrideWithValue(
         PortalAccess.resolve(user: _user, sub: _plan, subLoaded: true, perms: perms),
       ),

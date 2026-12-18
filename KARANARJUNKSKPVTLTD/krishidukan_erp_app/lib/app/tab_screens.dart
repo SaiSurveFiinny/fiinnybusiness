@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/access.dart';
 
 import '../features/analytics/bills_screen.dart';
 import '../features/analytics/position_screen.dart';
@@ -26,14 +28,20 @@ Widget screenForTab(AppTab tab) => switch (tab) {
 /// A tab screen opened as a normal page (owners reach Sell / Customers / Stock
 /// from the drawer). The screens bring their own Scaffold, so this only adds
 /// the bar with the back arrow.
-class TabPage extends StatelessWidget {
+class TabPage extends ConsumerWidget {
   const TabPage(this.tab, {super.key});
 
   final AppTab tab;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(tabMeta[tab]!.drawerLabel)),
-        body: screenForTab(tab),
-      );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final access = ref.watch(accessProvider);
+    return Scaffold(
+      appBar: AppBar(title: Text(tabMeta[tab]!.drawerLabel)),
+      body: access != null && tabsFor(access).contains(tab)
+          ? screenForTab(tab)
+          : const Center(
+              child: Text('This page is unavailable for this role.')),
+    );
+  }
 }

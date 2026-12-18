@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/access.dart';
 import '../../app/theme.dart';
 import '../../core/format.dart';
 import '../../core/parse.dart';
@@ -35,7 +36,9 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
   Widget build(BuildContext context) {
     final user = ref.watch(appUserProvider).valueOrNull;
     final async = ref.watch(customersProvider);
-    final all = async.valueOrNull ?? const <Customer>[];
+    final access = ref.watch(accessProvider);
+    final all = (async.valueOrNull ?? const <Customer>[]).where((c) =>
+        c.isPosCustomer ? access?.counterCustomers == true : access?.partners == true).toList();
     final ledgers = {for (final c in all) c.id: ref.watch(customerLedgerProvider(c.id))};
     final failed = ledgers.values.any((l) => l.hasError);
     final loading = ledgers.values.any((l) => l.isLoading);
@@ -60,7 +63,8 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
     }).toList();
     if (_filter == _Filter.due) list.sort((a, b) => due(b).compareTo(due(a)));
     final dueTotal = list.fold<double>(0, (s, c) => s + due(c));
-    final canEdit = user?.can.canEditCustomers ?? false;
+    final canEdit = user?.can.canEditCustomers == true &&
+        access?.partners == true && access?.feature('worklist.partners.create') == true;
 
     return Scaffold(
       floatingActionButton: canEdit
@@ -122,7 +126,8 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
                             padding: const EdgeInsets.fromLTRB(14, 0, 14, 160),
                             itemCount: list.length,
                             separatorBuilder: (_, __) => const SizedBox(height: 8),
-                            itemBuilder: (_, i) => _CustomerTile(customer: list[i], balance: due(list[i])),
+                            itemBuilder: (_, i) => _CustomerTile(customer: list[i], balance: due(list[i]),
+                                canOpen: list[i].isPosCustomer || access?.profiles == true),
                           ),
           ),
         ]),
@@ -132,7 +137,8 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
 }
 
 class _CustomerTile extends StatelessWidget {
-  const _CustomerTile({required this.customer, required this.balance});
+  const _CustomerTile({required this.customer, required this.balance, required this.canOpen});
+  final bool canOpen;
   final double balance;
   final Customer customer;
 
@@ -144,7 +150,7 @@ class _CustomerTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => Navigator.of(context)
+        onTap: !canOpen ? null : () => Navigator.of(context)
             .push(MaterialPageRoute(builder: (_) => CustomerDetailScreen(customerId: c.id))),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),

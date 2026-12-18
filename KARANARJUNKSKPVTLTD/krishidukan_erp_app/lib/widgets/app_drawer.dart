@@ -150,6 +150,9 @@ class AppDrawer extends ConsumerWidget {
                         onTap: () => push(const PortalAccessScreen())),
                   ],
                   const _DrawerLabel('Web ERP'),
+                  if (access?.worklist ?? false)
+                    _DrawerItem(Icons.checklist_rounded, 'Worklist',
+                        external: true, onTap: () => web('/worklist')),
                   _DrawerItem(Icons.grid_view_rounded, 'All features',
                       onTap: () {
                     Navigator.of(context).pop();
@@ -157,10 +160,10 @@ class AppDrawer extends ConsumerWidget {
                   }),
                   // The app has native Khata / Stock where the plan allows;
                   // the web shortcuts stay for everything it doesn't.
-                  if (access == null || !access.khata)
+                  if (access != null && !access.khata && access.webPage('/digital-khata'))
                     _DrawerItem(Icons.menu_book_outlined, 'Khata',
                         external: true, onTap: () => web('/digital-khata')),
-                  if (access == null || !access.products)
+                  if (access != null && !access.products && access.webPage('/rates'))
                     _DrawerItem(Icons.inventory_2_outlined, 'Items & stock',
                         external: true, onTap: () => web('/rates')),
                   _DrawerItem(Icons.workspace_premium_outlined, 'Upgrade plan',

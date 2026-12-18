@@ -58,45 +58,45 @@ class TenantAccessException implements Exception {
   final String message;
 }
 
-final appUserProvider = FutureProvider<AppUser?>((ref) async {
+final appUserProvider = StreamProvider<AppUser?>((ref) {
   final user = ref.watch(authStateProvider).valueOrNull;
-  if (user == null) return null;
-
+  if (user == null) return Stream.value(null);
   final db = ref.watch(firestoreProvider);
-  final snap = await db.collection('users').doc(user.uid).get();
-  final data = snap.data();
-  if (data == null) {
-    throw TenantAccessException(
-      'This account has no ERP profile yet. Ask your admin to add you in the web ERP.',
+  return db.collection('users').doc(user.uid).snapshots().asyncMap((snap) async {
+    final data = snap.data();
+    if (data == null) {
+      throw TenantAccessException(
+        'This account has no ERP profile yet. Ask your admin to add you in the web ERP.',
+      );
+    }
+
+    final tenantId = (data['tenantId'] as String?) ?? '';
+    if (tenantId.isEmpty) {
+      throw TenantAccessException(
+        'Your account is not linked to a business yet. Ask your admin to assign you a tenant.',
+      );
+    }
+
+    var businessName = tenantId == 'master' ? 'KaranArjun' : '';
+    if (tenantId != 'master') {
+      final tenant = await db.collection('tenants').doc(tenantId).get();
+      businessName = (tenant.data()?['businessName'] as String?) ?? 'My Business';
+    }
+
+    return AppUser(
+      uid: user.uid,
+      email: user.email ?? '',
+      name: (data['name'] as String?) ??
+          user.displayName ??
+          (user.email?.split('@').first ?? 'Member'),
+      role: (data['role'] as String?) ?? 'analyst',
+      tenantId: tenantId,
+      businessName: businessName,
+      assignedRetailers: _stringList(data['assignedRetailers']),
+      assignedDistricts: _stringList(data['assignedDistricts']),
+      linkedId: (data['linkedId'] as String?)?.trim() ?? '',
     );
-  }
-
-  final tenantId = (data['tenantId'] as String?) ?? '';
-  if (tenantId.isEmpty) {
-    throw TenantAccessException(
-      'Your account is not linked to a business yet. Ask your admin to assign you a tenant.',
-    );
-  }
-
-  var businessName = tenantId == 'master' ? 'KaranArjun' : '';
-  if (tenantId != 'master') {
-    final tenant = await db.collection('tenants').doc(tenantId).get();
-    businessName = (tenant.data()?['businessName'] as String?) ?? 'My Business';
-  }
-
-  return AppUser(
-    uid: user.uid,
-    email: user.email ?? '',
-    name: (data['name'] as String?) ??
-        user.displayName ??
-        (user.email?.split('@').first ?? 'Member'),
-    role: (data['role'] as String?) ?? 'analyst',
-    tenantId: tenantId,
-    businessName: businessName,
-    assignedRetailers: _stringList(data['assignedRetailers']),
-    assignedDistricts: _stringList(data['assignedDistricts']),
-    linkedId: (data['linkedId'] as String?)?.trim() ?? '',
-  );
+  });
 });
 
 /// The web ERP accepts a bare username: anything without an "@" becomes
