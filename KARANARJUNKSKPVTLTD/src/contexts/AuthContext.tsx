@@ -1,3 +1,4 @@
+import { getTenantDoc } from '../utils/tenantPath';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
@@ -225,7 +226,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [impersonatedSubscriptionLoading, setImpersonatedSubscriptionLoading] = useState(false);
 
     useEffect(() => {
-        let unsubscribePerms: (() => void) | null = null;
         let unsubscribeModules: (() => void) | null = null;
         let unsubscribeSubscription: (() => void) | null = null;
 
@@ -333,84 +333,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                         setTenantData({ businessName: 'KaranArjun' });
                     }
 
-                    // Fetch or Initialize Role Permissions
                     if (tId) {
-                        try {
-                            const [getTenantDoc] = await Promise.all([
-                                import('../utils/tenantPath').then(m => m.getTenantDoc)
-                            ]);
-                            const permDocRef = getTenantDoc(db, tId, 'settings', 'rolePermissions');
-
-                            if (unsubscribePerms) unsubscribePerms();
-
-                            unsubscribePerms = onSnapshot(permDocRef, async (permDoc) => {
-                                if (permDoc.exists() && Object.keys(permDoc.data() || {}).length > 0) {
-                                    const fetchedPerms = permDoc.data() as RolePermissions;
-                                    const mergedPerms: any = { ...defaultPermissions };
-
-                                    for (const [r, pObj] of Object.entries(fetchedPerms)) {
-                                        mergedPerms[r] = {
-                                            ...(defaultPermissions[r as UserRole] || {}),
-                                            ...pObj
-                                        };
-                                    }
-                                    // The retailer portal can't be switched off by a saved matrix.
-                                    mergedPerms.retailer = enforceRetailerPortalRole(mergedPerms.retailer);
-                                    setPermissions(mergedPerms as RolePermissions);
-                                } else {
-                                    await setDoc(permDocRef, defaultPermissions);
-                                    // Snapshot will trigger again automatically after setDoc
-                                }
-                            }, (_err) => {
-                                setPermissions(defaultPermissions);
-                            });
-
-                            // Feature-level permissions (granular action/section control)
-                            const featPermDocRef = getTenantDoc(db, tId, 'settings', 'featurePermissions');
-                            onSnapshot(featPermDocRef, async (snap) => {
-                                if (snap.exists() && Object.keys(snap.data() || {}).length > 0) {
-                                    const fetched = snap.data() as FeaturePermissions;
-                                    const merged: FeaturePermissions = { ...DEFAULT_FEATURE_PERMISSIONS };
-                                    for (const [r, pMap] of Object.entries(fetched)) {
-                                        merged[r as UserRole] = {
-                                            ...(DEFAULT_FEATURE_PERMISSIONS[r as UserRole] || {}),
-                                            ...(pMap as Record<string, boolean>),
-                                        };
-                                    }
-                                    merged.retailer = enforceRetailerPortalFeatures(merged.retailer);
-                                    setFeaturePermissions(merged);
-                                } else {
-                                    await setDoc(featPermDocRef, DEFAULT_FEATURE_PERMISSIONS);
-                                }
-                            }, (_err) => {
-                                setFeaturePermissions(DEFAULT_FEATURE_PERMISSIONS);
-                            });
-
-                            // Tenant-defined custom roles (admin-created). Their granular
-                            // + module permissions live in the featurePermissions /
-                            // rolePermissions docs above, keyed by the custom role id.
-                            const customRolesDocRef = getTenantDoc(db, tId, 'settings', 'customRoles');
-                            onSnapshot(customRolesDocRef, (snap) => {
-                                const list = (snap.exists() ? snap.data()?.roles : null);
-                                setCustomRoles(Array.isArray(list) ? (list as CustomRole[]) : []);
-                            }, (_err) => {
-                                setCustomRoles([]);
-                            });
-
-                            // Per-role landing pages (admin-configurable).
-                            const landingDocRef = getTenantDoc(db, tId, 'settings', 'roleLandingPages');
-                            onSnapshot(landingDocRef, (snap) => {
-                                const data = (snap.exists() ? snap.data() : null) || {};
-                                const { updatedAt: _ua, ...map } = data as Record<string, any>;
-                                setRoleLandingPages(map as Record<string, string>);
-                            }, (_err) => {
-                                setRoleLandingPages({});
-                            });
-                        } catch (permErr) {
-                            console.error("Error fetching permissions", permErr);
-                            setPermissions(defaultPermissions);
-                        }
-
                         // Subscribe to tenant's purchased modules
                         try {
                             const tenantSnap = await getDoc(doc(db, 'tenants', tId));
@@ -472,10 +395,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                             setSubscriptionLoading(false);
                         }
                     } else {
-                        if (unsubscribePerms) {
-                            unsubscribePerms();
-                            unsubscribePerms = null;
-                        }
                         setModulesLoading(false);
                         // No tenant yet (e.g. mid-onboarding) — nothing to resolve.
                         setPlanEntitlements(RESTRICTED_ENTITLEMENTS);
@@ -535,7 +454,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         return () => {
             unsubscribe();
-            if (unsubscribePerms) unsubscribePerms();
             if (unsubscribeModules) unsubscribeModules();
             if (unsubscribeSubscription) unsubscribeSubscription();
         };
@@ -632,6 +550,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const hasModule = (moduleId: string): boolean => enabledModules.includes(moduleId);
     // While impersonating, entitlements come from the VIEWED tenant's own subscription
     // so the Super Admin's dashboard is scoped exactly like that business's admin.
+    const activeTenant = isImpersonating ? impersonatedTenantId : tenantId;
+    const uid = currentUser?.uid;
+    const scope = uid && activeTenant ? JSON.stringify([uid, activeTenant]) : null;
+    const [readyScope, setReadyScope] = useState<string | null>(null);
+    const [permissionError, setPermissionError] = useState(false);
+
+    useEffect(() => {
+        if (!uid || isSuperAdmin || !tenantId) return;
+        return onSnapshot(doc(db, 'users', uid), snap => {
+            const profile = snap.data();
+            if (!profile || profile.tenantId !== tenantId || !profile.role) {
+                void signOut(auth);
+                return;
+            }
+            setUserRole(profile.role);
+            setLinkedId(profile.linkedId || null);
+            setAssignedDistricts(profile.assignedDistricts || []);
+            setAssignedRetailers(profile.assignedRetailers || []);
+        }, () => { void signOut(auth); });
+    }, [uid, tenantId, isSuperAdmin]);
+
+    useEffect(() => {
+        setReadyScope(null);
+        setPermissionError(false);
+        if (!activeTenant || !scope) return;
+        const pending = new Set(['rolePermissions', 'featurePermissions', 'customRoles', 'roleLandingPages']);
+        const stops = [...pending].map(name => onSnapshot(
+            getTenantDoc(db, activeTenant, 'settings', name),
+            snap => {
+                const data = snap.data() ?? {};
+                if (name === 'rolePermissions') {
+                    const next = mergePermissions(defaultPermissions, data);
+                    next.retailer = enforceRetailerPortalRole(next.retailer);
+                    setPermissions(next);
+                } else if (name === 'featurePermissions') {
+                    const next = mergePermissions(DEFAULT_FEATURE_PERMISSIONS, data);
+                    next.retailer = enforceRetailerPortalFeatures(next.retailer);
+                    setFeaturePermissions(next);
+                } else if (name === 'customRoles') {
+                    setCustomRoles(Array.isArray(data.roles) ? data.roles : []);
+                } else {
+                    setRoleLandingPages(Object.fromEntries(Object.entries(data).filter(([, path]) => typeof path === 'string')));
+                }
+                pending.delete(name);
+                if (!pending.size) setReadyScope(scope);
+            },
+            error => {
+                console.error('Permission settings unavailable', name, error.code);
+                setPermissionError(true);
+            },
+        ));
+        return () => stops.forEach(stop => stop());
+    }, [activeTenant, scope]);
+
     const effectiveEntitlements = isImpersonating ? impersonatedEntitlements : planEntitlements;
     const hasPlanScreen = (screen: AppScreen): boolean => isScreenAllowedByPlan(screen, effectiveEntitlements);
 
@@ -646,11 +618,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         tenantData: isImpersonating ? (impersonatedTenantData || { businessName: impersonatedTenantId || 'Business' }) : tenantData,
         linkedId: isImpersonating ? null : linkedId,
         userName,
-        permissions: isImpersonating ? defaultPermissions : permissions,
-        featurePermissions: isImpersonating ? DEFAULT_FEATURE_PERMISSIONS : featurePermissions,
-        customRoles: isImpersonating ? [] : customRoles,
-        roleLandingPages: isImpersonating ? {} : roleLandingPages,
-        loading,
+        permissions,
+        featurePermissions,
+        customRoles,
+        roleLandingPages,
+        loading: loading || scope !== readyScope,
         logout,
         assignedDistricts: isImpersonating ? [] : assignedDistricts,
         assignedRetailers: isImpersonating ? [] : assignedRetailers,
@@ -670,7 +642,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return (
         <AuthContext.Provider value={value}>
-            {!loading && children}
+            {scope && permissionError ? <div role="alert">Unable to load access settings.
+                <button onClick={() => window.location.reload()}>Retry</button>
+                <button onClick={logout}>Sign out</button>
+            </div> : !value.loading && children}
         </AuthContext.Provider>
     );
+}
+
+function mergePermissions<T extends Partial<Record<string, Record<string, boolean>>>>(defaults: T, data: Record<string, unknown>): T {
+    const merged: Partial<Record<string, Record<string, boolean>>> = { ...defaults };
+    for (const [role, values] of Object.entries(data)) {
+        if (role === 'updatedAt' || !values || typeof values !== 'object') continue;
+        const flags = Object.entries(values).filter(([, value]) => typeof value === 'boolean');
+        merged[role] = { ...defaults[role], ...Object.fromEntries(flags) };
+    }
+    return merged as T;
 }

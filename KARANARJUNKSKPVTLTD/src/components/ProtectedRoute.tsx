@@ -1,3 +1,4 @@
+import { NAV_PERM } from '../utils/navPermissions';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import type { UserRole, AppScreen } from '../contexts/AuthContext';
@@ -20,11 +21,7 @@ interface ProtectedRouteProps {
     requireAdmin?: boolean;
     requireRole?: UserRole[];
     appScreen?: AppScreen;
-    // Leaf feature-permission key (FeaturePermissions doc). When set, a role that
-    // has this granular action granted is admitted EVEN IF its appScreen permission
-    // is not set — this keeps a route in lock-step with the in-page action that opens
-    // it (e.g. Partners → "Add New" → /onboarding, gated by worklist.partners.create).
-    // The plan gate still applies; roles without the feature stay blocked.
+    // A required feature supplements any screen and plan checks.
     requireFeature?: string;
     // Leaf feature-permission key that admits a role AS AN ALTERNATIVE to the
     // appScreen grant (an OR, not a mandatory gate like requireFeature). Use for a
@@ -57,8 +54,7 @@ interface ProtectedRouteProps {
  *      → this is the single source of truth and handles custom roles automatically.
  *   5. requireRole list → used as an additional guard for built-in roles. A custom
  *      role NOT in the list is still admitted when its appScreen permission is true.
- *   6. requireFeature → a role granted this leaf feature permission is admitted even
- *      without the appScreen grant, so the route matches the action that opens it.
+ *   6. requireFeature adds a mandatory check for individual actions.
  *   7. altFeature (+ altScreen) → OR-widens BOTH gates for a page shared by two
  *      surfaces: altScreen lets the plan gate pass on either screen, and altFeature
  *      lets the role gate pass on either grant (e.g. Customer Profile, reached from
@@ -67,7 +63,7 @@ interface ProtectedRouteProps {
  *
  * Denied requests are redirected to the user's configured landing page (from
  * roleLandingPages) or the built-in default. Loop prevention: if the landing page
- * equals the current path the fallback is /dashboard.
+ * equals the current path the fallback is /help.
  *
  * DEV bypass removed intentionally — permissions must be testable in all
  * environments including UAT/staging. Use a real Firebase auth session to test.
@@ -114,7 +110,7 @@ export default function ProtectedRoute({ children, requireAdmin = false, require
     //   • group   — plan.features, for modules that share a screen (Worklist vs
     //               Supplier Ledger, Analytics vs Reports) or have none (Team
     //               Performance). Blocks direct-URL / refresh for those too.
-    const routeGroup = navFeatureGroupForPath(location.pathname);
+    const routeGroup = location.pathname === '/onboarding' ? 'worklist' : navFeatureGroupForPath(location.pathname);
     const planAllowsScreen =
         (isScreenAllowedByPlan(appScreen, planEntitlements) ||
             // Second surface (altScreen) — a shared page is plan-permitted when the
@@ -125,7 +121,7 @@ export default function ProtectedRoute({ children, requireAdmin = false, require
     // 'admin' role is unrestricted at the ROLE layer — but still bound by the plan
     // (rule 1). Settings is always allowed, so it is a loop-free redirect target.
     if (userRole === 'admin') {
-        if (!planAllowsScreen) return <Navigate to="/settings" replace />;
+        if (!planAllowsScreen || (requireFeature && !isFeatureAllowedByPlan(requireFeature, planEntitlements))) return <Navigate to="/settings" replace />;
         return <>{children}</>;
     }
 
@@ -134,12 +130,13 @@ export default function ProtectedRoute({ children, requireAdmin = false, require
     const configured = (userRole && roleLandingPages?.[userRole]) || '';
     const builtIn = (userRole && DEFAULT_ROLE_LANDING[userRole]) || '/dashboard';
     const landingPage = configured || builtIn;
-    // Prevent redirect loops: if we would redirect to the current path, fall back
-    // to /dashboard; if that is also current (shouldn't happen), fall back to /login.
-    const safeRedirect =
-        location.pathname !== landingPage ? landingPage :
-        location.pathname !== '/dashboard' ? '/dashboard' :
-        '/login';
+    const safeRedirect = location.pathname === landingPage ? '/help' : landingPage;
+    const nav = location.pathname.startsWith('/worklist/') || location.pathname === '/onboarding'
+        ? NAV_PERM['/worklist'] : NAV_PERM[location.pathname];
+    if (nav && location.pathname !== '/help' && userRole !== 'retailer' &&
+        (!userRole || !featurePermissions[userRole]?.[nav] || !isFeatureAllowedByPlan(nav, planEntitlements))) {
+        return <Navigate to={safeRedirect} replace />;
+    }
 
     // Legacy requireAdmin flag — non-admin roles are redirected.
     if (requireAdmin) {
@@ -168,6 +165,7 @@ export default function ProtectedRoute({ children, requireAdmin = false, require
     // Customer Profile, reached from the Customers screen OR POS Billing → Customers.
     const altFeatureAllowed =
         altFeature != null &&
+        (!altScreen || (!!userRole && permissions[userRole]?.[altScreen] && isScreenAllowedByPlan(altScreen, planEntitlements))) &&
         userRole != null &&
         featurePermissions?.[userRole]?.[altFeature] === true &&
         isFeatureAllowedByPlan(altFeature, planEntitlements);
@@ -176,14 +174,10 @@ export default function ProtectedRoute({ children, requireAdmin = false, require
     // Reads the live rolePermissions matrix from Firestore via AuthContext.
     // undefined → not configured for this role → denied (secure by default).
     // Role matrix grant AND the plan must include the screen (plan only subtracts).
-    // A satisfied requireFeature stands in for the screen grant so a feature-gated
-    // route never additionally requires the coarser screen toggle; altFeature adds
-    // an OR path for pages reachable from a second, differently-gated surface.
     const screenAllowed =
         planAllowsScreen &&
         (!appScreen ||
-            (userRole != null && permissions[userRole]?.[appScreen] === true) ||
-            !!requireFeature ||
+            (userRole != null && permissions[userRole]?.[appScreen] === true && isScreenAllowedByPlan(appScreen, planEntitlements)) ||
             altFeatureAllowed);
 
     // ── Role list check ───────────────────────────────────────────────────────
@@ -194,7 +188,7 @@ export default function ProtectedRoute({ children, requireAdmin = false, require
         !requireRole ||
         requireRole.length === 0 ||
         requireRole.includes(userRole as UserRole) ||
-        screenAllowed; // custom role admitted via screen permission
+        (!!appScreen && screenAllowed);
 
     if (!roleAllowed || !screenAllowed) {
         return <Navigate to={safeRedirect} replace />;

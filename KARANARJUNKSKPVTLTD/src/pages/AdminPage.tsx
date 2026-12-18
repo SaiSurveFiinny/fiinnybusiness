@@ -323,7 +323,8 @@ export default function AdminPage() {
             await updateDoc(doc(db, 'users', userId), {
                 role: newRole
             });
-            setUsers(users.map(u => u.id === userId ? { ...u, role: newRole } : u));
+            setUsers(prev => prev.map(u => u.id === userId ? { ...u, role: newRole } : u));
+            showToast('Role updated.', 'success');
             const targetUser = users.find(u => u.id === userId);
             if (tenantId && currentUser && targetUser) {
                 logAudit({ db, tenantId, userId: currentUser.uid, userName: userName || currentUser.email || 'Admin', userRole: userRole || 'admin', module: 'Manage Users', action: 'Update', entityName: targetUser.name || targetUser.email || userId, entityId: userId, remarks: `Role changed to: ${newRole}` });
@@ -591,6 +592,7 @@ export default function AdminPage() {
                             <div className="input-group" style={{ marginBottom: 0 }}>
                                 <label>{t('admin.assign_role')}</label>
                                 <select className="input-field" value={newRole} onChange={e => { setNewRole(e.target.value as any); setNewDistricts([]); setDistrictInput(''); }}>
+                                    <option value="shopkeeper">Shopkeeper</option>
                                     <option value="analyst">{t('admin.role_analyst')}</option>
                                     <option value="admin">{t('admin.role_admin')}</option>
                                     <option value="sales">Sales</option>
@@ -1014,7 +1016,16 @@ export default function AdminPage() {
                                                 border: '1px solid',
                                                 borderColor: user.role === 'admin' ? 'hsla(152, 60%, 40%, 0.3)' : 'var(--surface-border)',
                                             }}>
-                                                {user.role || '—'}
+                                                {userRole === 'admin' && user.id !== currentUser?.uid && user.role !== 'admin' ? (
+                                                    <select aria-label={'Role for ' + (user.name || user.email)} value={user.role}
+                                                        disabled={updatingId === user.id}
+                                                        onChange={e => handleRoleChange(user.id, e.target.value as UserRole)}>
+                                                        <option value="analyst">Analyst</option>
+                                                        <option value="shopkeeper">Shopkeeper</option>
+                                                        <option value="sales">Sales</option>
+                                                        {customRoles.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}
+                                                    </select>
+                                                ) : user.role || '—'}
                                             </span>
                                             {/* Districts sub-row for sales users */}
                                             {user.role === 'sales' && (

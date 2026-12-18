@@ -1,31 +1,30 @@
-import { useState, useEffect } from 'react';
+import { isFeatureAllowedByPlan } from '../utils/subscriptionPlans';
+import { isFeatureGroupAllowed } from '../utils/subscriptionCatalog';
+import { grantsForScreen, navForFeature } from '../utils/permissionGrants';
+import { useState } from 'react';
 import { Save, ShieldCheck, Info } from 'lucide-react';
-import { setDoc, serverTimestamp } from 'firebase/firestore';
+import { writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
-import { useAuth, defaultPermissions } from '../contexts/AuthContext';
-import type { AppScreen, UserRole, RolePermissions } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
+import type { AppScreen, UserRole } from '../contexts/AuthContext';
 import { getTenantDoc } from '../utils/tenantPath';
 import { useToast } from '../contexts/ToastContext';
 
 export default function ManageRolesPage() {
-    const { tenantId, userRole, permissions: activePermissions, customRoles } = useAuth();
+    const { tenantId, userRole, permissions: activePermissions, featurePermissions, hasPlanScreen, planEntitlements, customRoles } = useAuth();
     const { showToast } = useToast();
 
     // Local state for editing the matrix
-    const [matrix, setMatrix] = useState<RolePermissions>(activePermissions || defaultPermissions);
+    const [edits, setEdits] = useState<Record<string, Partial<Record<AppScreen, boolean>>>>({});
     const [saving, setSaving] = useState(false);
 
-    useEffect(() => {
-        if (activePermissions) {
-            setMatrix(activePermissions);
-        }
-    }, [activePermissions]);
-
     // Built-in roles plus this tenant's admin-created custom roles (module/screen access).
-    const roles: UserRole[] = ['admin', 'analyst', 'retailer', 'shopkeeper', 'manufacturer', 'customer', ...customRoles.map(r => r.id)];
+    const roles: UserRole[] = ['admin', 'analyst', 'sales', 'retailer', 'shopkeeper', 'manufacturer', 'customer', ...customRoles.map(r => r.id)];
     const roleLabels: Record<string, string> = Object.fromEntries(customRoles.map(r => [r.id, r.label]));
 
         const screens: { key: AppScreen, label: string }[] = [
+            { key: 'expenses', label: 'Expenses' },
+            { key: 'customers', label: 'Customers' },
             { key: 'dashboard', label: 'B2B Dashboard' },
             { key: 'b2c_dashboard', label: 'B2C Dashboard' },
             { key: 'online_dashboard', label: 'Online Dashboard' },
@@ -50,30 +49,29 @@ export default function ManageRolesPage() {
         ];
 
     const handleToggle = (role: UserRole, screen: AppScreen) => {
-        // Prevent admin from disabling their own access to the admin screen, just to be safe
-        if (role === 'admin' && screen === 'admin') {
-            showToast("Cannot revoke Admin access to User Management.", 'error');
-            return;
-        }
-
-        setMatrix(prev => ({
+        setEdits(prev => ({
             ...prev,
-            [role]: {
-                ...prev[role],
-                [screen]: !prev[role][screen]
-            }
+            [role]: { ...prev[role], [screen]: !(prev[role]?.[screen] ?? activePermissions[role]?.[screen]) }
         }));
     };
 
     const handleSave = async () => {
-        if (!tenantId) return;
+        if (!tenantId || !Object.keys(edits).length) return;
         setSaving(true);
         try {
-            const permDocRef = getTenantDoc(db, tenantId, 'settings', 'rolePermissions');
-            await setDoc(permDocRef, {
-                ...matrix,
-                updatedAt: serverTimestamp()
-            });
+            const batch = writeBatch(db);
+            batch.set(getTenantDoc(db, tenantId, 'settings', 'rolePermissions'),
+                { ...edits, updatedAt: serverTimestamp() }, { merge: true });
+            for (const [role, changes] of Object.entries(edits)) {
+                const features = Object.assign({}, ...Object.entries(changes)
+                    .filter(([, enabled]) => enabled)
+                    .map(([screen]) => grantsForScreen(screen, featurePermissions[role] ?? {}, id =>
+                        isFeatureGroupAllowed(navForFeature(id), planEntitlements) && isFeatureAllowedByPlan(id, planEntitlements))));
+                if (Object.keys(features).length) batch.set(getTenantDoc(db, tenantId, 'settings', 'featurePermissions'),
+                    { [role]: features, updatedAt: serverTimestamp() }, { merge: true });
+            }
+            await batch.commit();
+            setEdits({});
             showToast("Role permissions updated successfully. Changes will take effect immediately.", 'success');
         } catch (error) {
             console.error("Failed to save permissions", error);
@@ -98,7 +96,7 @@ export default function ManageRolesPage() {
                 </div>
                 <button
                     onClick={handleSave}
-                    disabled={saving}
+                    disabled={saving || !Object.keys(edits).length}
                     className="btn btn-primary"
                     style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                 >
@@ -110,7 +108,7 @@ export default function ManageRolesPage() {
                 <Info size={24} style={{ color: 'var(--primary-light)', flexShrink: 0 }} />
                 <p style={{ margin: 0, fontSize: '0.95rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                     Modifying this matrix actively controls which navigation items and screens each role can access.
-                    Changes are saved globally and will reflect instantly for active users across the application.
+                    Enabling a screen restores its existing features and shows its menu entry. Use Feature Permissions to change individual actions.
                 </p>
             </div>
 
@@ -130,7 +128,7 @@ export default function ManageRolesPage() {
                         {screens.map((screen, index) => (
                             <tr key={screen.key} style={{ borderBottom: '1px solid var(--surface-border)', background: index % 2 === 0 ? 'transparent' : 'hsla(0,0%,100%,0.02)' }}>
                                 <td style={{ padding: '1rem', fontWeight: 500, color: 'var(--text-primary)' }}>
-                                    {screen.label}
+                                    {screen.label} {!hasPlanScreen(screen.key) && ' (excluded by plan)'}
                                     <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginTop: '0.2rem', fontFamily: 'monospace' }}>{screen.key}</div>
                                 </td>
                                 {roles.map(role => (
@@ -138,7 +136,9 @@ export default function ManageRolesPage() {
                                         <label style={{ display: 'inline-flex', cursor: 'pointer', alignItems: 'center', justifyContent: 'center' }}>
                                             <input
                                                 type="checkbox"
-                                                checked={matrix[role]?.[screen.key] || false}
+                                                aria-label={screen.label + ' ' + (roleLabels[role] ?? role)}
+                                                disabled={saving || role === 'admin' || role === 'retailer' || (role === 'sales' && screen.key !== 'worklist') || !hasPlanScreen(screen.key)}
+                                                checked={role === 'admin' || (edits[role]?.[screen.key] ?? activePermissions[role]?.[screen.key] ?? false)}
                                                 onChange={() => handleToggle(role, screen.key)}
                                                 style={{ width: '1.2rem', height: '1.2rem', cursor: 'pointer', accentColor: 'var(--primary-light)' }}
                                             />

@@ -1,3 +1,4 @@
+import { NAV_PERM } from '../utils/navPermissions';
 /**
  * The top navbar's items and the rule for which of them a user sees. Shared by
  * HorizontalNavbar and the header's page search, so both always agree.
@@ -37,41 +38,22 @@ export const PRIORITY_NAV: NavItem[] = [
 // Feature-permission id per navbar tab (Super Admin → Feature Permissions → Main
 // Navbar). Only the tabs exposed in that matrix appear here; the rest are always
 // governed solely by module-level role permissions.
-const NAV_PERM: Record<string, string> = {
-  '/dashboard':       'navbar.dashboard.view',
-  '/b2c-dashboard':   'navbar.b2cDashboard.view',
-  '/analytics':       'navbar.analytics.view',
-  '/worklist':        'navbar.worklist.view',
-  '/pos':             'navbar.pos.view',
-  '/supplier-ledger': 'navbar.supplierLedger.view',
-  '/inventory':       'navbar.inventory.view',
-  '/team-performance': 'navbar.teamPerformance.view',
-  '/reports':         'navbar.reports.view',
-  '/expenses':        'navbar.expenses.view',
-  '/barcode':         'navbar.barcode.view',
-  '/help':            'navbar.help.view',
-};
-
-// Admin sub-tabs are no longer separate routes — they render in-page at
-// /admin#<tab> (see AdminHubPage). The navbar keeps a single "Admin" entry.
-
-// Sales keeps its own minimal workspace nav (distinct from the owner navbar).
 const SALES_NAV_PATHS = ['/sales-targets', '/worklist', '/help'];
 
 /** Returns the check HorizontalNavbar applies to each of its items. */
 export function usePriorityNavFilter(): (item: NavItem) => boolean {
-  const { userRole, permissions, hasPlanScreen, planEntitlements } = useAuth();
+  const { userRole, customRoles, permissions, hasPlanScreen, planEntitlements } = useAuth();
   const can = useFeaturePermissions();
 
   // Subscription gate — a nav item is visible only if the tenant's plan includes
   // the module (screen) and its feature group (for screen-sharing/screenless ones).
   const planAllowsNav = (path: string, screenKey: AppScreen): boolean => {
-    if (!hasPlanScreen(screenKey)) return false;
+    if (!['/team-performance', '/help'].includes(path) && !hasPlanScreen(screenKey)) return false;
     const grp = navFeatureGroupForPath(path);
     return !grp || isFeatureGroupAllowed(grp, planEntitlements);
   };
 
-  const isOwner = userRole === 'admin' || userRole === 'analyst';
+  const isOwner = userRole === 'admin' || userRole === 'analyst' || userRole === 'shopkeeper' || customRoles.some(r => r.id === userRole);
   const isSalesUser = userRole === 'sales';
 
   return (item: NavItem): boolean => {
@@ -82,20 +64,11 @@ export function usePriorityNavFilter(): (item: NavItem) => boolean {
     // (or its feature group). Applies to every role, mirrors the route + drawer.
     if (!planAllowsNav(item.path, item.screenKey)) return false;
 
-    // Sales keeps its own minimal workspace nav.
-    if (isSalesUser) return SALES_NAV_PATHS.includes(item.path);
-
-    // Admin tab has no Main Navbar Feature Matrix toggle — it is governed solely
-    // by the module-level 'admin' role permission, so it stays admin-only.
-    if (item.path === '/admin') return !!permissions[userRole]?.admin;
-
-    // Owner roles (admin + analyst): navbar visibility is driven SOLELY by the
-    // centralized Main Navbar Feature Matrix — no hardcoded per-role list and no
-    // module-permission dependency. Admin bypasses the feature check via
-    // useFeaturePermissions (always full access). Any nav item not present in the
-    // matrix (e.g. the sales-only /sales-targets) never appears in the owner nav.
-    const perm = NAV_PERM[item.path];
-    if (!perm) return false;
-    return can(perm);
+    if (isSalesUser && !SALES_NAV_PATHS.includes(item.path)) return false;
+    if (userRole !== 'admin' && !['/team-performance', '/help'].includes(item.path)
+        && !permissions[userRole]?.[item.screenKey]) return false;
+    if (item.path === '/admin') return true;
+    if (item.path === '/sales-targets') return isSalesUser;
+    return !!NAV_PERM[item.path] && can(NAV_PERM[item.path]);
   };
 }

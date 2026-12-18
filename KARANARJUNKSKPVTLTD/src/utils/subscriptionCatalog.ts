@@ -74,6 +74,7 @@ export const SUBSCRIPTION_MODULES: SubscriptionModule[] = [
         key: 'worklist', label: 'Worklist', screen: 'worklist', featureModuleId: 'worklist',
         sections: [
             sec('worklist.partners'),
+            sec('worklist.retailerProfile'),
             sec('worklist.invoices'),
             sec('worklist.payments'),
             sec('worklist.reminders'),

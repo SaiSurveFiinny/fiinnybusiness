@@ -284,3 +284,37 @@ describe('Retailer credit settings and drafts', () => {
         await assertFails(setDoc(doc(retailer, 'invoiceDrafts', 'd1'), { revision: 1 }));
     });
 });
+
+describe('role and feature permissions', () => {
+    it('delivers a merged Worklist grant to a second staff client and preserves unrelated settings', async () => {
+        const admin = as('admin');
+        const shop = as('shop');
+        const settings = (db: Firestore, name: string) => ref(db, 'master', 'settings', name);
+        const screens = settings(admin, 'rolePermissions');
+        const features = settings(admin, 'featurePermissions');
+        await setDoc(screens, { shopkeeper: { worklist: false, expenses: false } });
+        await setDoc(features, { shopkeeper: { 'navbar.worklist.view': false, 'worklist.partners.delete': false },
+            sales: { 'worklist.partners.edit': false } });
+        const { featureChanges, requiredScreens } = await import('../../src/utils/permissionGrants');
+        const patch = featureChanges({}, ['worklist.retailerProfile.payments.view'], true);
+        const batch = writeBatch(admin);
+        batch.set(screens, { shopkeeper: requiredScreens(patch) }, { merge: true });
+        batch.set(features, { shopkeeper: patch }, { merge: true });
+        const live = new Promise<void>((resolve, reject) => {
+            const stop = onSnapshot(settings(shop, 'featurePermissions'), snapshot => {
+                if (snapshot.data()?.shopkeeper?.['navbar.worklist.view']) {
+                    stop();
+                    resolve();
+                }
+            }, reject);
+        });
+        await assertSucceeds(batch.commit());
+        await live;
+        expect((await getDoc(settings(shop, 'rolePermissions'))).data()?.shopkeeper)
+            .toEqual({ worklist: true, expenses: false });
+        expect((await getDoc(settings(shop, 'featurePermissions'))).data()).toEqual({
+            shopkeeper: { ...patch, 'worklist.partners.delete': false },
+            sales: { 'worklist.partners.edit': false },
+        });
+    });
+});

@@ -1,0 +1,15 @@
+export const NAV_PERM: Record<string, string> = {
+  '/dashboard':       'navbar.dashboard.view',
+  '/b2c-dashboard':   'navbar.b2cDashboard.view',
+  '/analytics':       'navbar.analytics.view',
+  '/worklist':        'navbar.worklist.view',
+  '/pos':             'navbar.pos.view',
+  '/supplier-ledger': 'navbar.supplierLedger.view',
+  '/rates': 'navbar.inventory.view',
+  '/inventory':       'navbar.inventory.view',
+  '/team-performance': 'navbar.teamPerformance.view',
+  '/reports':         'navbar.reports.view',
+  '/expenses':        'navbar.expenses.view',
+  '/barcode':         'navbar.barcode.view',
+  '/help':            'navbar.help.view',
+};

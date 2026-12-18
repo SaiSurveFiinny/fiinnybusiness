@@ -155,11 +155,19 @@ export default function WorklistDetailsPage() {
     const [retailer, setRetailer] = useState<Retailer | null>(null);
     const [loading, setLoading] = useState(true);
 
-    const [activeTab, setActiveTab] = useState<'overview' | 'tasks' | 'notes' | 'orders' | 'payments' | 'productSales' | 'salesReturns' | 'drafts'>('orders');
+    const [requestedTab, setActiveTab] = useState<'overview' | 'tasks' | 'notes' | 'orders' | 'payments' | 'productSales' | 'salesReturns' | 'drafts'>('orders');
     // B2B invoice drafts (retailers/{id}/invoiceDrafts): only roles the rules let
     // read/write retailer subcollections (admin/analyst) see the tab, so no
     // other role ever runs a listener that would be denied.
     const canSeeDrafts = !isViewOnly && canManageInvoiceDrafts(userRole) && can('worklist.retailerProfile.b2bOrders.view');
+    const allowedTabs = {
+        orders: can('worklist.retailerProfile.b2bOrders.view'),
+        payments: can('worklist.retailerProfile.payments.view'),
+        productSales: can('worklist.retailerProfile.productSalesOverview.view'),
+        salesReturns: can('worklist.retailerProfile.salesReturns.view'),
+        drafts: canSeeDrafts, overview: true, tasks: true, notes: true,
+    };
+    const activeTab = allowedTabs[requestedTab] ? requestedTab : 'overview';
     const { drafts: invoiceDrafts, state: invoiceDraftsState } = useRetailerInvoiceDrafts(tenantId, id, canSeeDrafts);
     const [payChartView, setPayChartView] = useState<'circle' | 'bar'>(
         () => (localStorage.getItem('partnerPayChartView') as 'circle' | 'bar') || 'circle'

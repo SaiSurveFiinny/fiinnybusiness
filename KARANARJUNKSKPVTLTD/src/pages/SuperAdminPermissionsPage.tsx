@@ -1,6 +1,9 @@
-import { useState, useEffect } from 'react';
+import { isFeatureGroupAllowed } from '../utils/subscriptionCatalog';
+import { featureChanges, requiredScreens, screenForFeature, navForFeature, missingParents } from '../utils/permissionGrants';
+import { isFeatureAllowedByPlan } from '../utils/subscriptionPlans';
+import { useState } from 'react';
 import { Save, ChevronDown, ChevronRight, ShieldCheck, Info, Plus, Trash2, X, ArrowLeft } from 'lucide-react';
-import { setDoc, serverTimestamp } from 'firebase/firestore';
+import { setDoc, writeBatch, serverTimestamp, arrayUnion } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth, defaultPermissions } from '../contexts/AuthContext';
 import type { UserRole, BuiltInRole } from '../contexts/AuthContext';
@@ -8,7 +11,7 @@ import {
     PERMISSION_MODULES,
     DEFAULT_FEATURE_PERMISSIONS,
     collectSectionActions,
-    type FeaturePermissions,
+    RETAILER_ALWAYS_VISIBLE,
     type FeaturePermissionMap,
     type PermissionSection,
 } from '../utils/featurePermissions';
@@ -59,12 +62,13 @@ interface SectionProps {
     onToggleExpand: (id: string) => void;
     onToggleAction: (permId: string) => void;
     onToggleSection: (sectionId: string, value: boolean) => void;
+    restriction: (id: string) => string;
     depth?: number;
 }
 
-function SectionRow({ section, roleMap, expanded, onToggleExpand, onToggleAction, onToggleSection, depth = 0 }: SectionProps) {
+function SectionRow({ restriction, section, roleMap, expanded, onToggleExpand, onToggleAction, onToggleSection, depth = 0 }: SectionProps) {
     const isExpanded = expanded.has(section.id);
-    const allActions = collectSectionActions(section);
+    const allActions = collectSectionActions(section).filter(a => !restriction(a.id));
     const totalActions = allActions.length;
     const enabledCount = allActions.filter(a => roleMap[a.id]).length;
     const allEnabled = enabledCount === totalActions && totalActions > 0;
@@ -92,7 +96,7 @@ function SectionRow({ section, roleMap, expanded, onToggleExpand, onToggleAction
                 </span>
                 <input
                     type="checkbox"
-                    checked={allEnabled}
+                    disabled={!totalActions} checked={allEnabled}
                     ref={el => { if (el) el.indeterminate = someEnabled; }}
                     onChange={e => { e.stopPropagation(); onToggleSection(section.id, e.target.checked); }}
                     onClick={e => e.stopPropagation()}
@@ -125,11 +129,11 @@ function SectionRow({ section, roleMap, expanded, onToggleExpand, onToggleAction
                         >
                             <input
                                 type="checkbox"
-                                checked={roleMap[action.id] ?? false}
+                                disabled={!!restriction(action.id)} checked={roleMap[action.id] ?? false}
                                 onChange={() => onToggleAction(action.id)}
                                 style={{ width: '1rem', height: '1rem', cursor: 'pointer', accentColor: 'var(--primary-light)' }}
                             />
-                            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', flex: 1 }}>{action.label}</span>
+                            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', flex: 1 }}>{action.label} {restriction(action.id)}</span>
                             <span style={{ fontSize: '0.68rem', fontFamily: 'monospace', color: 'var(--text-tertiary)' }}>{action.id}</span>
                         </label>
                     ))}
@@ -138,7 +142,7 @@ function SectionRow({ section, roleMap, expanded, onToggleExpand, onToggleAction
                         <SectionRow
                             key={child.id}
                             section={child}
-                            roleMap={roleMap}
+                            restriction={restriction} roleMap={roleMap}
                             expanded={expanded}
                             onToggleExpand={onToggleExpand}
                             onToggleAction={onToggleAction}
@@ -155,14 +159,14 @@ function SectionRow({ section, roleMap, expanded, onToggleExpand, onToggleAction
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function SuperAdminPermissionsPage() {
-    const { tenantId, userRole, featurePermissions, customRoles, permissions, roleLandingPages } = useAuth();
+    const { tenantId, userRole, hasPlanScreen, planEntitlements, featurePermissions, customRoles, permissions, roleLandingPages } = useAuth();
     const { showToast } = useToast();
 
     // null = show the lightweight role list. A role key = show that role's detail
     // view (its permission tree is only rendered/edited once the role is opened).
     const [selectedRole, setSelectedRole] = useState<UserRole | null>(null);
-    const [matrix, setMatrix] = useState<FeaturePermissions>(featurePermissions || DEFAULT_FEATURE_PERMISSIONS);
-    const [landingMap, setLandingMap] = useState<Record<string, string>>(roleLandingPages || {});
+    const [edits, setEdits] = useState<FeaturePermissionMap>({});
+    const [landing, setLanding] = useState<string | null>(null);
     const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
     const [saving, setSaving] = useState(false);
 
@@ -171,14 +175,6 @@ export default function SuperAdminPermissionsPage() {
     const [newRoleName, setNewRoleName] = useState('');
     const [newRoleTemplate, setNewRoleTemplate] = useState<BuiltInRole>('analyst');
     const [creating, setCreating] = useState(false);
-
-    useEffect(() => {
-        if (featurePermissions) setMatrix(featurePermissions);
-    }, [featurePermissions]);
-
-    useEffect(() => {
-        setLandingMap(roleLandingPages || {});
-    }, [roleLandingPages]);
 
     if (userRole !== 'admin') {
         return <div style={{ padding: '2rem', color: 'var(--danger)', textAlign: 'center' }}>Access Denied. Only Admins can manage feature permissions.</div>;
@@ -208,17 +204,17 @@ export default function SuperAdminPermissionsPage() {
         setCreating(true);
         try {
             // Clone the template's feature + module permissions into the new role id.
-            const templateFeatureMap = (matrix[newRoleTemplate] ?? DEFAULT_FEATURE_PERMISSIONS[newRoleTemplate] ?? {});
+            const templateFeatureMap = (featurePermissions[newRoleTemplate] ?? DEFAULT_FEATURE_PERMISSIONS[newRoleTemplate] ?? {});
             const templateModuleMap = (permissions[newRoleTemplate] ?? defaultPermissions[newRoleTemplate] ?? {});
 
             const rolesDocRef = getTenantDoc(db, tenantId, 'settings', 'customRoles');
-            const nextRoles = [...customRoles, { id, label, template: newRoleTemplate, createdAt: Date.now() }];
-            await setDoc(rolesDocRef, { roles: nextRoles, updatedAt: serverTimestamp() }, { merge: true });
-
-            await setDoc(getTenantDoc(db, tenantId, 'settings', 'featurePermissions'),
-                { [id]: { ...templateFeatureMap } }, { merge: true });
-            await setDoc(getTenantDoc(db, tenantId, 'settings', 'rolePermissions'),
-                { [id]: { ...templateModuleMap } }, { merge: true });
+            const batch = writeBatch(db);
+            batch.set(rolesDocRef, { roles: arrayUnion({ id, label, template: newRoleTemplate, createdAt: Date.now() }), updatedAt: serverTimestamp() }, { merge: true });
+            batch.set(getTenantDoc(db, tenantId, 'settings', 'featurePermissions'),
+                { [id]: templateFeatureMap }, { merge: true });
+            batch.set(getTenantDoc(db, tenantId, 'settings', 'rolePermissions'),
+                { [id]: templateModuleMap }, { merge: true });
+            await batch.commit();
 
             setNewRoleName('');
             setShowCreate(false);
@@ -244,30 +240,40 @@ export default function SuperAdminPermissionsPage() {
         }
     };
 
-    const roleMap: FeaturePermissionMap = selectedRole ? (matrix[selectedRole] ?? {}) : {};
-
-    const toggleAction = (permId: string) => {
-        if (!selectedRole) return;
-        const role = selectedRole;
-        setMatrix(prev => ({
-            ...prev,
-            [role]: { ...(prev[role] ?? {}), [permId]: !(prev[role]?.[permId] ?? false) },
-        }));
+    const roleMap = { ...(selectedRole ? featurePermissions[selectedRole] : {}), ...edits };
+    const screens = requiredScreens(edits);
+    const restriction = (id: string) => {
+        if (selectedRole === 'retailer') {
+            if (RETAILER_ALWAYS_VISIBLE.has(id)) return 'Included in portal';
+            if (!['worklist.retailerProfile.productSalesOverview.view', 'worklist.retailerProfile.salesReturns.view'].includes(id)) return 'Outside portal';
+        }
+        const screen = screenForFeature(id);
+        if (selectedRole === 'sales' && navForFeature(id) !== 'worklist' && id !== 'navbar.help.view') return 'Outside sales workspace';
+        const group = navForFeature(id);
+        if (group && !isFeatureGroupAllowed(group, planEntitlements)) return 'Excluded by plan';
+        if (id.startsWith('worklist.retailerProfile.') && selectedRole !== 'retailer' &&
+            !isFeatureAllowedByPlan('worklist.partners.view', planEntitlements)) return 'Partners excluded by plan';
+        if ((screen && !hasPlanScreen(screen)) || !isFeatureAllowedByPlan(id, planEntitlements)) return 'Excluded by plan';
+        return '';
     };
+    const applyChanges = (ids: string[], enabled: boolean) => {
+        if (saving) return;
+        const editable = ids.filter(id => !restriction(id));
+        if (!editable.length) return;
+        const patch = selectedRole === 'retailer'
+            ? Object.fromEntries(editable.map(id => [id, enabled]))
+            : featureChanges(roleMap, editable, enabled, id => !restriction(id));
+        setEdits({ ...edits, ...patch });
+    };
+    const toggleAction = (id: string) => applyChanges([id], !roleMap[id]);
 
     const toggleSection = (sectionId: string, value: boolean) => {
         if (!selectedRole) return;
-        const role = selectedRole;
         // Find the section anywhere in the tree and toggle all its actions.
         const allSections = PERMISSION_MODULES.flatMap(m => m.sections).flatMap(flattenSections);
         const target = allSections.find(s => s.id === sectionId);
         if (!target) return;
-        const updates: FeaturePermissionMap = {};
-        for (const action of collectSectionActions(target)) updates[action.id] = value;
-        setMatrix(prev => ({
-            ...prev,
-            [role]: { ...(prev[role] ?? {}), ...updates },
-        }));
+        applyChanges(collectSectionActions(target).map(action => action.id), value);
     };
 
     const toggleExpand = (id: string) => {
@@ -279,14 +285,18 @@ export default function SuperAdminPermissionsPage() {
     };
 
     const handleSave = async () => {
-        if (!tenantId) return;
+        if (!tenantId || !selectedRole) return;
         setSaving(true);
         try {
-            const ref = getTenantDoc(db, tenantId, 'settings', 'featurePermissions');
-            await setDoc(ref, { ...matrix, updatedAt: serverTimestamp() });
-            // Persist per-role landing pages alongside (separate doc).
-            await setDoc(getTenantDoc(db, tenantId, 'settings', 'roleLandingPages'),
-                { ...landingMap, updatedAt: serverTimestamp() }, { merge: true });
+            const batch = writeBatch(db);
+            const save = (name: string, value: unknown) => batch.set(getTenantDoc(db, tenantId, 'settings', name),
+                { [selectedRole]: value, updatedAt: serverTimestamp() }, { merge: true });
+            if (Object.keys(edits).length) save('featurePermissions', edits);
+            if (Object.keys(screens).length) save('rolePermissions', screens);
+            if (landing !== null) save('roleLandingPages', landing);
+            await batch.commit();
+            setEdits({});
+            setLanding(null);
             showToast('Feature permissions saved. Changes apply immediately.', 'success');
         } catch {
             showToast('Failed to save feature permissions.', 'error');
@@ -398,12 +408,20 @@ export default function SuperAdminPermissionsPage() {
         );
     }
 
-    // Save enables only when the matrix or landing pages differ from what is
-    // stored (featurePermissions / roleLandingPages come from Firestore via
-    // AuthContext, so after a save they match again and Save re-disables).
-    const dirty =
-        JSON.stringify(matrix) !== JSON.stringify(featurePermissions) ||
-        JSON.stringify(landingMap) !== JSON.stringify(roleLandingPages);
+    const dirty = Object.keys(edits).length > 0 || landing !== null;
+    const blocked = new Set<string>();
+    if (selectedRole !== 'retailer') {
+        for (const id of Object.keys(roleMap)) {
+            if (!roleMap[id] || restriction(id)) continue;
+            const screen = screenForFeature(id);
+            if (screen && !permissions[selectedRole]?.[screen] && !screens[screen]) {
+                blocked.add(`navbar.${navForFeature(id)}.view`);
+            }
+            for (const parent of missingParents(id, roleMap)) {
+                if (!restriction(parent)) blocked.add(parent);
+            }
+        }
+    }
 
     // ── Role detail view ──────────────────────────────────────────────────────
     // Opened on demand when a role is selected. Renders that role's full
@@ -412,7 +430,13 @@ export default function SuperAdminPermissionsPage() {
         <div className="animate-fade-in" style={{ maxWidth: '860px', margin: '0 auto', padding: '1rem' }}>
             {/* Back to roles */}
             <button
-                onClick={() => setSelectedRole(null)}
+                disabled={saving}
+                onClick={() => {
+                    if (dirty && !window.confirm('Discard unsaved changes?')) return;
+                    setEdits({});
+                    setLanding(null);
+                    setSelectedRole(null);
+                }}
                 className="btn btn-secondary"
                 style={{ fontSize: '0.85rem', padding: '0.35rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', marginBottom: '1rem' }}
             >
@@ -427,7 +451,7 @@ export default function SuperAdminPermissionsPage() {
                     </h1>
                     <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', margin: 0 }}>
                         Configure which tabs, buttons, and actions this role can see and use.
-                        Changes apply after you press Save.
+                        Save enables required screens and parent views. Existing grants on those screens will also become available.
                     </p>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -441,6 +465,11 @@ export default function SuperAdminPermissionsPage() {
                 </div>
             </div>
 
+            {[...blocked].map(id => (
+                <p key={id}>Some checked features need {id}.{' '}
+                    <button className="btn btn-secondary" disabled={saving} onClick={() => applyChanges([id], true)}>Enable {id}</button>
+                </p>
+            ))}
             {/* Landing page after login — per selected role */}
             <div className="glass-panel" style={{ padding: '1rem 1.25rem', marginBottom: '1.5rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 260px', minWidth: 0 }}>
@@ -452,8 +481,9 @@ export default function SuperAdminPermissionsPage() {
                 <select
                     className="input-field"
                     style={{ flex: '0 1 240px' }}
-                    value={landingMap[selectedRole] ?? ''}
-                    onChange={e => setLandingMap(prev => ({ ...prev, [selectedRole]: e.target.value }))}
+                    disabled={saving}
+                    value={landing ?? roleLandingPages[selectedRole] ?? ''}
+                    onChange={e => setLanding(e.target.value)}
                 >
                     {LANDING_OPTIONS.map(o => <option key={o.path || 'auto'} value={o.path}>{o.label}</option>)}
                 </select>
@@ -473,7 +503,7 @@ export default function SuperAdminPermissionsPage() {
                         <SectionRow
                             key={section.id}
                             section={section}
-                            roleMap={roleMap}
+                            restriction={restriction} roleMap={roleMap}
                             expanded={expandedSections}
                             onToggleExpand={toggleExpand}
                             onToggleAction={toggleAction}

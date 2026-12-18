@@ -30,7 +30,7 @@ function mergeOrder(saved: string[]): string[] {
 
 export default function HorizontalNavbar() {
   const location = useLocation();
-  const { userRole, tenantId } = useAuth();
+  const { tenantId } = useAuth();
   const isNavVisible = usePriorityNavFilter();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -69,8 +69,6 @@ export default function HorizontalNavbar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [ctxMenu]);
 
-  const isOwner = userRole === 'admin' || userRole === 'analyst';
-  const isSalesUser = userRole === 'sales';
 
   // Reorder PRIORITY_NAV by the saved order, then apply role + feature-permission
   // visibility filters.
@@ -100,7 +98,6 @@ export default function HorizontalNavbar() {
     return () => { el.removeEventListener('scroll', checkScroll); ro.disconnect(); };
   }, [checkScroll, visibleItems.length]);
 
-  if (!isOwner && !isSalesUser) return null;
   if (visibleItems.length === 0) return null;
 
   const scroll = (dir: 'left' | 'right') => {
