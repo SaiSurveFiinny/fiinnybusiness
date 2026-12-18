@@ -56,7 +56,7 @@ export default function BlogSearch({ initialPosts }: BlogSearchProps) {
                                 {/* Insert Ad after the 2nd post */}
                                 {index === 2 && (
                                     <div className="w-full">
-                                        <BlogAd format="horizontal" className="mb-6" />
+                                        <BlogAd slot={process.env.NEXT_PUBLIC_ADSENSE_SLOT_LIST} format="horizontal" className="mb-6" />
                                     </div>
                                 )}
                                 

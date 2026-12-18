@@ -201,7 +201,7 @@ export default async function BlogPostPage({ params }: PageProps) {
                 </article>
 
                 {/* Article Ad Unit */}
-                <BlogAd slot="unique-article-slot-id" format="horizontal" />
+                <BlogAd slot={process.env.NEXT_PUBLIC_ADSENSE_SLOT_ARTICLE} format="horizontal" />
 
                 {/* Viral Share Bar */}
                 <ShareButtons title={post.title} slug={post.slug} />

@@ -4,7 +4,6 @@ import React from "react";
 import Link from "next/link";
 import HeroSection from "./HeroSection";
 import BentoGrid from "./BentoGrid";
-import AuditBadge from "./AuditBadge";
 import DataTransparencyTable from "./DataTransparencyTable";
 import ConsentLifecycle from "./ConsentLifecycle";
 import FAQSection from "./FAQSection";
@@ -27,8 +26,8 @@ export default function TrustPageContent() {
 
                 <div className="h-24" /> {/* Spacing */}
 
-                {/* 2. The Credibility Anchor */}
-                <AuditBadge />
+                {/* 2. The Credibility Anchor: AuditBadge is not rendered until there is
+                    a verifiable audit/assessment to show (see AuditBadge.tsx). */}
 
                 {/* 3. The Features (Glassmorphism) */}
                 <BentoGrid />

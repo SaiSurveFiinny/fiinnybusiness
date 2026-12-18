@@ -7,23 +7,23 @@ import { Plus, Minus } from 'lucide-react';
 const questions = [
     {
         question: "What happens if I lose my phone?",
-        answer: "Your financial data is safe. Fiinny is protected by your device's biometric security (FaceID/Fingerprint). Without your physical biometrics, the app cannot be opened, and the encrypted data on the disk remains unreadable."
+        answer: "Your data isn't lost with your phone. It is synced to your Fiinny account in Google Cloud (Firebase), so you can sign in on a new phone and pick up where you left off. Fiinny doesn't have a separate app lock, so anyone who can unlock your phone can open the app. Keep a screen lock (PIN, pattern or biometrics) on your phone, and if you think someone else has access to your account, email support@fiinny.com."
     },
     {
         question: "Can Fiinny employees see my bank balance?",
-        answer: "No. Our architecture is 'Local-First'. Your SMS data and parsed financial transactions live in a local database on your phone. We do not have a 'master key' to view user data remotely."
+        answer: "Your transactions are synced to your Fiinny account in Google Cloud (Firebase). They are encrypted in transit (TLS) and at rest (AES-256), and security rules restrict access to your account. Our team accesses your data only to provide support you ask for, or when we are legally required to."
     },
     {
         question: "Do you sell my spending data to advertisers?",
-        answer: "Absolutely not. We are a subscription-first company. You are our customer, not our product. We do not sell, rent, or trade your personal or financial information to third parties."
+        answer: "Absolutely not. You are our customer, not our product. Fiinny makes money from paid plans and ads, not from your data. We do not sell, rent, or trade your personal or financial information to third parties."
     },
     {
         question: "Is my data backed up to the cloud?",
-        answer: "Only if you enable Cloud Sync. If you do, your data is encrypted before it leaves your device using AES-256 encryption, ensuring that even if the cloud provider is compromised, your data remains unintelligible."
+        answer: "Yes. Your data is synced to your Fiinny account in Google Cloud (Firebase), encrypted in transit (TLS) and at rest (AES-256), with access restricted to your account by security rules. You can delete your account from the Profile screen in the app, or email support@fiinny.com to ask us to delete your data."
     },
     {
         question: "Why do you need SMS permission?",
-        answer: "SMS permission is optional. We use it solely to automate expense tracking by reading transaction alerts from your bank. This processing happens 100% on-device. You can choose to enter transactions manually if you prefer."
+        answer: "SMS permission is optional. We use it to automate expense tracking: Fiinny reads transaction alerts from your bank on your phone and saves the transaction, along with the text of the alert, to your Fiinny account. Messages that only contain an OTP are skipped. You can choose to enter transactions manually if you prefer."
     }
 ];
 

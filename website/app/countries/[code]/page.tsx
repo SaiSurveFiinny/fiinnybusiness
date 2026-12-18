@@ -3,9 +3,9 @@ import { ArrowLeft, CheckCircle2 } from "lucide-react";
 
 // This would ideally come from a shared config or API
 const countryData: Record<string, any> = {
-    in: { name: "India", flag: "🇮🇳", currency: "INR", features: ["UPI Integration", "SMS Parsing", "Bank Sync"] },
-    us: { name: "United States", flag: "🇺🇸", currency: "USD", features: ["Plaid Integration", "Credit Score", "IRS Tax Prep"] },
-    gb: { name: "United Kingdom", flag: "🇬🇧", currency: "GBP", features: ["Open Banking", "HMRC Sync", "ISA Tracking"] },
+    in: { name: "India", flag: "🇮🇳", currency: "INR", features: ["UPI payment detection", "Bank SMS parsing", "Bill splitting"] },
+    us: { name: "United States", flag: "🇺🇸", currency: "USD", features: ["Manual Tracking", "Multi-currency", "Bill splitting"] },
+    gb: { name: "United Kingdom", flag: "🇬🇧", currency: "GBP", features: ["Manual Tracking", "Multi-currency", "Bill splitting"] },
     default: { name: "Global", flag: "🌍", currency: "USD", features: ["Manual Tracking", "Multi-currency", "Global Analytics"] },
 };
 

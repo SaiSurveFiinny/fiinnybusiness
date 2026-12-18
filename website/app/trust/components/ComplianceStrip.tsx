@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Shield, Lock, FileCheck, Globe } from 'lucide-react';
+import { Shield, Lock, Globe } from 'lucide-react';
 
 const Badge = ({ icon: Icon, text, subtext }: any) => (
     <div className="flex items-center gap-3 bg-white/60 backdrop-blur-sm px-4 py-2 rounded-xl border border-slate-200 shadow-sm">
@@ -27,14 +27,13 @@ export default function ComplianceStrip() {
                     className="flex flex-wrap justify-center md:justify-between items-center gap-4"
                 >
                     <span className="text-xs font-semibold text-slate-400 uppercase tracking-widest hidden md:block">
-                        Global Compliance Standards
+                        How we protect your data
                     </span>
 
                     <div className="flex flex-wrap justify-center gap-3 md:gap-6">
-                        <Badge icon={FileCheck} text="DPDP Act" subtext="2023 Compliant" />
-                        <Badge icon={Globe} text="GDPR" subtext="Principles Ready" />
-                        <Badge icon={Shield} text="ISO 27001" subtext="Aligned Practices" />
-                        <Badge icon={Lock} text="AES-256" subtext="Encryption Standard" />
+                        <Badge icon={Lock} text="AES-256" subtext="Encrypted at rest" />
+                        <Badge icon={Globe} text="TLS" subtext="Encrypted in transit" />
+                        <Badge icon={Shield} text="Never sold" subtext="Your data stays yours" />
                     </div>
                 </motion.div>
             </div>

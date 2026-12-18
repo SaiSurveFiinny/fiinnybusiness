@@ -25,9 +25,9 @@ export const slides = [
   },
   {
     id: 4,
-    title: "Your data stays with you",
+    title: "Your data is never sold",
     src: "/assets/hero/hero-5.jpg",
-    desc: "Local-first privacy."
+    desc: "Private by design."
   }
 ];
 
