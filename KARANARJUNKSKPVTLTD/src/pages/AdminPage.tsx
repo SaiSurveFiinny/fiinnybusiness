@@ -382,12 +382,7 @@ export default function AdminPage() {
         setResetPasswordLoading(true);
         try {
             if (!currentUser) throw new Error('Not signed in');
-            // Deployed 1st-gen HTTP function called directly over HTTPS
-            // (functionUrl derives the URL from the active Firebase project +
-            // region). The server verifies the caller is a business admin of the
-            // target's tenant and applies the password via the Admin SDK — the
-            // password never touches Firestore and is not logged.
-            const idToken = await currentUser.getIdToken();
+            const idToken = await currentUser.getIdToken(true);
             const endpoint = import.meta.env.VITE_USE_EMULATOR === 'true'
                 ? functionUrl('resetTenantUserPassword')
                 : '/api/users/reset-password';
