@@ -3,12 +3,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
     <application
-        android:label="KrishiDukan ERP"
+        android:label="@string/app_name"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false">
         <activity
-            android:name=".MainActivity"
+            android:name="com.krishidukan.erp.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""

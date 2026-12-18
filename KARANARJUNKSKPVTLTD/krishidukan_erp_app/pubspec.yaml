@@ -24,6 +24,8 @@ dependencies:
   shared_preferences: ^2.3.3
   pdf: ^3.13.1
   printing: ^5.15.1
+  webview_flutter: ^4.13.0
+  webview_flutter_android: ^4.13.0
   mobile_scanner: ^7.4.2
   connectivity_plus: ^7.3.2
 
@@ -42,8 +44,10 @@ flutter_launcher_icons:
   adaptive_icon_foreground: "assets/icons/app_icon.png"
 
 flutter:
+  default-flavor: karanarjun
   uses-material-design: true
   assets:
     - assets/icons/
+    - assets/brands/agrimass/
     - assets/fonts/Hind-Regular.ttf
     - assets/fonts/Hind-Bold.ttf

@@ -37,6 +37,20 @@ android {
         versionName = flutter.versionName
     }
 
+    flavorDimensions += "brand"
+    productFlavors {
+        create("karanarjun") {
+            dimension = "brand"
+            versionCode = maxOf(4, flutter.versionCode)
+            versionName = "2.1.1"
+        }
+        create("agrimass") {
+            dimension = "brand"
+            applicationId = "com.Agrimass.erp"
+            versionCode = maxOf(4, flutter.versionCode)
+        }
+    }
+
     signingConfigs {
         if (keyPropertiesFile.exists()) {
             create("release") {
