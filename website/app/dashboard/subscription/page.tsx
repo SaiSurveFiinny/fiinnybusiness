@@ -68,7 +68,7 @@ export default function ManageSubscriptionPage() {
 
     if (loading || isLoading) {
         return (
-            <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+            <div className="py-24 flex items-center justify-center">
                 <Loader2 className="w-8 h-8 animate-spin text-teal-600" />
             </div>
         );
@@ -83,8 +83,8 @@ export default function ManageSubscriptionPage() {
     const isCanceled = isPremium && !autoRenew;
 
     return (
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900 p-8">
-            <div className="max-w-3xl mx-auto">
+        <div className="font-sans text-slate-900">
+            <div className="max-w-3xl">
                 {/* Header */}
                 <div className="flex items-center gap-4 mb-8">
                     <Link href="/dashboard" className="p-2 rounded-full bg-white border border-slate-200 hover:bg-slate-100 transition-colors">

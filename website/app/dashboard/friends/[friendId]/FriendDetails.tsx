@@ -10,18 +10,12 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-// --- Mock Data ---
-const friendsData: Record<string, any> = {
-    "1": { name: "Karan 😵", youOwe: 0, owesYou: 4500, phone: "+917232839475", avatar: "K", color: "bg-teal-500" },
-    "2": { name: "Arjun Tanpure", youOwe: 0, owesYou: 8839, phone: "+918658032751", avatar: "A", color: "bg-teal-500" },
-    "3": { name: "Aana", youOwe: 1200, owesYou: 0, phone: "+919420529370", avatar: "A", color: "bg-teal-500" },
-};
+// Friend balances are not loaded on the web yet. This used to hold hard-coded
+// sample friends — with real people's names and phone numbers and invented
+// balances — shown to every signed-in user. Real data lives in the app.
+const friendsData: Record<string, any> = {};
 
-const initialMessages = [
-    { id: 1, sender: "friend", text: "Hey, sent you the money for dinner!", time: "10:30 AM" },
-    { id: 2, sender: "me", text: "Got it, thanks!", time: "10:32 AM" },
-    { id: 3, sender: "friend", text: "Are we splitting the Uber too?", time: "10:35 AM" },
-];
+const initialMessages: { id: number; sender: string; text: string; time: string }[] = [];
 
 // --- SUB-COMPONENTS (Defined OUTSIDE to fix lag) ---
 
@@ -226,8 +220,25 @@ const ChatView = ({ messages, messageInput, setMessageInput, handleSendMessage, 
 export default function FriendDetails() {
     const params = useParams();
     const friendId = params.friendId as string;
-    const friend = friendsData[friendId] || friendsData["2"];
+    const friend = friendsData[friendId];
+    if (!friend) {
+        return (
+            <div className="font-sans text-slate-900 max-w-xl mx-auto py-24 text-center">
+                <h2 className="text-xl font-bold">Friend balances are in the Fiinny app</h2>
+                <p className="text-slate-500 mt-2 text-sm">
+                    Splitting and settling up with friends works in the mobile app today. It will show here on the web soon.
+                </p>
+                <div className="mt-6 flex justify-center gap-3">
+                    <Link href="/dashboard/friends" className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Back</Link>
+                    <Link href="/download" className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold">Get the app</Link>
+                </div>
+            </div>
+        );
+    }
+    return <FriendDetailsView friend={friend} />;
+}
 
+function FriendDetailsView({ friend }: { friend: any }) {
     // State
     const [activeTab, setActiveTab] = useState("history");
     const [messages, setMessages] = useState(initialMessages);
@@ -265,8 +276,8 @@ export default function FriendDetails() {
     };
 
     return (
-        <div className="min-h-screen bg-[#F8F9FA] font-sans text-slate-900 pb-20">
-            <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm backdrop-blur-md bg-white/90">
+        <div className="font-sans text-slate-900 pb-20">
+            <header className="bg-white border border-slate-200 rounded-2xl sticky top-16 z-30 shadow-sm backdrop-blur-md bg-white/90">
                 <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
                     <div className="flex items-center gap-3">
                         <Link href="/dashboard/friends" className="p-2 -ml-2 hover:bg-slate-100 rounded-full transition-colors group">

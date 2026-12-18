@@ -9,6 +9,19 @@ import PrimaryButton from "@/components/widgets/PrimaryButton";
 import CustomTextField from "@/components/widgets/CustomTextField";
 import { deleteGoal, addGoal } from "@/lib/firestore";
 import { useAuth } from "@/components/AuthProvider";
+import { formatInr } from "@/lib/txDisplay";
+
+function GoalStat({ dot, label, value, caption, danger }: { dot: string; label: string; value: string; caption: string; danger?: boolean }) {
+    return (
+        <div>
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                <span className={`w-2 h-2 rounded-full ${dot}`} /> {label}
+            </p>
+            <p className={`text-xl font-bold mt-0.5 ${danger ? "text-rose-600" : "text-slate-900"}`}>{value}</p>
+            <p className="text-xs text-slate-400 mt-0.5 leading-snug">{caption}</p>
+        </div>
+    );
+}
 
 interface GoalsScreenProps {
     goals: GoalModel[];
@@ -87,6 +100,37 @@ export default function GoalsScreen({ goals, loading }: GoalsScreenProps) {
                 </PrimaryButton>
             </div>
 
+            {/* Summary: one bar for all goals (founder-dashboard style) */}
+            {!loading && goals.length > 0 && (() => {
+                const totalTarget = goals.reduce((s, g) => s + (g.targetAmount || 0), 0);
+                const totalSaved = goals.reduce((s, g) => s + Math.min(g.savedAmount || 0, g.targetAmount || 0), 0);
+                const reached = goals.filter(g => g.savedAmount >= g.targetAmount && g.targetAmount > 0).length;
+                const late = goals.filter(g => g.savedAmount < g.targetAmount && g.targetDate && g.targetDate.getTime() < Date.now()).length;
+                const pct = totalTarget > 0 ? (totalSaved / totalTarget) * 100 : 0;
+                return (
+                    <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+                        <div className="bg-gradient-to-br from-teal-600 to-emerald-700 text-white p-6 md:p-7">
+                            <p className="text-xs font-bold uppercase tracking-widest text-white/80">Saved so far</p>
+                            <p className="text-4xl font-black tracking-tight mt-2">₹{formatInr(totalSaved)}</p>
+                            <p className="text-sm text-white/80 mt-1">of ₹{formatInr(totalTarget)} across {goals.length} goal{goals.length === 1 ? "" : "s"}</p>
+                        </div>
+                        <div className="p-6 md:p-7">
+                            <p className="text-2xl font-black text-slate-900 tracking-tight">{Math.round(pct)}% of the way there</p>
+                            <div className="mt-4 h-4 w-full rounded-full bg-slate-100 overflow-hidden" role="img" aria-label={`${Math.round(pct)} percent saved`}>
+                                <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.max(pct, totalSaved > 0 ? 1.5 : 0)}%` }} />
+                            </div>
+                            <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                <GoalStat dot="bg-emerald-500" label="Saved" value={`₹${formatInr(totalSaved)}`} caption="Put aside towards your goals." />
+                                <GoalStat dot="bg-slate-300" label="To go" value={`₹${formatInr(Math.max(totalTarget - totalSaved, 0))}`} caption="Still needed to reach every goal." />
+                                <GoalStat dot={late ? "bg-rose-500" : "bg-amber-400"} label={late ? "Past deadline" : "Reached"}
+                                    value={late ? `${late}` : `${reached}`}
+                                    caption={late ? "Goals whose date passed before they were reached." : "Goals you have fully saved for."} danger={late > 0} />
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
+
             {/* Goals Grid */}
             {loading ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -107,8 +151,13 @@ export default function GoalsScreen({ goals, loading }: GoalsScreenProps) {
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     {goals.map((goal) => {
-                        const progress = Math.min(100, (goal.savedAmount / goal.targetAmount) * 100);
-                        const isCompleted = goal.savedAmount >= goal.targetAmount;
+                        const progress = goal.targetAmount > 0 ? Math.min(100, (goal.savedAmount / goal.targetAmount) * 100) : 0;
+                        const isCompleted = goal.targetAmount > 0 && goal.savedAmount >= goal.targetAmount;
+                        const toGo = Math.max(goal.targetAmount - goal.savedAmount, 0);
+                        const due = goal.targetDate ? goal.targetDate.getTime() : null;
+                        const isLate = !isCompleted && due !== null && due < Date.now();
+                        const monthsLeft = due ? Math.max(1, Math.ceil((due - Date.now()) / (30.44 * 86_400_000))) : null;
+                        const perMonth = !isCompleted && !isLate && monthsLeft ? toGo / monthsLeft : null;
 
                         return (
                             <motion.div
@@ -139,33 +188,37 @@ export default function GoalsScreen({ goals, loading }: GoalsScreenProps) {
                                     </button>
                                 </div>
 
-                                <div className="space-y-4">
-                                    <div className="flex justify-between items-center py-3 border-b border-slate-50">
-                                        <div>
-                                            <p className="text-xs text-slate-400">Saved</p>
-                                            <p className="font-bold text-slate-900 text-lg">₹{goal.savedAmount.toLocaleString()}</p>
-                                        </div>
-                                        <div className="text-right">
-                                            <p className="text-xs text-slate-400">Target</p>
-                                            <p className="font-bold text-lg text-slate-900">
-                                                ₹{goal.targetAmount.toLocaleString()}
-                                            </p>
-                                        </div>
+                                <div className="space-y-3">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                        <p className="text-2xl font-black text-slate-900 tracking-tight">₹{formatInr(goal.savedAmount)}</p>
+                                        <p className="text-sm text-slate-400">of ₹{formatInr(goal.targetAmount)}</p>
                                     </div>
 
                                     {/* Progress Bar */}
-                                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
                                         <div
-                                            className={`h-full rounded-full transition-all duration-500 ${isCompleted ? "bg-emerald-500" : "bg-blue-500"}`}
-                                            style={{ width: `${progress}%` }}
+                                            className={`h-full rounded-full transition-all duration-500 ${isCompleted ? "bg-emerald-500" : isLate ? "bg-rose-400" : "bg-teal-500"}`}
+                                            style={{ width: `${Math.max(progress, goal.savedAmount > 0 ? 2 : 0)}%` }}
                                         />
                                     </div>
-                                    <div className="flex justify-between text-xs font-medium">
-                                        <span className={isCompleted ? "text-emerald-600" : "text-blue-600"}>{progress.toFixed(0)}% Complete</span>
-                                        <span className="text-slate-400">
-                                            {isCompleted ? "Goal Reached!" : `₹{(goal.targetAmount - goal.savedAmount).toLocaleString()} to go`}
+                                    <div className="flex justify-between gap-2 text-xs font-semibold">
+                                        <span className={isCompleted ? "text-emerald-600" : isLate ? "text-rose-600" : "text-teal-700"}>
+                                            {Math.round(progress)}% saved
+                                        </span>
+                                        <span className="text-slate-500">
+                                            {isCompleted ? "Goal reached 🎉" : `₹${formatInr(toGo)} to go`}
                                         </span>
                                     </div>
+                                    {/* What to do next, in plain words */}
+                                    {!isCompleted && (
+                                        <p className={`text-xs rounded-xl px-3 py-2 ${isLate ? "bg-rose-50 text-rose-700" : "bg-slate-50 text-slate-600"}`}>
+                                            {isLate
+                                                ? `Deadline passed on ${format(goal.targetDate, "d MMM yyyy")}. Pick a new date or a smaller target.`
+                                                : perMonth !== null
+                                                    ? `Save ₹${formatInr(Math.ceil(perMonth))} a month to reach it by ${format(goal.targetDate, "d MMM yyyy")}.`
+                                                    : "Add a target date to see how much to save each month."}
+                                        </p>
+                                    )}
                                 </div>
                             </motion.div>
                         );

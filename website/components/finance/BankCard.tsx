@@ -4,9 +4,11 @@ import { BankStats } from '@/lib/utils/bankUtils';
 
 interface BankCardProps {
     bankName: string;
-    cardType: string;
-    last4: string;
-    name: string;
+    cardType?: string;
+    last4?: string;
+    /** Several known cards for the same bank: shown as a list of last-4s. */
+    last4List?: string[];
+    name?: string;
     expiry?: string;
     colorTheme?: 'blue' | 'purple' | 'black' | 'green' | 'red';
     logoUrl?: string;
@@ -18,14 +20,22 @@ const BankCard: React.FC<BankCardProps> = ({
     bankName,
     cardType,
     last4,
+    last4List,
     name,
-    expiry = '12/28',
+    expiry,
     colorTheme = 'blue',
     logoUrl,
     stats,
     onClick
 }) => {
     const [showStats, setShowStats] = useState(false);
+
+    // Only show details we actually know. Placeholders ("XXXX", "Unknown",
+    // "User", ...) used to be rendered as if they were real card data.
+    const shownType = cardType && !/^(unknown|card|n\/a|na)$/i.test(cardType.trim()) ? cardType : '';
+    const shownLast4 = last4 && /\d{4}$/.test(last4) ? last4.slice(-4) : '';
+    const shownLast4List = (last4List || []).filter(l => /^\d{4}$/.test(l));
+    const shownName = name && !/^(there|user|card holder)$/i.test(name.trim()) ? name : '';
 
     const getGradient = () => {
         switch (colorTheme) {
@@ -69,7 +79,7 @@ const BankCard: React.FC<BankCardProps> = ({
                     <div className="grid grid-cols-2 gap-4 mt-2">
                         <div>
                             <p className="text-[10px] text-gray-300 uppercase tracking-wider">Total Spend</p>
-                            <p className="text-xl font-bold text-white">₹{stats.totalDebit.toLocaleString()}</p>
+                            <p className="text-xl font-bold text-white">₹{stats.totalDebit.toLocaleString('en-IN')}</p>
                         </div>
                         <div>
                             <p className="text-[10px] text-gray-300 uppercase tracking-wider">Transactions</p>
@@ -77,11 +87,11 @@ const BankCard: React.FC<BankCardProps> = ({
                         </div>
                         <div>
                             <p className="text-[10px] text-green-300 uppercase tracking-wider">Credits</p>
-                            <p className="text-sm font-medium text-white">₹{stats.totalCredit.toLocaleString()} ({stats.creditCount})</p>
+                            <p className="text-sm font-medium text-white">₹{stats.totalCredit.toLocaleString('en-IN')} ({stats.creditCount})</p>
                         </div>
                         <div>
                             <p className="text-[10px] text-red-300 uppercase tracking-wider">Debits</p>
-                            <p className="text-sm font-medium text-white">₹{stats.totalDebit.toLocaleString()} ({stats.debitCount})</p>
+                            <p className="text-sm font-medium text-white">₹{stats.totalDebit.toLocaleString('en-IN')} ({stats.debitCount})</p>
                         </div>
                     </div>
                 </div>
@@ -97,7 +107,9 @@ const BankCard: React.FC<BankCardProps> = ({
                             ) : null}
                             <div>
                                 <h3 className="text-white font-bold text-lg tracking-wider font-mono leading-none">{bankName.toUpperCase()}</h3>
-                                <p className="text-[10px] text-gray-300 font-light mt-1 uppercase tracking-widest">{cardType}</p>
+                                {shownType && (
+                                    <p className="text-[10px] text-gray-300 font-light mt-1 uppercase tracking-widest">{shownType}</p>
+                                )}
                             </div>
                         </div>
 
@@ -120,22 +132,34 @@ const BankCard: React.FC<BankCardProps> = ({
                             <div className="w-full h-[1px] bg-yellow-700/30"></div>
                         </div>
 
-                        <div className="flex items-center gap-3 text-white">
-                            <span className="text-xl tracking-[0.2em] font-mono opacity-80">•••• •••• ••••</span>
-                            <span className="text-xl font-mono font-bold tracking-widest">{last4}</span>
-                        </div>
+                        {shownLast4List.length > 1 ? (
+                            <div className="flex flex-wrap items-center gap-2 text-white">
+                                {shownLast4List.map(l => (
+                                    <span key={l} className="text-sm font-mono font-bold tracking-widest bg-white/10 rounded-md px-2 py-0.5">••{l}</span>
+                                ))}
+                            </div>
+                        ) : shownLast4 ? (
+                            <div className="flex items-center gap-3 text-white">
+                                <span className="text-xl tracking-[0.2em] font-mono opacity-80">•••• •••• ••••</span>
+                                <span className="text-xl font-mono font-bold tracking-widest">{shownLast4}</span>
+                            </div>
+                        ) : null}
                     </div>
 
                     {/* Footer */}
-                    <div className="flex justify-between items-end">
-                        <div>
-                            <p className="text-[0.6rem] text-gray-400 uppercase tracking-wider mb-0.5">Card Holder</p>
-                            <p className="text-sm text-gray-100 font-medium tracking-wide uppercase">{name}</p>
-                        </div>
-                        <div className="flex flex-col items-end">
-                            <p className="text-[0.5rem] text-gray-400 uppercase tracking-wider">Valid Thru</p>
-                            <p className="text-sm text-white font-bold tracking-wide">{expiry}</p>
-                        </div>
+                    <div className="flex justify-between items-end min-h-[2rem]">
+                        {shownName ? (
+                            <div>
+                                <p className="text-[0.6rem] text-gray-400 uppercase tracking-wider mb-0.5">Card Holder</p>
+                                <p className="text-sm text-gray-100 font-medium tracking-wide uppercase">{shownName}</p>
+                            </div>
+                        ) : <div />}
+                        {expiry && (
+                            <div className="flex flex-col items-end">
+                                <p className="text-[0.5rem] text-gray-400 uppercase tracking-wider">Valid Thru</p>
+                                <p className="text-sm text-white font-bold tracking-wide">{expiry}</p>
+                            </div>
+                        )}
                     </div>
                 </div>
             )}

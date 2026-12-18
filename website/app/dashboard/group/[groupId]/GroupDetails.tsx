@@ -10,18 +10,11 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-// --- Mock Data for Groups ---
-const groupsData: Record<string, any> = {
-    "1": { name: "Goa Trip 🌴", totalSpent: 45000, yourShare: 15000, youOwe: 500, members: ["You", "Arjun", "Karan"], color: "bg-orange-500" },
-    "2": { name: "Flat 402 Rent", totalSpent: 24000, yourShare: 12000, youOwe: 0, members: ["You", "Aana"], color: "bg-blue-500" },
-    "3": { name: "Office Lunch", totalSpent: 5000, yourShare: 1200, youOwe: 0, members: ["You", "Team"], color: "bg-green-500" },
-};
+// Group data is not loaded on the web yet. This used to hold hard-coded sample
+// groups, members and chat shown to every signed-in user as if real.
+const groupsData: Record<string, any> = {};
 
-const initialMessages = [
-    { id: 1, sender: "Arjun", text: "Guys, I paid for the drinks! 🍹", time: "10:30 AM", avatar: "A" },
-    { id: "me", sender: "me", text: "Awesome, adding it to Splitwise.", time: "10:32 AM", avatar: "Y" },
-    { id: 2, sender: "Karan", text: "How much was the cab?", time: "10:35 AM", avatar: "K" },
-];
+const initialMessages: { id: number | string; sender: string; text: string; time: string; avatar: string }[] = [];
 
 // --- SUB-COMPONENTS (Defined OUTSIDE to prevent lag) ---
 
@@ -192,8 +185,25 @@ const ChatView = ({ messages, messageInput, setMessageInput, handleSendMessage, 
 export default function GroupDetails() {
     const params = useParams();
     const groupId = params.groupId as string;
-    const group = groupsData[groupId] || groupsData["1"];
+    const group = groupsData[groupId];
+    if (!group) {
+        return (
+            <div className="font-sans text-slate-900 max-w-xl mx-auto py-24 text-center">
+                <h2 className="text-xl font-bold">Groups are in the Fiinny app</h2>
+                <p className="text-slate-500 mt-2 text-sm">
+                    Group expenses and settle-ups work in the mobile app today. They will show here on the web soon.
+                </p>
+                <div className="mt-6 flex justify-center gap-3">
+                    <Link href="/dashboard/group" className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Back</Link>
+                    <Link href="/download" className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold">Get the app</Link>
+                </div>
+            </div>
+        );
+    }
+    return <GroupDetailsView group={group} />;
+}
 
+function GroupDetailsView({ group }: { group: any }) {
     const [activeTab, setActiveTab] = useState("history");
     const [messages, setMessages] = useState(initialMessages);
     const [messageInput, setMessageInput] = useState("");
@@ -217,8 +227,8 @@ export default function GroupDetails() {
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") handleSendMessage(); };
 
     return (
-        <div className="min-h-screen bg-[#F8F9FA] font-sans text-slate-900 pb-20">
-            <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm backdrop-blur-md bg-white/90">
+        <div className="font-sans text-slate-900 pb-20">
+            <header className="bg-white border border-slate-200 rounded-2xl sticky top-16 z-30 shadow-sm backdrop-blur-md bg-white/90">
                 <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
                     <div className="flex items-center gap-3">
                         <Link href="/dashboard/group" className="p-2 -ml-2 hover:bg-slate-100 rounded-full transition-colors group">
