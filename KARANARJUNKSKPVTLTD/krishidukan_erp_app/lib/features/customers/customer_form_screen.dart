@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/parse.dart';
 import '../../widgets/form_bits.dart';
+import '../auth/auth_repository.dart';
+import '../billing/retailer_credit.dart';
 import 'customer.dart';
 import 'customers_repository.dart';
 
@@ -32,11 +34,15 @@ class _CustomerFormScreenState extends ConsumerState<CustomerFormScreen> {
   late final _address = TextEditingController(text: _d.fullAddress);
   late final _gstin = TextEditingController(text: _d.gstin);
   late final _license = TextEditingController(text: _d.licenseNumber);
+  late final _limit = TextEditingController(text: str(widget.customer?.credit?.limit));
+  late bool _hard = widget.customer?.credit?.hard ?? true;
+  bool get _canSetCredit => widget.customer?.isPosCustomer != true &&
+      ref.read(appUserProvider).valueOrNull?.can.canBill == true;
   bool _busy = false;
 
   @override
   void dispose() {
-    for (final c in [_name, _number, _email, _state, _district, _taluka, _atPost, _pin, _address, _gstin, _license]) {
+    for (final c in [_limit, _name, _number, _email, _state, _district, _taluka, _atPost, _pin, _address, _gstin, _license]) {
       c.dispose();
     }
     super.dispose();
@@ -44,6 +50,11 @@ class _CustomerFormScreenState extends ConsumerState<CustomerFormScreen> {
 
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
+    final limitError = RetailerCredit.validate(_limit.text);
+    if (_canSetCredit && limitError != null) {
+      showError(context, limitError);
+      return;
+    }
     final repo = ref.read(customersRepositoryProvider);
     if (repo == null) return;
     setState(() => _busy = true);
@@ -76,7 +87,12 @@ class _CustomerFormScreenState extends ConsumerState<CustomerFormScreen> {
         ..fullAddress = _address.text
         ..gstin = _gstin.text
         ..licenseNumber = _license.text;
-      await repo.save(_d, existing: widget.customer);
+      final amount = double.tryParse(_limit.text.trim());
+      final old = widget.customer?.credit;
+      final changed = amount != old?.limit || (amount != null && _hard != old?.hard);
+      await repo.save(_d, existing: widget.customer,
+          changeCredit: _canSetCredit && changed,
+          credit: amount == null ? null : RetailerCredit(amount, _hard));
       if (mounted) {
         showInfo(context, widget.customer == null ? 'Customer added' : 'Customer updated');
         Navigator.of(context).pop();
@@ -124,6 +140,14 @@ class _CustomerFormScreenState extends ConsumerState<CustomerFormScreen> {
                     ? null
                     : contactNumberError(v ?? '')),
             _field(_email, 'Email', keyboard: TextInputType.emailAddress, caps: TextCapitalization.none),
+            if (_canSetCredit) ...[
+              _field(_limit, 'B2B credit limit (₹) · blank for unlimited',
+                  keyboard: const TextInputType.numberWithOptions(decimal: true),
+                  validator: RetailerCredit.validate),
+              ChoiceRow(options: const ['Hard · block', 'Soft · warn'],
+                selected: _hard ? 'Hard · block' : 'Soft · warn',
+                onSelected: (v) => setState(() => _hard = v == 'Hard · block')),
+            ],
             const FieldLabel('Address'),
             _field(_atPost, 'Village / At post'),
             Row(children: [

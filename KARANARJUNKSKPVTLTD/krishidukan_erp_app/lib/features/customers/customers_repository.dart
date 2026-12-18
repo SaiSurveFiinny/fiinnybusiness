@@ -10,6 +10,7 @@ import '../analytics/models.dart' show tsToDate, isB2bOrder;
 import '../auth/auth_repository.dart';
 import '../billing/billing_math.dart';
 import 'customer.dart';
+import '../billing/retailer_credit.dart';
 
 /// Fields a partner form edits — OnboardingPage.tsx's INITIAL_FORM.
 class CustomerDraft {
@@ -120,11 +121,18 @@ class CustomersRepository {
     return null;
   }
 
-  Future<String> save(CustomerDraft f, {Customer? existing}) async {
+  Future<String> save(CustomerDraft f, {Customer? existing, bool changeCredit = false, RetailerCredit? credit}) async {
+    final fields = {
+      ...f.toFields(),
+      if (changeCredit && _user.can.canBill) ...{
+        'creditLimit':credit?.limit,
+        'creditLimitType':credit == null ? null : credit.hard ? 'hard' : 'soft',
+      }
+    };
     if (existing != null) {
       // Profile fields only — balances are owned by billing and payments.
       await _col('retailers').doc(existing.id).update({
-        ...f.toFields(),
+        ...fields,
         if (existing.isPosCustomer && (existing.name != f.name.trim() || existing.phone != f.number.trim()))
           'previousContacts': FieldValue.arrayUnion([{'name': existing.name, 'number': existing.phone}]),
         'updatedAt': FieldValue.serverTimestamp(),
@@ -138,7 +146,7 @@ class CustomersRepository {
       return existing.id;
     }
     final ref = await _col('retailers').add({
-      ...f.toFields(),
+      ...fields,
       'country': 'India',
       'portfolioSize': 'Small',
       'createdAt': FieldValue.serverTimestamp(),

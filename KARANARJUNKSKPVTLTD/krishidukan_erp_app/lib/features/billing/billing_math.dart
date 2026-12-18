@@ -150,6 +150,8 @@ const b2bPaymentModes = ['Cash', '15 Days', '30 Days', '45 Days', 'Credit'];
 
 class B2bLine {
   B2bLine({
+    this.discountPct = 0,
+    this.extra = const {},
     this.productId = '',
     this.description = '',
     this.mfgCompany = '',
@@ -171,7 +173,25 @@ class B2bLine {
   double qty;
   double rate;
 
-  double get gross => rate * qty;
+  double discountPct;
+  final Map<String,dynamic> extra;
+  double get gross => rate * qty * (1 - discountPct / 100);
+
+  factory B2bLine.fromDraft(Map<String,dynamic> row) => B2bLine(
+    productId:str(row['productId']),description:str(row['itemDescription']),
+    mfgCompany:str(row['mfgCompany']),batchNo:str(row['batchNo']),expDate:str(row['expDate']),
+    per:str(row['per']),gstPct:dbl(row['gstPct']),qty:dbl(row['quantity']),rate:dbl(row['rate']),
+    discountPct:dbl(row['discountPct']).clamp(0.0,100.0),
+    extra:{for(final key in ['sku','hsnCode','packing','mrp','boxes','boxQty','midOff'])
+      if(row.containsKey(key)) key:str(row[key])},
+  );
+
+  Map<String,dynamic> toDraft() => {
+    'sku':'','hsnCode':'',...extra,'productId':productId,'itemDescription':description,
+    'mfgCompany':mfgCompany,'batchNo':batchNo,'expDate':expDate,'per':per,
+    'gstPct':str(gstPct),'quantity':str(qty),'rate':str(rate),
+    'discountPct':str(discountPct),'grossAmount':gross,
+  };
   bool get isActive => description.trim().isNotEmpty || rate != 0;
 }
 

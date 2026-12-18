@@ -42,6 +42,8 @@ export function readCreditSettings(r: { creditLimit?: unknown; creditLimitType?:
     if (!r) return null;
     const { creditLimit, creditLimitType } = r;
     if (creditLimit === null || creditLimit === undefined || creditLimit === '') return null;
+    if (typeof creditLimit !== 'number' && typeof creditLimit !== 'string') return null;
+    if (typeof creditLimit === 'string' && !creditLimit.trim()) return null;
     const limit = Number(creditLimit);
     if (!Number.isFinite(limit) || limit < 0) return null;
     if (creditLimitType !== 'hard' && creditLimitType !== 'soft') return null;
@@ -58,6 +60,8 @@ export function parseCreditLimitInput(raw: string): { valid: true; value: number
     if (!v) return { valid: true, value: null };
     const base = checkNonNegativeNumber(v, 'Credit Limit');
     if (!base.valid) return { valid: false, error: base.error || 'Enter a valid credit limit' };
+    if (v.includes(',') && !/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$|^\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?$/.test(v))
+        return { valid: false, error: 'Check the comma placement in the credit limit' };
     const plain = v.replace(/,/g, '');
     const n = Number(plain);
     if (!Number.isFinite(n) || !/^\d+(\.\d+)?$/.test(plain)) return { valid: false, error: 'Credit Limit must be a plain amount in rupees, e.g. 50000' };
@@ -102,7 +106,8 @@ export function projectRetailerOutstanding(
     const editId = proposed.editingOrderId;
     const nextOrders: RetailerSalesOrder[] = [
         ...(editId ? orders.filter(o => o.id !== editId) : orders),
-        { id: editId || '__proposed__', invoiceType: 'B2B_GST', grandTotal: proposed.grandTotal, status: proposed.status },
+        { id: editId || '__proposed__', invoiceType: 'B2B_GST', grandTotal: proposed.grandTotal, status: proposed.status,
+          returnTotal: editId ? orders.find(o => o.id === editId)?.returnTotal : 0 },
     ];
     // The save keeps exactly one 'b2b_invoice_cash' entry per invoice (Cash mode)
     // and removes it otherwise, so the edited invoice's old one is replaced.

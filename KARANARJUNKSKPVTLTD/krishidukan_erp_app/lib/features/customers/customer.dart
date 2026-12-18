@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../core/parse.dart';
 import '../analytics/models.dart' show tsToDate, isB2bOrder;
 import '../billing/billing_math.dart';
+import '../billing/retailer_credit.dart';
 
 /// A `retailers` doc — both B2B partners (worklist) and POS counter
 /// customers (channel: 'pos') live in the same collection.
@@ -20,6 +21,7 @@ class Customer {
     this.email = '',
     this.fullAddress = '',
     this.licenseNumber = '',
+    this.credit,
     this.channel = '',
     this.totalSales = 0,
     this.totalPaid = 0,
@@ -40,6 +42,7 @@ class Customer {
   final String email;
   final String fullAddress;
   final String licenseNumber;
+  final RetailerCredit? credit;
   final String channel;
   final double totalSales;
   final double totalPaid;
@@ -74,6 +77,7 @@ class Customer {
         email: str(d['email']),
         fullAddress: str(d['fullAddress']),
         licenseNumber: str(d['licenseNumber']),
+        credit: RetailerCredit.read(d),
         channel: str(d['channel']),
         totalSales: dbl(d['totalSales']),
         totalPaid: dbl(d['totalPaid']),

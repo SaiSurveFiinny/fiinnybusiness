@@ -6,10 +6,10 @@ import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import UpiQrCode from '../components/UpiQrCode';
 import {
-    addDoc, collection, deleteDoc, getDoc, getDocs, runTransaction, serverTimestamp, updateDoc, writeBatch, doc,
+    getDocFromServer, collection, getDocsFromServer, getDoc, getDocs, runTransaction, serverTimestamp, updateDoc, doc,
     query, where, limit, onSnapshot
 } from 'firebase/firestore';
-import { prepareStockDeduction, recordStockMovements, formatLowStockAlert } from '../utils/stockDeduction';
+import { prepareStockDeduction, type SaleLine, formatLowStockAlert } from '../utils/stockDeduction';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -23,7 +23,7 @@ import { getAllConfiguredLicenses } from '../utils/invoiceCategories';
 import { validateGSTIN } from '../utils/gstinValidator';
 import { INVOICE_CONTACT_LABEL } from '../utils/constants';
 import { logAudit } from '../utils/auditLog';
-import { b2bReturnedAmount, type RetailerSalesOrder } from '../utils/retailerFinancials';
+import { computeRetailerFinancials, type RetailerSalesOrder } from '../utils/retailerFinancials';
 import { getB2BRetailerError } from '../utils/b2bInvoiceValidation';
 import {
     evaluateCreditLimit, formatINR, projectRetailerOutstanding, readCreditSettings,
@@ -302,7 +302,8 @@ export default function B2BInvoicePage() {
     // ─── Invoice draft (?retailerId=&draftId=) ───
     // The draft being continued. Its id/number are needed to update it on the
     // next Save as Draft, and to delete it when it is saved as a real invoice.
-    type LoadedDraft = Pick<InvoiceDraft, 'id' | 'draftNumber' | 'retailerId' | 'createdAt' | 'createdBy'>;
+    type LoadedDraft = Pick<InvoiceDraft, 'revision' | 'id' | 'draftNumber' | 'retailerId' | 'createdAt' | 'createdBy'>;
+    const [invoiceDiscount, setInvoiceDiscount] = useState(0);
     const [loadedDraft, setLoadedDraft] = useState<LoadedDraft | null>(null);
     // `${retailerId}/${draftId}` of a draft this page just wrote, so pointing the
     // URL at it does not reload (and reset) the form that is already showing it.
@@ -330,15 +331,20 @@ export default function B2BInvoicePage() {
                 return;
             }
             const d = snap.data() as Omit<InvoiceDraft, 'id'>;
-            const retailerId = d.retailerId || prefilledRetailerId;
+            if (d.retailerId !== prefilledRetailerId || !Array.isArray(d.rows)) throw new Error('Invalid draft');
+            const retailerId = prefilledRetailerId;
+            setInvoiceDiscount(Number(d.discountAmount ?? 0));
             setHeader(prev => ({ ...prev, ...d.header, invoiceNo: '', retailerId }));
-            const restored: B2BRow[] = (d.rows || []).map(r => ({ ...EMPTY_ROW(), ...r }));
+            const restored: B2BRow[] = d.rows.map(r => ({
+                ...EMPTY_ROW(), ...r,
+                grossAmount: Number(r.rate) * Number(r.quantity) * (1 - Math.max(0, Math.min(100, Number(r.discountPct || 0))) / 100),
+            }));
             while (restored.length < 5) restored.push(EMPTY_ROW());
             setRows(restored);
             setRowSearch({});
             if (d.billFormat === 'A5' || d.billFormat === 'A4') setBillFormat(d.billFormat);
             draftInFormRef.current = `${retailerId}/${snap.id}`;
-            setLoadedDraft({ id: snap.id, draftNumber: d.draftNumber, retailerId, createdAt: d.createdAt, createdBy: d.createdBy });
+            setLoadedDraft({ id: snap.id, revision: d.revision, draftNumber: d.draftNumber, retailerId, createdAt: d.createdAt, createdBy: d.createdBy });
         }).catch(e => {
             if (cancelled) return;
             console.error('Failed to load invoice draft:', e);
@@ -353,6 +359,7 @@ export default function B2BInvoicePage() {
         getDoc(getTenantDoc(db, tenantId, 'salesOrders', prefilledOrderId)).then(snap => {
             if (!snap.exists()) return;
             const d = snap.data();
+            setInvoiceDiscount(Number(d.discountAmount ?? 0));
             setExistingOrder({ id: snap.id, ...d });
             // Restore header fields
             setHeader(prev => ({
@@ -443,8 +450,10 @@ export default function B2BInvoicePage() {
     // write back to, so it silently drifts from the real balance shown on the
     // Retailer Details page. Skipped while editing a saved invoice, whose own
     // previousBalance is restored from the order and must not be overwritten.
+    const balanceRequest = useRef(0);
     const applyRetailerBalance = async (r: any) => {
         if (prefilledOrderId) return;
+        const request = ++balanceRequest.current;
         if (!tenantId || !r?.id) {
             setPreviousBalance(String(Number(r?.outstandingAmount) || 0));
             return;
@@ -454,15 +463,14 @@ export default function B2BInvoicePage() {
                 getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), where('retailerId', '==', r.id))),
                 getDocs(getTenantCollection(db, tenantId, 'retailers', r.id, 'payments')),
             ]);
-            const totalSales = ordersSnap.docs.reduce((s, d) => {
-                const so = d.data() as any;
-                if (so.deleted) return s;
-                // Net of B2B Sales Returns (credit notes), as on Retailer Details.
-                return s + Number(so.grandTotal ?? so.netAmount ?? so.totalAmount ?? 0) - b2bReturnedAmount(so);
-            }, 0);
-            const totalPaid = paymentsSnap.docs.reduce((s, d) => s + Number((d.data() as any).amount ?? 0), 0);
-            setPreviousBalance(String(Math.max(0, totalSales - totalPaid)));
+            if (request !== balanceRequest.current) return;
+            const { outstanding } = computeRetailerFinancials(
+                ordersSnap.docs.map(d => ({ ...d.data(), id: d.id })),
+                paymentsSnap.docs.map(d => d.data()),
+            );
+            setPreviousBalance(String(outstanding));
         } catch (e) {
+            if (request !== balanceRequest.current) return;
             console.error('Failed to compute live outstanding balance:', e);
             setPreviousBalance(String(Number(r?.outstandingAmount) || 0));
         }
@@ -652,8 +660,9 @@ export default function B2BInvoicePage() {
         const discPct = Math.max(0, Math.min(100, parseFloat(r.discountPct ?? '0') || 0));
         return s + rate * qty * discPct / 100;
     }, 0);
-    const roundOff = Math.round(computedTaxable + totalTax) - (computedTaxable + totalTax);
-    const netAmount = Math.max(0, Math.round(computedTaxable + totalTax));
+    const beforeRounding = computedTaxable + totalTax - invoiceDiscount;
+    const roundOff = Math.round(beforeRounding) - beforeRounding;
+    const netAmount = Math.max(0, Math.round(beforeRounding));
     const prevBal = parseFloat(previousBalance) || 0;
     const netBalance = netAmount + prevBal;
 
@@ -662,24 +671,6 @@ export default function B2BInvoicePage() {
     // Single source of truth for the displayed/printed invoice number: while editing,
     // it is always the persisted orderNumber, never the freshly generated counter value.
     const displayInvoiceNo = existingOrder ? (existingOrder.orderNumber || nextInvoiceNo) : nextInvoiceNo;
-
-    // ─── Generate invoice number ───
-    const generateInvoiceNumber = async (): Promise<string> => {
-        if (!tenantId) return `B2B-${Date.now()}`;
-        const counterRef = getTenantDoc(db, tenantId, 'counters', 'b2bInvoiceCounter');
-        let seq = 1;
-        await runTransaction(db, async tx => {
-            const snap = await tx.get(counterRef);
-            if (!snap.exists()) {
-                tx.set(counterRef, { lastInvoiceNumber: 1 });
-            } else {
-                seq = (snap.data().lastInvoiceNumber || 0) + 1;
-                tx.update(counterRef, { lastInvoiceNumber: seq });
-            }
-        });
-        const y = new Date().getFullYear();
-        return `SIPL/${y.toString().slice(-2)}-${(y + 1).toString().slice(-2)}/${seq.toString().padStart(3, '0')}`;
-    };
 
     // ─── Print (snapshot the live invoice DOM into a new window) ───
     // Shared by Save & Print and the print-only action so there is one print path.
@@ -752,15 +743,15 @@ ${styles}
     const upfrontPayment = header.modeOfPayment === 'Cash' ? netAmount : 0;
 
     /** Credit-limit outcome for this invoice against the given orders/payments. */
-    const evaluateInvoiceCredit = (orders: RetailerSalesOrder[], payments: CreditPayment[]): CreditLimitEvaluation | null => {
-        if (!selectedCreditSettings) return null;
+    const evaluateInvoiceCredit = (orders: RetailerSalesOrder[], payments: CreditPayment[], settings = selectedCreditSettings): CreditLimitEvaluation | null => {
+        if (!settings) return null;
         const { current, projected } = projectRetailerOutstanding(orders, payments, {
             grandTotal: netAmount,
             status: resolveOrderStatus(),
             upfrontPayment,
             editingOrderId: isEditing ? prefilledOrderId : undefined,
         });
-        return evaluateCreditLimit(selectedCreditSettings, current, projected);
+        return evaluateCreditLimit(settings, current, projected);
     };
     // Live panel: only data for the currently selected retailer counts.
     const creditView = creditData && creditData.retailerId === header.retailerId ? creditData : null;
@@ -771,21 +762,19 @@ ${styles}
      * and before an invoice number is generated, so a blocked save never
      * writes anything or consumes a number. Reads the retailer's orders and
      * payments fresh. Returns true when the save may go ahead.
-     * No limit configured → true without any read (behaviour unchanged).
      */
-    const passesCreditLimit = async (isPrint: boolean): Promise<{ ok: boolean; note?: string }> => {
-        if (!tenantId || !header.retailerId || !selectedCreditSettings) return { ok: true };
-        const settings = selectedCreditSettings;
+    const passesCreditLimit = async (isPrint: boolean, settings: ReturnType<typeof readCreditSettings>): Promise<{ ok: boolean; note?: string }> => {
+        if (!tenantId || !settings) return { ok: true };
         const isHard = settings.creditLimitType === 'hard';
         let result: CreditLimitEvaluation | null;
         try {
             const [ordersSnap, paymentsSnap] = await Promise.all([
-                getDocs(query(getTenantCollection(db, tenantId, 'salesOrders'), where('retailerId', '==', header.retailerId))),
-                getDocs(getTenantCollection(db, tenantId, 'retailers', header.retailerId, 'payments')),
+                getDocsFromServer(query(getTenantCollection(db, tenantId, 'salesOrders'), where('retailerId', '==', header.retailerId))),
+                getDocsFromServer(getTenantCollection(db, tenantId, 'retailers', header.retailerId, 'payments')),
             ]);
             result = evaluateInvoiceCredit(
-                ordersSnap.docs.map(d => ({ id: d.id, ...d.data() } as RetailerSalesOrder)),
-                paymentsSnap.docs.map(d => d.data() as CreditPayment),
+                ordersSnap.docs.map(d => ({ ...d.data(), id: d.id } as RetailerSalesOrder)),
+                paymentsSnap.docs.map(d => d.data() as CreditPayment), settings,
             );
         } catch (e) {
             console.error('Credit limit check failed:', e);
@@ -815,7 +804,17 @@ ${styles}
     };
 
     const handleSave = async (isPrint = false) => {
-        if (isLocked) return;
+        if (isLocked || isProcessing || (prefilledOrderId && !isEditing) || (prefilledDraftId && !loadedDraft)) return;
+        if (!Number.isFinite(netAmount) || invoiceDiscount < 0 || invoiceDiscount > totalGross ||
+            activeRows.some(row => !row.itemDescription.trim() || !(Number(row.quantity) > 0) ||
+                !Number.isFinite(Number(row.rate)) || Number(row.rate) < 0 || !(Number(row.gstPct) >= 0))) {
+            alert('Check the item descriptions, quantities, rates, GST and discounts.');
+            return;
+        }
+        if (isEditing && existingOrder.retailerId && !header.retailerId) {
+            alert('Select a saved retailer before updating the invoice.');
+            return;
+        }
         if (!tenantId) return;
         // Checked before stock validation and invoice-number generation, so a
         // blocked save never consumes a number or writes a record.
@@ -830,63 +829,40 @@ ${styles}
         const draftDocRef = convertingDraft
             ? getTenantDoc(db, tenantId, 'retailers', convertingDraft.retailerId, INVOICE_DRAFTS_SUBCOLLECTION, convertingDraft.id)
             : null;
-        if (draftDocRef) {
-            let draftExists = false;
-            try { draftExists = (await getDoc(draftDocRef)).exists(); } catch (e) { console.error('Draft check failed:', e); }
-            if (!draftExists) {
-                alert(`Draft ${convertingDraft!.draftNumber} no longer exists — it may already have been saved as an invoice or deleted. Nothing was saved. Check the retailer's B2B Orders before saving again.`);
+        setIsProcessing(true);
+        try {
+            const retailerRef = header.retailerId ? getTenantDoc(db, tenantId, 'retailers', header.retailerId) : null;
+            const before = retailerRef ? (await getDocFromServer(retailerRef)).data() : null;
+            if (retailerRef && !before) throw new Error('Retailer missing');
+            const settings = readCreditSettings(before);
+            if (!settings && (before?.creditLimit != null && before.creditLimit !== '')) {
+                alert('Invalid credit settings. Review the retailer profile before billing.');
                 return;
             }
-        }
+            const credit = await passesCreditLimit(isPrint, settings);
+            if (!credit.ok) return;
+            const creditNote = credit.note ? ` · ${credit.note}` : '';
 
-        // ── Retailer credit limit (Hard blocks, Soft warns) ──────────────
-        // Before stock validation and invoice-number generation: a blocked or
-        // cancelled save writes nothing and consumes no number.
-        setIsProcessing(true);
-        let credit: { ok: boolean; note?: string };
-        try {
-            credit = await passesCreditLimit(isPrint);
-        } finally {
-            setIsProcessing(false);
-        }
-        if (!credit.ok) return;
-        const creditNote = credit.note ? ` · ${credit.note}` : '';
+            // Resolve productId by exact name match when the row was typed but the
+            // autocomplete suggestion was never clicked — otherwise stock deduction
+            // and stock movement recording silently skip that line entirely.
+            const productIdByName = new Map(products.map(p => [(p.name || '').trim().toLowerCase(), p.id]));
+            const resolveProductId = (r: { productId: string; itemDescription: string }) =>
+                r.productId || productIdByName.get((r.itemDescription || '').trim().toLowerCase()) || '';
 
-        // Resolve productId by exact name match when the row was typed but the
-        // autocomplete suggestion was never clicked — otherwise stock deduction
-        // and stock movement recording silently skip that line entirely.
-        const productIdByName = new Map(products.map(p => [(p.name || '').trim().toLowerCase(), p.id]));
-        const resolveProductId = (r: { productId: string; itemDescription: string }) =>
-            r.productId || productIdByName.get((r.itemDescription || '').trim().toLowerCase()) || '';
-
-        // ── Stock validation (new sales only, not edits) ──────────────────
-        // Negative stock is allowed: selling beyond recorded inventory is a
-        // warning, not a blocker. Only genuinely fatal issues (e.g. product
-        // not found) stop the save.
-        if (!isEditing) {
-            const saleLines = activeRows
-                .filter(r => resolveProductId(r) && parseFloat(r.quantity) > 0)
-                .map(r => ({
-                    productId: resolveProductId(r),
-                    productName: r.itemDescription,
-                    qty: parseFloat(r.quantity) || 0,
-                    batchNo: r.batchNo || undefined,
-                }));
-            if (saleLines.length > 0) {
-                const check = await prepareStockDeduction(tenantId, saleLines, true);
-                if (!check.valid) {
-                    alert('Stock validation failed:\n\n' + check.errors.join('\n'));
-                    return;
+            // Match mobile: plan once per product, including repeated rows.
+            const stockLines = new Map<string, SaleLine>();
+            if (!isEditing) {
+                for (const row of activeRows) {
+                    const productId = resolveProductId(row);
+                    if (!productId) continue;
+                    const line = stockLines.get(productId) ?? {
+                        productId, productName: row.itemDescription, qty: 0, batchNo: row.batchNo,
+                    };
+                    line.qty += Number(row.quantity);
+                    stockLines.set(productId, line);
                 }
-                // Low-stock (negative) is not blocked here — it's confirmed after
-                // the invoice saves via a clear Low Stock alert (see below).
             }
-        }
-
-        setIsProcessing(true);
-        try {
-            // Editing keeps the original invoice number; only a brand-new invoice consumes the counter.
-            const invNo = isEditing ? existingOrder.orderNumber : await generateInvoiceNumber();
 
             // Resolve the published invoice design for the chosen paper size, so we
             // can (a) stamp its version onto the order for immutable reprinting and
@@ -924,7 +900,6 @@ ${styles}
                 })(),
             }));
             const orderPayload = {
-                orderNumber: invNo,
                 invoiceType: 'B2B_GST',
                 retailerId: header.retailerId,
                 retailerName: header.buyerName,
@@ -944,8 +919,7 @@ ${styles}
                 sgst: totalSgst,
                 totalTax,
                 // Per-row discounts are already included in grossAmount / taxableValue.
-                // discountAmount stays 0 so the financial formula netAmount = taxable + tax is unambiguous.
-                discountAmount: 0,
+                discountAmount: invoiceDiscount,
                 totalProductDiscount: Math.round(totalProductDiscount * 100) / 100,
                 roundOff,
                 netAmount,
@@ -966,73 +940,110 @@ ${styles}
                 amountPaid: header.modeOfPayment === 'Cash' ? netAmount : 0,
             };
 
-            let savedOrderId = prefilledOrderId || '';
-            if (isEditing) {
-                await updateDoc(getTenantDoc(db, tenantId, 'salesOrders', prefilledOrderId), {
-                    ...orderPayload,
-                    updatedAt: serverTimestamp(),
+            const orderRef = isEditing ? getTenantDoc(db, tenantId, 'salesOrders', prefilledOrderId)
+                : doc(getTenantCollection(db, tenantId, 'salesOrders'));
+            const savedOrderId = orderRef.id;
+            const counterRef = getTenantDoc(db, tenantId, 'counters', 'b2bInvoiceCounter');
+            const oldId = isEditing ? existingOrder.retailerId : '';
+            const oldRef = oldId && oldId !== header.retailerId ? getTenantDoc(db, tenantId, 'retailers', oldId) : null;
+            const cashDocs = isEditing && oldId ? (await getDocsFromServer(query(
+                getTenantCollection(db, tenantId, 'retailers', oldId, 'payments'),
+                where('orderId', '==', savedOrderId), where('source', '==', 'b2b_invoice_cash'),
+            ))).docs : [];
+            const { invNo, stockWarnings } = await runTransaction(db, async tx => {
+                const stock = await prepareStockDeduction(tenantId, [...stockLines.values()], true, tx);
+                if (!stock.valid) throw new Error('Stock validation failed: ' + stock.errors.join(' '));
+                const retailer = retailerRef ? (await tx.get(retailerRef)).data() : null;
+                const old = oldRef ? (await tx.get(oldRef)).data() : null;
+                // Both clients increment this revision with the invoice. A competing
+                // writer invalidates the projection, including on Firestore retry.
+                if (retailerRef && (!retailer || ['creditLimit', 'creditLimitType', 'b2bRevision', 'totalSales', 'totalPaid', 'outstandingAmount']
+                    .some(key => retailer[key] !== before?.[key]))) throw new Error('BALANCE_CHANGED');
+                if (draftDocRef) {
+                    const draft = (await tx.get(draftDocRef)).data();
+                    if (!draft) throw new Error(DRAFT_GONE);
+                    if ((draft.revision ?? 0) !== (convertingDraft?.revision ?? 0)) throw new Error('DRAFT_CHANGED');
+                }
+                let number: string;
+                if (isEditing) {
+                    const saved = (await tx.get(orderRef)).data();
+                    if (!saved || ['retailerId', 'grandTotal', 'returnTotal', 'status', 'amountPaid', 'modeOfPayment', 'deleted']
+                        .some(key => saved[key] !== existingOrder[key])) throw new Error('BALANCE_CHANGED');
+                    // A manual allocation belongs to the original customer and
+                    // cannot also become a full automatic cash settlement.
+                    if (saved.modeOfPayment !== 'Cash' && saved.amountPaid > 0) {
+                        if (oldId !== header.retailerId || header.modeOfPayment === 'Cash' || saved.amountPaid > netAmount)
+                            throw new Error('PAYMENT_LINKED');
+                        orderPayload.amountPaid = saved.amountPaid;
+                        orderPayload.paymentStatus = saved.amountPaid === netAmount ? 'Paid' : 'Partial';
+                    }
+                    number = saved.orderNumber;
+                    tx.update(orderRef, { ...orderPayload, updatedAt: serverTimestamp() });
+                } else {
+                    const seq = Number((await tx.get(counterRef)).data()?.lastInvoiceNumber ?? 0) + 1;
+                    if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('Invalid counter');
+                    const year = new Date().getFullYear();
+                    number = `SIPL/${String(year).slice(-2)}-${String(year + 1).slice(-2)}/${String(seq).padStart(3, '0')}`;
+                    tx.set(counterRef, { lastInvoiceNumber: seq }, { merge: true });
+                    tx.set(orderRef, { ...orderPayload, orderNumber: number, createdAt: serverTimestamp() });
+                    if (draftDocRef) tx.delete(draftDocRef);
+                }
+                const previous = isEditing ? Number(existingOrder.grandTotal ?? existingOrder.netAmount ?? 0) : 0;
+                const previousCash = isEditing && existingOrder.modeOfPayment === 'Cash' ? previous : 0;
+                const adjust = (data: Record<string, unknown>, sales: number, paid: number) => ({
+                    totalSales: Math.max(0, Number(data.totalSales || 0) + sales),
+                    totalPaid: Math.max(0, Number(data.totalPaid || 0) + paid),
+                    outstandingAmount: Math.max(0, Number(data.outstandingAmount || 0) + sales - paid),
+                    b2bRevision: Number(data.b2bRevision || 0) + 1,
                 });
+                if (oldRef && old) tx.update(oldRef, adjust(old, -previous, -previousCash));
+                if (retailerRef && retailer) {
+                    const same = oldId === header.retailerId;
+                    tx.update(retailerRef, {
+                        ...adjust(retailer, netAmount - (same ? previous : 0), upfrontPayment - (same ? previousCash : 0)),
+                        lastOrderedAt: serverTimestamp(),
+                    });
+                }
+                const keep = oldId === header.retailerId && header.modeOfPayment === 'Cash' ? cashDocs[0] : undefined;
+                for (const payment of cashDocs) if (payment !== keep) tx.delete(payment.ref);
+                if (retailerRef && header.modeOfPayment === 'Cash') {
+                    const payment = keep?.ref ?? doc(collection(retailerRef, 'payments'));
+                    tx.set(payment, {
+                        amount: netAmount, paymentDate: header.invoiceDate, paymentMethod: 'Cash',
+                        notes: `B2B GST Invoice ${number}`, orderId: savedOrderId, orderNumber: number,
+                        linkedOrderIds: [savedOrderId], unallocatedAmount: 0, source: 'b2b_invoice_cash',
+                        createdAt: keep?.data().createdAt ?? serverTimestamp(),
+                    }, { merge: true });
+                }
+                for (const batch of stock.batchUpdates) {
+                    tx.update(getTenantDoc(db, tenantId, 'inventoryBatches', batch.batchDocId),
+                        { quantity: batch.newQty, updatedAt: serverTimestamp() });
+                }
+                for (const product of stock.productUpdates) {
+                    tx.update(getTenantDoc(db, tenantId, 'products', product.productId), {
+                        loosePieces: product.newLoosePieces, updatedAt: serverTimestamp(),
+                        ...(product.newQuantity === undefined ? {} : { quantity: product.newQuantity }),
+                    });
+                }
+                for (const movement of stock.movements) {
+                    tx.set(doc(getTenantCollection(db, tenantId, 'stockMovements')), {
+                        ...movement, type: 'sale_b2b', sourceType: 'B2B Invoice', sourceId: savedOrderId,
+                        sourceNumber: number, date: header.invoiceDate || today, createdAt: serverTimestamp(),
+                    });
+                }
+                return { invNo: number, stockWarnings: stock.stockWarnings };
+            });
+            if (stockWarnings.length) alert(formatLowStockAlert(stockWarnings));
+            if (isEditing) {
                 logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Update', entityName: header.buyerName || 'Customer', entityId: prefilledOrderId, description: `B2B Invoice edited · ${invNo} · ₹${netAmount.toLocaleString('en-IN')}${creditNote}`, after: { orderNumber: invNo, grandTotal: netAmount, modeOfPayment: header.modeOfPayment } });
             } else {
-                if (draftDocRef && convertingDraft) {
-                    // From a draft: the invoice is written and the draft deleted in
-                    // ONE transaction, so the draft can never outlive its invoice
-                    // (or be converted twice). If it vanished since the check above,
-                    // nothing is written.
-                    const orderRef = doc(getTenantCollection(db, tenantId, 'salesOrders'));
-                    await runTransaction(db, async tx => {
-                        const draftSnap = await tx.get(draftDocRef);
-                        if (!draftSnap.exists()) throw new Error(DRAFT_GONE);
-                        tx.set(orderRef, { ...orderPayload, createdAt: serverTimestamp() });
-                        tx.delete(draftDocRef);
-                    });
-                    savedOrderId = orderRef.id;
+                if (convertingDraft) {
                     setLoadedDraft(null);
                     draftInFormRef.current = '';
-                } else {
-                    const ref = await addDoc(getTenantCollection(db, tenantId, 'salesOrders'), {
-                        ...orderPayload,
-                        createdAt: serverTimestamp(),
-                    });
-                    savedOrderId = ref.id;
                 }
                 const draftNote = convertingDraft ? ` · from draft ${convertingDraft.draftNumber} (draft removed)` : '';
                 logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Generate Invoice', entityName: header.buyerName || 'Customer', entityId: savedOrderId, description: `B2B Invoice created · ${invNo} · ₹${netAmount.toLocaleString('en-IN')}${creditNote}${draftNote}`, after: { orderNumber: invNo, grandTotal: netAmount, modeOfPayment: header.modeOfPayment, ...(convertingDraft ? { fromDraftId: convertingDraft.id, fromDraftNumber: convertingDraft.draftNumber } : {}) } });
 
-                // ── FIFO batch deduction for new invoices ─────────────────
-                const saleLines = lineItems
-                    .filter(li => li.productId && li.quantity > 0)
-                    .map(li => ({ productId: li.productId, productName: li.itemDescription, qty: li.quantity, batchNo: li.batchNo || undefined }));
-                if (saleLines.length > 0) {
-                    try {
-                        // allowNegative=true — deduction still produces updates
-                        // when stock is insufficient, letting quantities go negative.
-                        const deduction = await prepareStockDeduction(tenantId, saleLines, true);
-                        if (deduction.valid && (deduction.batchUpdates.length > 0 || deduction.productUpdates.length > 0)) {
-                            const wb = writeBatch(db);
-                            for (const upd of deduction.batchUpdates) {
-                                wb.update(getTenantDoc(db, tenantId, 'inventoryBatches', upd.batchDocId), { quantity: upd.newQty, updatedAt: serverTimestamp() });
-                            }
-                            for (const upd of deduction.productUpdates) {
-                                const fields: Record<string, unknown> = { loosePieces: upd.newLoosePieces, updatedAt: serverTimestamp() };
-                                if (upd.newQuantity !== undefined) fields.quantity = upd.newQuantity;
-                                wb.update(getTenantDoc(db, tenantId, 'products', upd.productId), fields);
-                            }
-                            await wb.commit();
-                            recordStockMovements(tenantId, deduction.movements, {
-                                type: 'sale_b2b', sourceType: 'B2B Invoice', sourceId: savedOrderId, sourceNumber: invNo,
-                                date: header.invoiceDate || new Date().toISOString().slice(0, 10),
-                            }).catch(console.error);
-                        }
-                        // Invoice is saved. If any product went below zero, confirm
-                        // clearly that it saved while inventory is now negative.
-                        if (deduction.stockWarnings.length > 0) {
-                            alert(formatLowStockAlert(deduction.stockWarnings));
-                        }
-                    } catch (e) {
-                        console.error('B2B stock deduction failed (invoice already saved):', e);
-                    }
-                }
             }
 
             // ── The invoice itself is now committed. ──────────────────────────
@@ -1041,116 +1052,6 @@ ${styles}
             // silently and there was no way to tell it had worked.
             showToast(`Invoice ${invNo} saved.`, 'success');
 
-            // Everything below is bookkeeping ON TOP of a saved invoice. It runs
-            // in its own try/catch so a failure here can never surface as
-            // "Error saving invoice" — that message sent people back to press
-            // Save again, which burns a fresh number off the counter and writes
-            // a SECOND invoice for the same sale, double-applying these totals.
-            try {
-                // If editing and the order previously belonged to a different retailer
-                // (or had no retailer), reverse its contribution there first.
-                const prevRetailerId = isEditing ? (existingOrder.retailerId || '') : '';
-                if (isEditing && prevRetailerId && prevRetailerId !== header.retailerId) {
-                    const prevRetailerRef = getTenantDoc(db, tenantId, 'retailers', prevRetailerId);
-                    const prevRetailerSnap = await getDoc(prevRetailerRef);
-                    if (prevRetailerSnap.exists()) {
-                        const rData = prevRetailerSnap.data();
-                        const wasPaid = existingOrder.modeOfPayment === 'Cash';
-                        const prevNetAmount = Number(existingOrder.netAmount || existingOrder.grandTotal || 0);
-                        await updateDoc(prevRetailerRef, {
-                            totalSales: Math.max(0, Number(rData.totalSales || 0) - prevNetAmount),
-                            outstandingAmount: Math.max(0, Number(rData.outstandingAmount || 0) - (wasPaid ? 0 : prevNetAmount)),
-                            totalPaid: Math.max(0, Number(rData.totalPaid || 0) - (wasPaid ? prevNetAmount : 0)),
-                        });
-                    }
-                    // Also remove the stale Cash auto-payment recorded under the old retailer.
-                    const stalePayments = await getDocs(query(
-                        getTenantCollection(db, tenantId, 'retailers', prevRetailerId, 'payments'),
-                        where('orderId', '==', savedOrderId),
-                        where('source', '==', 'b2b_invoice_cash'),
-                    ));
-                    for (const d of stalePayments.docs) await deleteDoc(d.ref);
-                }
-
-                // Apply this invoice's contribution to the (current) retailer's financials.
-                // On edit against the SAME retailer, reverse the order's previous contribution
-                // before applying the new one so totals reflect the delta, not a double-count.
-                if (header.retailerId) {
-                    const retailerRef = getTenantDoc(db, tenantId, 'retailers', header.retailerId);
-                    const retailerSnap = await getDoc(retailerRef);
-                    if (retailerSnap.exists()) {
-                        const rData = retailerSnap.data();
-                        const currentSales = Number(rData.totalSales || 0);
-                        const currentOutstanding = Number(rData.outstandingAmount || 0);
-                        const currentTotalPaid = Number(rData.totalPaid || 0);
-
-                        const sameRetailer = isEditing && prevRetailerId === header.retailerId;
-                        const wasPaid = sameRetailer && existingOrder.modeOfPayment === 'Cash';
-                        const prevNetAmount = sameRetailer ? Number(existingOrder.netAmount || existingOrder.grandTotal || 0) : 0;
-
-                        const salesAfterReversal = currentSales - prevNetAmount;
-                        const outstandingAfterReversal = currentOutstanding - (wasPaid ? 0 : prevNetAmount);
-                        const totalPaidAfterReversal = currentTotalPaid - (wasPaid ? prevNetAmount : 0);
-
-                        const isPaid = header.modeOfPayment === 'Cash';
-                        const newSales = salesAfterReversal + netAmount;
-                        const newOutstanding = outstandingAfterReversal + (isPaid ? 0 : netAmount);
-                        const newTotalPaid = totalPaidAfterReversal + (isPaid ? netAmount : 0);
-
-                        await updateDoc(retailerRef, {
-                            totalSales: Math.max(0, newSales),
-                            outstandingAmount: Math.max(0, newOutstanding),
-                            totalPaid: Math.max(0, newTotalPaid),
-                            lastOrderedAt: serverTimestamp()
-                        });
-                    }
-
-                    // Keep the retailer's payments subcollection in sync with this
-                    // invoice's Cash auto-payment, since Total Sales/Amount Paid on
-                    // the Worklist and Partner Worklist pages are computed by summing
-                    // that subcollection, not by reading paymentStatus off the order.
-                    const cashPaymentsQuery = query(
-                        getTenantCollection(db, tenantId, 'retailers', header.retailerId, 'payments'),
-                        where('orderId', '==', savedOrderId),
-                        where('source', '==', 'b2b_invoice_cash'),
-                    );
-                    const existingCashPayments = await getDocs(cashPaymentsQuery);
-                    const isPaidNow = header.modeOfPayment === 'Cash';
-
-                    if (isPaidNow) {
-                        if (existingCashPayments.empty) {
-                            await addDoc(getTenantCollection(db, tenantId, 'retailers', header.retailerId, 'payments'), {
-                                amount: netAmount,
-                                paymentDate: header.invoiceDate,
-                                paymentMethod: 'Cash',
-                                notes: `B2B GST Invoice ${invNo}`,
-                                orderId: savedOrderId,
-                                orderNumber: invNo,
-                                linkedOrderIds: [savedOrderId],
-                                unallocatedAmount: 0,
-                                source: 'b2b_invoice_cash',
-                                createdAt: serverTimestamp(),
-                            });
-                        } else {
-                            await updateDoc(existingCashPayments.docs[0].ref, {
-                                amount: netAmount,
-                                paymentDate: header.invoiceDate,
-                                orderNumber: invNo,
-                            });
-                        }
-                    } else if (!existingCashPayments.empty) {
-                        await deleteDoc(existingCashPayments.docs[0].ref);
-                    }
-                }
-            } catch (bookkeepingErr) {
-                console.error('Retailer totals update failed (invoice already saved):', bookkeepingErr);
-                showToast(
-                    `Invoice ${invNo} saved, but the retailer's balance could not be updated. Do NOT save again — reopen the retailer to refresh their totals.`,
-                    'error',
-                    9000,
-                );
-            }
-
             if (!isPrint) {
                 if (isEditing) {
                     navigate(header.retailerId ? `/worklist/${header.retailerId}` : '/worklist');
@@ -1158,10 +1059,8 @@ ${styles}
                     resetForm();
                 }
             } else {
-                setIsProcessing(false);
-                // Snapshot DOM -> new window to fix iOS Safari blank print
-                // (window.print() on same page would race with resetForm() clearing state)
-                setTimeout(async () => {
+                await new Promise(resolve => setTimeout(resolve, 200));
+                try {
                     // When a custom design is published, print the just-saved order
                     // through the SAME engine the reprint/preview use, so printed
                     // output matches the configured layout. With no custom design,
@@ -1171,27 +1070,36 @@ ${styles}
                     } else {
                         printInvoiceDOM(invNo);
                     }
-                    // Safe to reset now — new window has a static clone
+                } catch (error) {
+                    console.error(error);
+                    showToast('Invoice saved. Reprint from Order History.', 'error');
+                } finally {
                     if (isEditing) {
                         navigate(header.retailerId ? `/worklist/${header.retailerId}` : '/worklist');
                     } else {
                         resetForm();
                     }
-                }, 200);
+                }
                 return;
             }
         } catch (e) {
-            // Only the invoice write itself reaches here now — the retailer
-            // bookkeeping has its own handler — so "nothing was saved" is
-            // accurate, and retrying is genuinely the right thing to do.
             console.error(e);
-            if (e instanceof Error && e.message === DRAFT_GONE) {
+            if (e instanceof Error && e.message.startsWith('Stock validation failed:')) {
+                alert(e.message);
+            } else if (e instanceof Error && e.message === 'PAYMENT_LINKED') {
+                alert('This edit conflicts with a recorded payment. Review the payment allocation first.');
+            } else if (e instanceof Error && e.message === 'BALANCE_CHANGED') {
+                alert('The retailer balance, limit or invoice changed. Refresh and review before saving.');
+            } else if (e instanceof Error && e.message === 'DRAFT_CHANGED') {
+                alert('This draft changed on another device. Reopen it before saving.');
+            } else if (e instanceof Error && e.message === DRAFT_GONE) {
                 alert(`Draft ${convertingDraft?.draftNumber || ''} no longer exists — it may already have been saved as an invoice or deleted. Nothing was saved. Check the retailer's B2B Orders before saving again.`);
             } else {
                 alert('Error saving invoice — nothing was saved. Please try again.');
             }
+        } finally {
+            setIsProcessing(false);
         }
-        setIsProcessing(false);
     };
 
     // ─── Save as Draft ───
@@ -1203,7 +1111,7 @@ ${styles}
     // Offered only to roles the rules let write retailer subcollections.
     const canSaveDraft = canManageInvoiceDrafts(userRole) && !prefilledOrderId && !isEditing;
     const handleSaveDraft = async () => {
-        if (!tenantId || !canSaveDraft || isProcessing) return;
+        if (!tenantId || !canSaveDraft || isProcessing || (prefilledDraftId && !loadedDraft)) return;
         if (retailerError) { showToast(retailerError, 'error', 6000); return; }
         if (activeRows.length === 0) { showToast('Add at least one item before saving a draft.', 'error'); return; }
 
@@ -1211,8 +1119,9 @@ ${styles}
         const { invoiceNo: _invoiceNo, ...draftHeader } = header;
         void _invoiceNo; // the official number is never stored on a draft
         const by = { uid: currentUser?.uid || '', name: userName || currentUser?.email || 'Unknown' };
+        const revision = (loadedDraft?.revision ?? 0) + 1;
         const body = {
-            retailerId,
+            revision, retailerId, discountAmount: invoiceDiscount,
             retailerName: header.buyerName,
             header: draftHeader,
             rows: activeRows.map(r => withoutUndefined({ ...r })),
@@ -1227,22 +1136,17 @@ ${styles}
         setIsProcessing(true);
         try {
             let saved: LoadedDraft;
-            if (loadedDraft && loadedDraft.retailerId === retailerId) {
-                // Same draft, same retailer: update in place (fails if it was
-                // converted or deleted meanwhile — it is not silently recreated).
-                await updateDoc(doc(draftsOf(retailerId), loadedDraft.id), body);
-                saved = loadedDraft;
-            } else if (loadedDraft) {
-                // Retailer changed: move the draft under the new retailer, keeping
-                // its draft number, in one batch.
-                const newRef = doc(draftsOf(retailerId));
-                const createdAt = loadedDraft.createdAt ?? serverTimestamp();
-                const createdBy = loadedDraft.createdBy ?? by;
-                const wb = writeBatch(db);
-                wb.set(newRef, { ...body, draftNumber: loadedDraft.draftNumber, createdAt, createdBy });
-                wb.delete(doc(draftsOf(loadedDraft.retailerId), loadedDraft.id));
-                await wb.commit();
-                saved = { ...loadedDraft, id: newRef.id, retailerId, createdBy };
+            if (loadedDraft) {
+                const source = doc(draftsOf(loadedDraft.retailerId), loadedDraft.id);
+                const target = loadedDraft.retailerId === retailerId ? source : doc(draftsOf(retailerId));
+                await runTransaction(db, async tx => {
+                    const current = (await tx.get(source)).data();
+                    if (!current || (current.revision ?? 0) !== (loadedDraft.revision ?? 0))
+                        throw new Error('Draft changed or deleted. Reopen it before saving.');
+                    tx.set(target, { ...current, ...body });
+                    if (source !== target) tx.delete(source);
+                });
+                saved = { ...loadedDraft, id: target.id, retailerId };
             } else {
                 // New draft: next draft number and the draft itself in one
                 // transaction (counters/b2bDraftCounter — not the invoice counter).
@@ -1250,7 +1154,8 @@ ${styles}
                 const counterRef = getTenantDoc(db, tenantId, 'counters', DRAFT_COUNTER_ID);
                 const draftNumber = await runTransaction(db, async tx => {
                     const snap = await tx.get(counterRef);
-                    const seq = (snap.exists() ? Number(snap.data().lastDraftNumber) || 0 : 0) + 1;
+                    const seq = Number(snap.data()?.lastDraftNumber ?? 0) + 1;
+                    if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('Invalid draft counter');
                     const num = formatDraftNumber(seq);
                     tx.set(counterRef, { lastDraftNumber: seq }, { merge: true });
                     tx.set(newRef, { ...body, draftNumber: num, createdAt: serverTimestamp(), createdBy: by });
@@ -1258,7 +1163,7 @@ ${styles}
                 });
                 saved = { id: newRef.id, draftNumber, retailerId, createdBy: by };
             }
-            setLoadedDraft(saved);
+            setLoadedDraft({ ...saved, revision });
             // Point the URL at the draft (refresh-safe) without reloading the form.
             draftInFormRef.current = `${saved.retailerId}/${saved.id}`;
             const next = new URLSearchParams(searchParams);
@@ -1282,6 +1187,7 @@ ${styles}
 
     const resetForm = () => {
         setHeader({ invoiceNo: '', invoiceDate: today, termsOfDelivery: '', modeOfPayment: '15 Days', salesmanName: '', salesmanId: '', buyerName: '', buyerAddress: '', buyerGstin: '', buyerContact: '', buyerState: 'Maharashtra', retailerId: '', transporterId: '', transporterName: '', transporterContact: '' });
+        setInvoiceDiscount(0);
         setRows(Array.from({ length: 5 }, EMPTY_ROW));
         setPreviousBalance('');
         setRowSearch({});
@@ -1943,10 +1849,10 @@ ${styles}
                     {/* Col 2: Net Amount + Balance + Amount in Words */}
                     <div style={{ borderRight: '1px solid #aaa', display: 'flex', flexDirection: 'column' }}>
                         <div style={{ padding: '3px 6px', flex: 1, fontSize: '0.56rem', display: 'flex', flexDirection: 'column', gap: '1.5px' }}>
-                            {totalProductDiscount > 0 && (
+                            {totalProductDiscount + invoiceDiscount > 0 && (
                                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#2E7D32' }}>
                                     <span>Total Discount (-)</span>
-                                    <span>-{fmt(totalProductDiscount)}</span>
+                                    <span>-{fmt(totalProductDiscount + invoiceDiscount)}</span>
                                 </div>
                             )}
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -2307,10 +2213,10 @@ ${styles}
                             {sm.showFreight && <div style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}><span>{sm.freightLabel}</span><span>{fmt(freightCharges)}</span></div>}
                             {sm.showTotalQty && <div style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}><span>TOT QTY</span><span>{totalQty}</span></div>}
                             {sm.showTotalFreeQty && <div style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}><span>TOT FREE QTY</span><span>{totalFreeQty}</span></div>}
-                            {sm.showDiscount && totalProductDiscount > 0 && (
+                            {sm.showDiscount && totalProductDiscount + invoiceDiscount > 0 && (
                                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0', color: '#2E7D32' }}>
                                     <span>TOTAL DISC</span>
-                                    <span>-{fmt(totalProductDiscount)}</span>
+                                    <span>-{fmt(totalProductDiscount + invoiceDiscount)}</span>
                                 </div>
                             )}
                             {sm.showGstAmount && <div style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}><span>GST AMT</span><span>{fmt(totalTax)}</span></div>}

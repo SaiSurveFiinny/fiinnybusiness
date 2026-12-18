@@ -264,3 +264,23 @@ describe('tenant isolation for a new customer business', () => {
         await assertFails(getDocs(collection(as('admin'), 'tenants', 'tenant_alice', 'retailers')));
     });
 });
+
+describe('Retailer credit settings and drafts', () => {
+    for (const [who, tenant] of [['admin', 'master'], ['alice', 'tenant_alice']]) {
+        it('requires a valid pair and isolates drafts for ' + tenant, async () => {
+            const retailer = ref(as(who), tenant, 'retailers', 'partner');
+            await assertFails(setDoc(retailer, { creditLimit: 50 }));
+            await assertFails(setDoc(retailer, { creditLimit: -1, creditLimitType: 'soft' }));
+            await assertSucceeds(setDoc(retailer, { creditLimit: 0, creditLimitType: 'hard' }));
+            await assertSucceeds(setDoc(doc(retailer, 'invoiceDrafts', 'd1'), { revision: 1 }));
+            const other = ref(as(who === 'admin' ? 'alice' : 'admin'), tenant, 'retailers', 'partner');
+            await assertFails(getDoc(doc(other, 'invoiceDrafts', 'd1')));
+            await assertSucceeds(setDoc(retailer, { creditLimit: null, creditLimitType: null }));
+        });
+    }
+    it('keeps shopkeepers out of credit settings and draft writes', async () => {
+        const retailer = ref(as('shop'), 'master', 'retailers', 'r1');
+        await assertFails(setDoc(retailer, { creditLimit: 500, creditLimitType: 'soft' }, { merge: true }));
+        await assertFails(setDoc(doc(retailer, 'invoiceDrafts', 'd1'), { revision: 1 }));
+    });
+});

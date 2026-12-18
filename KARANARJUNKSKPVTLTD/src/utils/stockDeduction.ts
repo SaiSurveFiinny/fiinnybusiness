@@ -13,7 +13,7 @@
  * pharma goods. Products without expiry dates go last.
  */
 
-import { getDocs, query, where, addDoc, serverTimestamp } from 'firebase/firestore';
+import { type Transaction, getDocsFromServer, getDocs, query, where, addDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getTenantCollection, getTenantDoc } from './tenantPath';
 import { getDoc } from 'firebase/firestore';
@@ -115,6 +115,7 @@ export async function prepareStockDeduction(
   tenantId: string,
   lines: SaleLine[],
   allowNegative = false,
+  transaction?: Transaction,
 ): Promise<DeductionResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -127,15 +128,21 @@ export async function prepareStockDeduction(
     if (!line.productId || line.qty <= 0) continue;
 
     // Fetch all batches for this product
-    const snap = await getDocs(
+    const readBatches = transaction ? getDocsFromServer : getDocs;
+    const snap = await readBatches(
       query(
         getTenantCollection(db, tenantId, 'inventoryBatches'),
         where('productId', '==', line.productId),
       ),
     );
 
-    const allBatches = snap.docs
-      .map(d => ({ id: d.id, ...d.data() } as BatchDoc))
+    // The query discovers references. Read the quantities under the same
+    // transaction as the invoice so a simultaneous sale triggers a retry.
+    const docs = transaction
+      ? await Promise.all(snap.docs.map(d => transaction.get(d.ref)))
+      : snap.docs;
+    const allBatches = docs
+      .map(d => ({ ...d.data(), id: d.id } as BatchDoc))
       .filter(b => (b.quantity ?? 0) > 0)
       .sort(fefoSort);
 
@@ -144,7 +151,8 @@ export async function prepareStockDeduction(
 
     if (!hasBatches || batchTotal === 0) {
       // ── Fallback: product-level stock (pre-batch-system products) ─────────
-      const prodSnap = await getDoc(getTenantDoc(db, tenantId, 'products', line.productId));
+      const ref = getTenantDoc(db, tenantId, 'products', line.productId);
+      const prodSnap = transaction ? await transaction.get(ref) : await getDoc(ref);
       if (!prodSnap.exists()) { errors.push(`Product "${line.productName}" not found.`); continue; }
       const pData = prodSnap.data() as { loosePieces?: number; quantity?: number; boxCapacity?: number };
       const cap = pData.boxCapacity ?? 1;

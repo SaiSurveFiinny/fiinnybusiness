@@ -75,6 +75,8 @@ export interface InvoiceDraftHeader {
 export interface InvoiceDraft {
     id: string;
     draftNumber: string;
+    revision?: number;
+    discountAmount?: number;
     retailerId: string;
     retailerName: string;
     header: InvoiceDraftHeader;

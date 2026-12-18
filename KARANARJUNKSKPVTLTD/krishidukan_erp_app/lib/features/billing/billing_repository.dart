@@ -4,13 +4,15 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/audit.dart';
-import '../analytics/models.dart' show isLiveBill, Bill;
+import 'retailer_credit.dart';
 import '../../core/parse.dart';
 import '../../core/tenant_path.dart';
 import '../../core/time_range.dart';
 import '../auth/auth_repository.dart';
 import '../customers/customer.dart';
 import 'billing_math.dart';
+
+part 'invoice_drafts.dart';
 
 /// Counter-sale buyer. [retailerId] is set only when the cashier picked a
 /// known customer (or the phone matched exactly one) — the same moments the
@@ -80,6 +82,7 @@ class B2bHeader {
     this.termsOfDelivery = '',
     this.buyerName = '',
     this.buyerAddress = '',
+    this.buyerState = 'Maharashtra',
     this.buyerGstin = '',
     this.buyerContact = '',
     this.retailerId = '',
@@ -95,6 +98,7 @@ class B2bHeader {
   String termsOfDelivery;
   String buyerName;
   String buyerAddress;
+  String buyerState;
   String buyerGstin;
   String buyerContact;
   String retailerId;
@@ -169,20 +173,14 @@ class BillingRepository {
 
   /// applyRetailerBalance (B2BInvoicePage.tsx) — bills by retailerId minus
   /// the payments subcollection.
-  Future<double> partnerOutstanding(String retailerId) async {
+  Future<double> signedBalance(String retailerId) async {
+    const options = GetOptions(source: Source.server);
     final results = await Future.wait([
-      _col('salesOrders').where('retailerId', isEqualTo: retailerId).get(),
-      _col('retailers').doc(retailerId).collection('payments').get(),
+      _col('salesOrders').where('retailerId', isEqualTo: retailerId).get(options),
+      _col('retailers').doc(retailerId).collection('payments').get(options),
     ]);
-    var sales = 0.0, paid = 0.0;
-    for (final d in results[0].docs) {
-      if (!isLiveBill(d.data())) continue;
-      sales += Bill.fromSalesOrder(d.id, d.data()).netSales;
-    }
-    for (final d in results[1].docs) {
-      paid += dbl(d.data()['amount']);
-    }
-    return math.max(0, sales - paid);
+    return partnerBalance(results[0].docs.map((d) => d.data()),
+        results[1].docs.map((d) => d.data()));
   }
 
   Future<List<SalesPerson>> salesPeople() async {
@@ -477,18 +475,19 @@ class BillingRepository {
   Future<SaleResult> createB2bInvoice(
     B2bHeader h,
     List<B2bLine> rows, {
+    InvoiceDraft? draft,
+    required Future<bool> Function(String) confirmCredit,
     required double discount,
     required double previousBalance,
     required Map<String, String> productIdByName,
   }) async {
     final active = rows.where((r) => r.isActive).toList();
-    if (h.salesmanName.trim().isEmpty) {
-      throw BillingException('Please select a Salesperson before saving.');
-    }
+    if (h.retailerId.isEmpty) throw BillingException('Select a saved retailer.');
     if (h.buyerName.trim().isEmpty) throw BillingException('Enter the buyer name.');
     if (active.isEmpty) throw BillingException('Please add at least one item.');
-    if (active.any((r) => !(r.qty > 0))) {
-      throw BillingException('Every item needs a quantity above zero.');
+    if (active.any((r) => !r.qty.isFinite || r.qty <= 0 || !r.rate.isFinite ||
+        r.rate < 0 || !r.gstPct.isFinite || r.gstPct < 0 || r.description.trim().isEmpty)) {
+      throw BillingException('Check item names, quantities, rates and GST.');
     }
     final gstErr = gstinError(h.buyerGstin);
     if (gstErr != null) throw BillingException(gstErr);
@@ -498,19 +497,49 @@ class BillingRepository {
         ? r.productId
         : (productIdByName[r.description.trim().toLowerCase()] ?? '');
 
+    if (!discount.isFinite || discount < 0 ||
+        discount > active.fold<double>(0, (total, line) => total + line.gross)) {
+      throw BillingException('Check the discount against the invoice total.');
+    }
     final totals = b2bTotals(active, discount: discount);
     final net = totals.netAmount;
     final settle = b2bSettlement(h.modeOfPayment, net);
     final isCash = h.modeOfPayment == 'Cash';
     final invoiceDate = isoDay(h.invoiceDate);
 
+    final retailerRef = _col('retailers').doc(h.retailerId);
+    final before = (await retailerRef.get(const GetOptions(source: Source.server))).data();
+    if (before == null) throw BillingException('Select an existing retailer.');
+    final credit = RetailerCredit.read(before);
+    if (credit == null && before['creditLimit'] != null && before['creditLimit'] != '') {
+      throw BillingException('Invalid credit settings. Review the retailer profile.');
+    }
+    var softOverride = false;
+    if (credit != null && !isCash) {
+      double? balance;
+      try {
+        balance = await signedBalance(h.retailerId);
+      } on FirebaseException {
+        if (credit.hard) {
+          throw BillingException('Cannot verify the credit limit. Check your connection and retry.');
+        }
+      }
+      if (balance == null || credit.exceeds(balance, net)) {
+        final message = balance == null
+            ? 'Outstanding could not be verified. Soft limit ₹${credit.limit.toStringAsFixed(2)}.'
+            : 'Limit ₹${credit.limit.toStringAsFixed(2)} · current ₹${math.max(0, balance).toStringAsFixed(2)}'
+            '\nOutstanding after invoice ₹${(balance+net).toStringAsFixed(2)}';
+        if (credit.hard) throw BillingException('Hard credit limit exceeded. $message');
+        if (!await confirmCredit(message)) throw BillingException('Invoice cancelled.');
+        softOverride = true;
+      }
+    }
     final stock = await _prepareStock(active.map((r) =>
         (productId: pid(r), name: r.description, qty: r.qty, batchNo: r.batchNo)));
 
     final counterRef = _col('counters').doc('b2bInvoiceCounter');
     final orderRef = _col('salesOrders').doc();
-    final retailerRef = h.retailerId.isEmpty ? null : _col('retailers').doc(h.retailerId);
-    final paymentRef = retailerRef?.collection('payments').doc();
+    final paymentRef = retailerRef.collection('payments').doc();
     late String number;
     late _StockStage stage;
 
@@ -518,7 +547,17 @@ class BillingRepository {
       await _db.runTransaction((tx) async {
         final counter = await tx.get(counterRef);
         stage = await _readStock(tx, stock);
-        final retailer = retailerRef != null ? await tx.get(retailerRef) : null;
+        final retailer = await tx.get(retailerRef);
+        final current = retailer.data();
+        if (current == null || ['creditLimit','creditLimitType','b2bRevision','totalSales','totalPaid','outstandingAmount']
+            .any((key) => before[key] != current[key])) {
+          throw BillingException('Retailer balance or limit changed. Review and save again.');
+        }
+        if (draft != null) {
+          final ref = _drafts(draft.retailerId).doc(draft.id);
+          draft.check((await tx.get(ref)).data());
+          tx.delete(ref);
+        }
 
         final seq = dbl(counter.data()?['lastInvoiceNumber']).toInt() + 1;
         number = b2bInvoiceNumber(seq, DateTime.now());
@@ -542,6 +581,9 @@ class BillingRepository {
           'lineItems': [
             for (final r in active)
               {
+                ...r.extra,
+                'discountPct': r.discountPct,
+                'discountLineAmt': round2(r.rate * r.qty - r.gross),
                 'productId': pid(r),
                 'itemDescription': r.description.trim(),
                 'mfgCompany': r.mfgCompany,
@@ -559,6 +601,7 @@ class BillingRepository {
           'sgst': totals.sgst,
           'totalTax': totals.totalTax,
           'discountAmount': totals.discount,
+          'totalProductDiscount': round2(active.fold<double>(0, (total, line) => total + line.qty * line.rate - line.gross)),
           'roundOff': totals.roundOff,
           'netAmount': net,
           'grandTotal': net,
@@ -573,28 +616,26 @@ class BillingRepository {
 
         _writeStock(tx, stage);
 
-        if (retailer != null && retailer.exists) {
-          final r = retailer.data()!;
-          tx.update(retailerRef!, {
-            'totalSales': math.max(0, dbl(r['totalSales']) + net),
-            'outstandingAmount': math.max(0, dbl(r['outstandingAmount']) + (isCash ? 0 : net)),
-            'totalPaid': math.max(0, dbl(r['totalPaid']) + (isCash ? net : 0)),
-            'lastOrderedAt': FieldValue.serverTimestamp(),
+        tx.update(retailerRef, {
+          'b2bRevision': FieldValue.increment(1),
+          'totalSales': math.max(0, dbl(current['totalSales']) + net),
+          'outstandingAmount': math.max(0, dbl(current['outstandingAmount']) + (isCash ? 0 : net)),
+          'totalPaid': math.max(0, dbl(current['totalPaid']) + (isCash ? net : 0)),
+          'lastOrderedAt': FieldValue.serverTimestamp(),
+        });
+        if (isCash) {
+          tx.set(paymentRef, {
+            'amount': net,
+            'paymentDate': invoiceDate,
+            'paymentMethod': 'Cash',
+            'notes': 'B2B GST Invoice $number',
+            'orderId': orderRef.id,
+            'orderNumber': number,
+            'linkedOrderIds': [orderRef.id],
+            'unallocatedAmount': 0,
+            'source': 'b2b_invoice_cash',
+            'createdAt': FieldValue.serverTimestamp(),
           });
-          if (isCash) {
-            tx.set(paymentRef!, {
-              'amount': net,
-              'paymentDate': invoiceDate,
-              'paymentMethod': 'Cash',
-              'notes': 'B2B GST Invoice $number',
-              'orderId': orderRef.id,
-              'orderNumber': number,
-              'linkedOrderIds': [orderRef.id],
-              'unallocatedAmount': 0,
-              'source': 'b2b_invoice_cash',
-              'createdAt': FieldValue.serverTimestamp(),
-            });
-          }
         }
       });
     } on BillingException {
@@ -616,7 +657,13 @@ class BillingRepository {
         entityName: h.buyerName.trim(),
         entityId: orderRef.id,
         description: 'B2B Invoice created · $number · ₹${net.round()} · mobile app',
-        after: {'orderNumber': number, 'grandTotal': net, 'modeOfPayment': h.modeOfPayment});
+        after: {
+          'orderNumber': number,
+          'grandTotal': net,
+          'modeOfPayment': h.modeOfPayment,
+          if (softOverride) 'softLimitOverride': true,
+          if (draft != null) 'fromDraftId': draft.id,
+        });
 
     return SaleResult(orderRef.id, number, net, stage.lowStockNotices());
   }

@@ -13,7 +13,7 @@
  */
 import { useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { deleteDoc } from 'firebase/firestore';
+import { runTransaction } from 'firebase/firestore';
 import { AlertTriangle, FilePen, FileText, Loader2, Trash2 } from 'lucide-react';
 import { db } from '../firebase';
 import { getTenantDoc } from '../utils/tenantPath';
@@ -60,7 +60,12 @@ export default function RetailerInvoiceDraftsTab({ tenantId, retailerId, drafts,
         setError('');
         setDeletingId(d.id);
         try {
-            await deleteDoc(getTenantDoc(db, tenantId, 'retailers', retailerId, INVOICE_DRAFTS_SUBCOLLECTION, d.id));
+            const ref = getTenantDoc(db, tenantId, 'retailers', retailerId, INVOICE_DRAFTS_SUBCOLLECTION, d.id);
+            await runTransaction(db, async tx => {
+                const current = (await tx.get(ref)).data();
+                if (!current || (current.revision ?? 0) !== (d.revision ?? 0)) throw new Error('Draft changed');
+                tx.delete(ref);
+            });
             logAudit({
                 db, tenantId, ...audit,
                 module: 'B2B Invoice', action: 'Delete',

@@ -97,10 +97,11 @@ service cloud.firestore {
     // invoice bookkeeping) but never the credit fields; a credit value must be
     // well-formed. null (or absent) means no limit.
     function validRetailerCredit(data) {
-      return (data.get('creditLimit', null) == null
-                || (data.creditLimit is number && data.creditLimit >= 0))
-        && (data.get('creditLimitType', null) == null
-                || data.creditLimitType in ['hard', 'soft']);
+      let limit = data.get('creditLimit', null);
+      let kind = data.get('creditLimitType', null);
+      return (limit == null && kind == null)
+        || (limit is number && limit >= 0 && limit <= 100000000000
+            && kind in ['hard', 'soft']);
     }
     function createsRetailerCredit() {
       return request.resource.data.get('creditLimit', null) != null
@@ -365,7 +366,7 @@ service cloud.firestore {
       // payments, notes, tasks, paymentAllocations, orders, and any future
       // subcollections. Admins manage; the retailer portal user may READ (never
       // write) their own records — their portal is view-only.
-      match /{subcollection=**} {
+      match /{subcollection}/{record=**} {
         allow read: if request.auth != null && isMasterTenant() && (
           isAdminOrAnalyst() ||
           isPortalUser('retailer', 'master', rId)
@@ -749,7 +750,7 @@ service cloud.firestore {
         // payments, notes, tasks, paymentAllocations, orders, and any future
         // subcollections. Admins manage; the retailer portal user may READ (never
         // write) their own records — their portal is view-only.
-        match /{subcollection=**} {
+        match /{subcollection}/{record=**} {
           allow read: if request.auth != null && (
             (isTenantMember(tenantId) && isAdminOrAnalyst()) ||
             isPortalUser('retailer', tenantId, rId)
