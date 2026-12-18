@@ -57,6 +57,8 @@ const JUNK_COUNTERPARTY_PATTERNS: RegExp[] = [
     /\b(INR|RS\.?)\s*\d/i,
     /\bBANK\s+A(\/C)?$/i,
     /\bA\/C\b/i,
+    /\bACCOUNT\s+(NO|NUMBER)\b/i,
+    /\bLOAN\s+ACCOUNT\b/i,
     /https?:\/\/|www\./i,
     /^(UPI|NEFT|IMPS|RTGS|ATM|POS|NA|N\/A|NULL|NONE|UNDEFINED|UNKNOWN|OTHERS?|MERCHANT|BANK|CARD|DEBIT|CREDIT|TRANSFER|PAYMENT|TRANSACTION)$/i,
 ];
