@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../models/expense_item.dart';
+import '../brain/suggestion_document_id.dart';
 import '../themes/tokens.dart';
 import '../themes/badge.dart';
 import '../core/ui/safe_set_state.dart';
@@ -378,7 +379,7 @@ class _SubscriptionsReviewSheetState extends State<SubscriptionsReviewSheet> {
         .collection('users')
         .doc(widget.userId)
         .collection('subscription_suggestions')
-        .doc(key);
+        .doc(suggestionDocumentId(key));
     await suggRef.set({'status': 'saved'}, SetOptions(merge: true));
 
     if (!mounted) {
@@ -396,7 +397,7 @@ class _SubscriptionsReviewSheetState extends State<SubscriptionsReviewSheet> {
         .collection('users')
         .doc(widget.userId)
         .collection('subscription_suggestions')
-        .doc(key);
+        .doc(suggestionDocumentId(key));
     await suggRef.set({'status': 'dismissed'}, SetOptions(merge: true));
     if (!mounted) {
       return;

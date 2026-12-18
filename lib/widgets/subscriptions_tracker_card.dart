@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../models/expense_item.dart';
 import '../brain/cadence_detector.dart';
+import '../brain/suggestion_document_id.dart';
 import '../themes/tokens.dart';
 import '../themes/glass_card.dart';
 import '../themes/badge.dart';
@@ -213,7 +214,7 @@ class _SubscriptionsTrackerCardState extends State<SubscriptionsTrackerCard> {
       for (final r in detected) {
         final key =
             '${r.name.toLowerCase()}|${(r.monthlyAmount / 10).round() * 10}';
-        final doc = suggCol.doc(key);
+        final doc = suggCol.doc(suggestionDocumentId(key));
         final data = {
           'merchant': r.name,
           'amount': r.monthlyAmount,
