@@ -29,25 +29,64 @@ export const onFriendExpenseMirrored = onDocumentCreated(
         const data = snap.data();
 
         // Only trigger if this expense was Mirrored (created by someone else)
-        if (!data.mirroredFrom) return;
+        const creator = String(data.mirroredFrom || "").trim();
+        if (!creator || creator === friendPhone) return;
+        // Restored historical copies are not news; don't ping for them.
+        if (data.copyRepair) return;
 
-        const createdBy = data.createdBy; // The friend who added the expense
-        const amount = data.amount;
-        const note = data.note || "Shared Expense";
-
-        // Get Friend's Token
-        const friendDoc = await db.collection("users").doc(friendPhone).get();
+        // The name THIS user saved for the creator, else the creator's profile name.
+        // (It used to read a `createdBy` field nobody writes: "New Expense from undefined".)
+        const [contactDoc, creatorDoc, friendDoc] = await Promise.all([
+            db.collection("users").doc(friendPhone).collection("friends").doc(creator).get(),
+            db.collection("users").doc(creator).get(),
+            db.collection("users").doc(friendPhone).get(),
+        ]);
+        const creatorName =
+            String(contactDoc.data()?.name || creatorDoc.data()?.name || "").trim() || "A friend";
         const token = friendDoc.data()?.fcmToken;
-
         if (!token) return;
+
+        const amount = Number(data.amount) || 0;
+        const note = String(data.note || data.label || "an expense").trim();
+        const payer = String(data.payerId || "").trim();
+        const type = String(data.type || "").toLowerCase();
+        const label = String(data.label || "").toLowerCase();
+        const friendIds: string[] = Array.isArray(data.friendIds) ? data.friendIds : [];
+        const isSettlement = type.includes("settle") || label.includes("settle") ||
+            (data.isBill === true && friendIds.length === 1);
+        const rupees = (v: number) => `₹${Number.isInteger(v) ? v : v.toFixed(2)}`;
+
+        // This user's share, same rule as the app (ledger_math.myShareOf).
+        const splits = data.customSplits as Record<string, number> | undefined;
+        let share: number;
+        if (splits && Object.keys(splits).length > 0) {
+            share = Number(splits[friendPhone] || 0);
+        } else {
+            const people = new Set<string>([payer, ...friendIds].filter(Boolean));
+            if (payer && payer !== friendPhone && people.size === 1) people.add(friendPhone);
+            share = people.has(friendPhone) && people.size > 0 ? amount / people.size : 0;
+        }
+
+        let title: string;
+        let body: string;
+        if (isSettlement) {
+            title = `💸 ${creatorName} recorded a payment`;
+            body = payer === friendPhone
+                ? `You paid ${creatorName} ${rupees(amount)}.`
+                : `${creatorName} paid you ${rupees(amount)}.`;
+        } else if (payer === friendPhone) {
+            const theirs = Math.max(0, amount - share);
+            title = `🧾 ${creatorName} added "${note}"`;
+            body = `You paid ${rupees(amount)} · ${creatorName} owes you ${rupees(Math.round(theirs * 100) / 100)}.`;
+        } else {
+            title = `🧾 ${creatorName} added "${note}"`;
+            body = `Your share: ${rupees(Math.round(share * 100) / 100)}.`;
+        }
 
         try {
             await fcm.send({
                 token: token,
-                notification: {
-                    title: `New Expense from ${createdBy}`,
-                    body: `You owe ₹${amount} for "${note}".`,
-                },
+                notification: { title, body },
                 android: {
                     notification: {
                         channelId: "fiinny_social",
@@ -61,7 +100,7 @@ export const onFriendExpenseMirrored = onDocumentCreated(
                     deeplink: "app://friends", // Open Friend tab to settle
                 }
             });
-            logger.info(`Sent friend mirror notif to ${friendPhone}`);
+            logger.info(`Sent friend mirror notif (…${friendPhone.slice(-4)})`);
         } catch (e) {
             logger.error("Failed to send friend mirror notif", e);
         }
