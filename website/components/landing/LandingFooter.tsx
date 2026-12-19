@@ -75,9 +75,9 @@ export default function LandingFooter() {
             <div className="space-y-4">
               <h3 className="font-bold text-white text-sm">What is Fiinny?</h3>
               <p className="text-xs text-slate-500 leading-relaxed font-medium">
-                Fiinny is a privacy-first, ISO-aligned personal finance management application built in Hyderabad, India. 
-                Our mission is to help Indian users track expenses, split bills, and manage taxes with zero manual effort and zero knowledge architecture. 
-                Your data is yours alone.
+                Fiinny is a privacy-first personal finance management application built in Hyderabad, India.
+                Our mission is to help Indian users track expenses and split bills with less manual effort.
+                We never sell your data.
               </p>
             </div>
             <div className="space-y-4">
@@ -85,8 +85,8 @@ export default function LandingFooter() {
               <ul className="text-xs text-slate-500 space-y-2 font-medium">
                 <li>• Automated Expense Tracking via Secure SMS Analysis</li>
                 <li>• Instant Bill Splitting for Friends, Roommates, and Couples</li>
-                <li>• Local-First Privacy Architecture (No data selling)</li>
-                <li>• Comprehensive Tax Planning & ITR Autopilot</li>
+                <li>• Private by design — we never sell your data</li>
+                <li>• Free Loan Audit to check if you&apos;re overpaying on a loan</li>
               </ul>
             </div>
             <div className="space-y-4">

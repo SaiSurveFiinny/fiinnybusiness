@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "Learn about Fiinny's mission to build India's most private and powerful personal finance app. Meet the founder and understand why we never sell your data.",
   openGraph: {
     title: "About Fiinny — Built in Hyderabad, Privacy-First Finance",
-    description: "Fiinny is an institution-grade financial operating system built by engineers in Hyderabad. No ads. No data selling. Just pure utility.",
+    description: "Fiinny is an institution-grade financial operating system built by engineers in Hyderabad. No data selling. Just pure utility.",
     url: "https://fiinny.com/about",
   },
 };

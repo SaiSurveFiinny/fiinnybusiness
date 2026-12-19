@@ -25,7 +25,6 @@ export default function ChangelogPage() {
             title: "Privacy First",
             type: "feature",
             items: [
-                "Enforced 100% on-device processing for sensitive SMS data.",
                 "Added granular permissions control in Settings.",
                 "Implemented 'Incognito Mode' for private viewing.",
                 "Fixed: Minor layout bugs on smaller iPhone screens."

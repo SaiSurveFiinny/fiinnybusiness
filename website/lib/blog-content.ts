@@ -4,7 +4,7 @@ export const blogPosts: BlogPost[] = [
     {
         slug: "why-privacy-is-the-missing-feature-in-indian-finance",
         title: "Why Privacy is the #1 Missing Feature in Indian Finance Apps",
-        excerpt: "Indian fintech is booming, but your data is being sold to the highest bidder. Discover why Fiinny's zero-knowledge architecture is the only way to track money in 2024.",
+        excerpt: "Indian fintech is booming, but your data is being sold to the highest bidder. Discover how Fiinny protects your financial data and never sells it.",
         date: "April 3, 2026",
         readTime: "5 min read",
         author: "Arjun Tanpure",
@@ -12,8 +12,8 @@ export const blogPosts: BlogPost[] = [
         categories: ["Privacy", "Indian Fintech", "Security"],
         coverImage: "/assets/blog/privacy-security.png",
         seoTitle: "Financial Privacy in India | Why it's Missing | Fiinny",
-        seoDescription: "Exposing how Indian finance apps harvest your data and why Fiinny's zero-knowledge architecture is the only secure way to track expenses.",
-        keywords: ["financial privacy India", "safe expense tracker", "zero-knowledge fintech"],
+        seoDescription: "Exposing how Indian finance apps harvest your data, and how Fiinny protects yours: encrypted in transit and at rest, and never sold.",
+        keywords: ["financial privacy India", "safe expense tracker", "private expense tracker India"],
         content: `
             <p class="lead text-xl mb-8 font-medium text-slate-700">In the last 5 years, India has seen a revolution in digital payments. But alongside the convenience of UPI and credit cards, we've invited a silent intruder into our pockets: data brokers.</p>
             
@@ -26,17 +26,17 @@ export const blogPosts: BlogPost[] = [
                 <p class="text-slate-600 relative z-10 font-medium">When an app asks for \"SMS Permission\" to track expenses, they often upload your entire message history to a central server. This is where the privacy breach happens. Your private conversations, OTPs (if not handled carefully), and financial history become part of a massive database.</p>
             </div>
 
-            <h2 class="text-3xl font-black mb-6 mt-12 text-slate-900 tracking-tight">Fiinny’s Architecture: Local-First, Zero-Knowledge</h2>
-            <p class="mb-6 text-slate-600 font-medium">At Fiinny, we decided to do things differently. We built what we call <strong>Zero-Knowledge Architecture</strong>. Here’s how it works:</p>
+            <h2 class="text-3xl font-black mb-6 mt-12 text-slate-900 tracking-tight">Fiinny’s Approach: Private by Design</h2>
+            <p class="mb-6 text-slate-600 font-medium">At Fiinny, we decided to do things differently. Here’s how we handle your data:</p>
 
             <div class="grid md:grid-cols-2 gap-6 my-10">
                 <div class="p-6 bg-white rounded-3xl border border-slate-100 shadow-sm shadow-slate-200/40">
                     <h4 class="font-bold text-teal-700 mb-2">On-Device Parsing</h4>
-                    <p class="text-sm text-slate-500 font-medium">Your bank SMS are read and categorized <strong>only on your phone</strong>. The raw messages never leave your device.</p>
+                    <p class="text-sm text-slate-500 font-medium">Your bank SMS are read and categorized <strong>on your phone</strong>. We save bank transaction alerts to your Fiinny account and skip your personal texts and OTP-only messages.</p>
                 </div>
                 <div class="p-6 bg-white rounded-3xl border border-slate-100 shadow-sm shadow-slate-200/40">
-                    <h4 class="font-bold text-teal-700 mb-2">ISO-Aligned Security</h4>
-                    <p class="text-sm text-slate-500 font-medium">We follow strict ISO security protocols to ensure your financial identity is encrypted with keys that only you hold.</p>
+                    <h4 class="font-bold text-teal-700 mb-2">Encrypted and Never Sold</h4>
+                    <p class="text-sm text-slate-500 font-medium">Your data is stored in Google Cloud (Firebase), encrypted in transit (TLS) and at rest (AES-256). Access is restricted to your account, and we never sell your data.</p>
                 </div>
             </div>
 
@@ -45,7 +45,7 @@ export const blogPosts: BlogPost[] = [
 
             <div class="mt-16 p-8 bg-slate-900 rounded-[2.5rem] text-white text-center">
                 <h3 class="text-2xl font-bold mb-4">Start Tracking with Privacy</h3>
-                <p class="text-slate-400 mb-8 max-w-lg mx-auto font-medium">Join thousands of users who have switched to a tracker that respects their data. No cloud-based harvesting, just pure financial utility.</p>
+                <p class="text-slate-400 mb-8 max-w-lg mx-auto font-medium">Switch to a tracker that respects your data. No data selling, just pure financial utility.</p>
                 <a href="/login" class="inline-flex items-center justify-center px-8 py-3.5 text-base font-bold text-slate-900 bg-white rounded-full hover:bg-teal-50 transition-all hover:scale-105 active:scale-95">Download Fiinny Today</a>
             </div>
         `
@@ -79,7 +79,7 @@ export const blogPosts: BlogPost[] = [
             </div>
 
             <h2 class="text-3xl font-black mb-6 mt-12 text-slate-900 tracking-tight">How Fiinny Helps</h2>
-            <p class="mb-6 text-slate-600 font-medium">Fiinny scans your transactions on-device and highlights recurring leaks. It doesn’t just show you what you spent—it shows you what you're *about* to spend next month. Kill the ghosts and keep your cash.</p>
+            <p class="mb-6 text-slate-600 font-medium">Fiinny scans your transactions and highlights recurring leaks. It doesn’t just show you what you spent—it shows you what you're *about* to spend next month. Kill the ghosts and keep your cash.</p>
         `
     },
     {
@@ -105,7 +105,7 @@ export const blogPosts: BlogPost[] = [
             <div class="grid md:grid-cols-2 gap-6 my-10">
                 <div class="p-8 bg-teal-50 rounded-3xl border border-teal-100">
                     <h4 class="font-bold text-teal-900 mb-3">SMS-to-Insight</h4>
-                    <p class="text-slate-600 text-sm">Every time you pay via UPI or card, your bank sends an SMS. Fiinny's on-device AI reads this instantly—categorizing the expense before you've even left the shop.</p>
+                    <p class="text-slate-600 text-sm">Every time you pay via UPI or card, your bank sends an SMS. Fiinny reads it on your phone as it arrives—categorizing the expense before you've even left the shop.</p>
                 </div>
                 <div class="p-8 bg-slate-50 rounded-3xl border border-slate-200">
                     <h4 class="font-bold text-slate-900 mb-3">Zero Effort</h4>
@@ -168,7 +168,7 @@ export const blogPosts: BlogPost[] = [
         categories: ["Lifestyle", "Global", "Security"],
         coverImage: "/assets/blog/digital-nomad.png",
         seoTitle: "Best Expense Tracker for Digital Nomads 2026 | Fiinny",
-        seoDescription: "Managing cross-border finances and currency tracking privately as a digital nomad with Fiinny's secure and on-device platform.",
+        seoDescription: "Managing cross-border finances and currency tracking privately as a digital nomad with Fiinny's secure, privacy-first platform.",
         keywords: ["digital nomad budgeting", "international expense tracking", "nomadic lifestyle finance"],
         content: `
             <p class="lead text-xl mb-8 font-medium text-slate-700">Digital nomads live a lifestyle of freedom—but their finances are often a chaotic mess of multiple banks, currencies, and zero privacy.</p>
@@ -177,7 +177,7 @@ export const blogPosts: BlogPost[] = [
             <p class="mb-6 leading-relaxed text-slate-600">When your money is spread across an Indian account, a US account, and a Revolut card, tracking your actual net worth becomes impossible. Most apps breaking the moment you cross a border or switch a currency.</p>
 
             <h2 class="text-3xl font-black mb-6 mt-12 text-slate-900 tracking-tight">Why Fiinny is Different</h2>
-            <p class="mb-6 text-slate-600 font-medium">Because Fiinny is focused on on-device logic, it’s the perfect tool for someone spending in multiple currencies with total privacy. Own your financial identity, wherever the Wi-Fi takes you.</p>
+            <p class="mb-6 text-slate-600 font-medium">Because Fiinny tracks spending in multiple currencies and never sells your data, it’s a great tool for someone spending across borders. Own your financial identity, wherever the Wi-Fi takes you.</p>
         `
     },
     {

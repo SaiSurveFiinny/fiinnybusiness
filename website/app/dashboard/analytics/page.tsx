@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@/components/AuthProvider";
-import Navbar from "@/components/Navbar";
+import { extractPayeeFromNote, isValidCounterparty } from "@/lib/txDisplay";
 import BankCardStats from "@/components/dashboard/analytics/BankCardStats";
 import CategoryPieChart from "@/components/dashboard/analytics/CategoryPieChart";
 import SpendTrendChart from "@/components/dashboard/analytics/SpendTrendChart";
@@ -114,7 +114,7 @@ export default function AnalyticsPage() {
 
         transactions.forEach(tx => {
             if (tx.category) categories.add(tx.category);
-            if (tx.counterparty) merchants.add(tx.counterparty);
+            if (isValidCounterparty(tx.counterparty)) merchants.add(tx.counterparty as string);
             if (tx.issuerBank) banks.add(tx.issuerBank);
         });
 
@@ -254,7 +254,10 @@ export default function AnalyticsPage() {
         // 3. Top Merchants
         const merchantMap = new Map<string, { amount: number; count: number }>();
         filteredData.forEach(tx => {
-            const merchant = tx.counterparty || "Unknown";
+            // Skip email-footer junk ("BLOCK UPI", "CALL US") picked up as a counterparty.
+            const merchant = isValidCounterparty(tx.counterparty)
+                ? (tx.counterparty as string)
+                : (extractPayeeFromNote(tx.note) || "Unknown");
             const current = merchantMap.get(merchant) || { amount: 0, count: 0 };
             merchantMap.set(merchant, {
                 amount: current.amount + tx.amount,
@@ -367,15 +370,14 @@ export default function AnalyticsPage() {
         });
     };
 
+    // Header + sidebar come from app/dashboard/layout.tsx (DashboardShell).
     return (
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
-            <Navbar />
-
-            <div className="container mx-auto px-0 md:px-4 py-8 pt-20 md:pt-24">
-                <div className="max-w-5xl mx-auto space-y-6">
+        <div>
+            <div>
+                <div className="max-w-5xl space-y-6">
 
                     {/* Header */}
-                    <div className="px-4 md:px-0">
+                    <div>
                         <h1 className="text-3xl font-bold text-slate-900 mb-2">Analytics</h1>
                         <p className="text-slate-600">
                             Visualize your spending habits and trends.
@@ -394,7 +396,7 @@ export default function AnalyticsPage() {
                     </div>
 
                     {/* Scope Filters */}
-                    <div className="px-4 md:px-0">
+                    <div>
                         <ScopeFilters
                             selectedScope={filters.scope || "all"}
                             onScopeChange={(scope) => setFilters(prev => ({ ...prev, scope }))}
@@ -403,7 +405,7 @@ export default function AnalyticsPage() {
 
                     {/* Bank Filter Pills */}
                     {uniqueBanks.length > 0 && (
-                        <div className="px-4 md:px-0">
+                        <div>
                             <BankFilterPills
                                 banks={uniqueBanks}
                                 selectedBank={filters.bankPill || null}
@@ -413,7 +415,7 @@ export default function AnalyticsPage() {
                     )}
 
                     {/* Instrument Filters */}
-                    <div className="px-4 md:px-0">
+                    <div>
                         <InstrumentFilters
                             selectedInstrument={filters.instrument || "all"}
                             onInstrumentChange={(instrument) => setFilters(prev => ({ ...prev, instrument }))}
@@ -427,7 +429,7 @@ export default function AnalyticsPage() {
                             <p className="text-slate-500">Loading analytics...</p>
                         </div>
                     ) : (
-                        <div className="px-4 md:px-0 space-y-6 pb-24">
+                        <div className="space-y-6 pb-24">
 
                             {/* Row 1: Monthly Trend + Spends by Category */}
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

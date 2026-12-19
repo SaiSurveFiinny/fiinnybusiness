@@ -4,7 +4,6 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { getExpenses, getIncomes, ExpenseItem, IncomeItem } from "@/lib/firestore";
 import PurchaseSimulator from "@/components/finance/PurchaseSimulator";
-import Navbar from "@/components/Navbar";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 
@@ -53,9 +52,8 @@ export default function SimulatorPage() {
     }, [user]);
 
     return (
-        <div className="min-h-screen bg-slate-50 font-outfit">
-            <Navbar />
-            <div className="max-w-4xl mx-auto px-4 py-8">
+        <div className="font-outfit">
+            <div className="max-w-4xl">
                 <Link href="/dashboard" className="inline-flex items-center text-slate-500 hover:text-indigo-600 mb-6 transition-colors">
                     <ArrowLeft className="w-4 h-4 mr-1" />
                     Back to Dashboard

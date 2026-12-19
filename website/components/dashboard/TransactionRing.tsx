@@ -2,6 +2,7 @@
 
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
+import { formatInr } from "@/lib/txDisplay";
 
 interface TransactionRingProps {
     credit: number;
@@ -14,7 +15,11 @@ export default function TransactionRing({ credit, debit, period, onClick }: Tran
     const [animatedCredit, setAnimatedCredit] = useState(0);
     const [animatedDebit, setAnimatedDebit] = useState(0);
 
+    // Only used to split the ring between the two arcs. Never shown as a
+    // figure: income + expenses added together means nothing.
     const total = credit + debit;
+    const net = credit - debit;
+    const spentLabel = `Spent ${period === "All Time" ? "in total" : period.toLowerCase()}`;
     const creditPercent = total > 0 ? (credit / total) * 100 : 0;
     const debitPercent = total > 0 ? (debit / total) * 100 : 0;
 
@@ -107,29 +112,38 @@ export default function TransactionRing({ credit, debit, period, onClick }: Tran
                         transition={{ delay: 0.5, duration: 0.5, type: "spring" }}
                         className="text-center"
                     >
-                        <div className="text-sm font-semibold text-slate-500 mb-1">Total</div>
+                        <div className="text-sm font-semibold text-slate-500 mb-1">{spentLabel}</div>
                         <div className="text-3xl font-bold text-slate-900">
-                            ₹{total.toLocaleString('en-IN')}
+                            ₹{formatInr(debit)}
                         </div>
-                        <div className="text-xs text-slate-400 mt-1">{period}</div>
+                        <div className="text-xs text-slate-400 mt-1">Expenses</div>
                     </motion.div>
                 </div>
             </div>
 
             {/* Legend */}
-            <div className="flex items-center gap-8 mt-8">
+            <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-4 mt-8 px-4">
                 <div className="flex items-center gap-2">
                     <div className="w-4 h-4 rounded-full bg-gradient-to-br from-green-500 to-teal-500"></div>
                     <div className="text-sm">
                         <div className="font-semibold text-slate-700">Income</div>
-                        <div className="text-slate-900 font-bold">₹{credit.toLocaleString('en-IN')}</div>
+                        <div className="text-slate-900 font-bold">₹{formatInr(credit)}</div>
                     </div>
                 </div>
                 <div className="flex items-center gap-2">
                     <div className="w-4 h-4 rounded-full bg-gradient-to-br from-red-500 to-amber-500"></div>
                     <div className="text-sm">
                         <div className="font-semibold text-slate-700">Expenses</div>
-                        <div className="text-slate-900 font-bold">₹{debit.toLocaleString('en-IN')}</div>
+                        <div className="text-slate-900 font-bold">₹{formatInr(debit)}</div>
+                    </div>
+                </div>
+                <div className="flex items-center gap-2">
+                    <div className={`w-4 h-4 rounded-full ${net >= 0 ? "bg-emerald-600" : "bg-red-600"}`}></div>
+                    <div className="text-sm">
+                        <div className="font-semibold text-slate-700">Net (Income − Expenses)</div>
+                        <div className={`font-bold ${net >= 0 ? "text-emerald-700" : "text-red-600"}`}>
+                            {net >= 0 ? "+" : "−"}₹{formatInr(Math.abs(net))}
+                        </div>
                     </div>
                 </div>
             </div>
