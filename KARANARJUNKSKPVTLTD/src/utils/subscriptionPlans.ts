@@ -50,6 +50,40 @@ export const ADMIN_COROLLARY_SCREENS: AppScreen[] = [
     'schema_builder',
 ];
 
+/**
+ * Screens that are automatically included whenever their parent screen is present
+ * in a plan. These correspond to individual nav items that belong to a broader
+ * feature module — the Super Admin toggles the parent module; the corollary
+ * screens come along for free, matching the same logic as ADMIN_COROLLARY_SCREENS.
+ *
+ * Injected at both build-time (buildPlanEntitlement in subscriptionCatalog.ts) and
+ * resolve-time (resolveEntitlements below) so that:
+ *   • newly saved plans always include the right screens, and
+ *   • plans saved before this rule was added are fixed transparently on read.
+ *
+ * Parent → corollaries rationale:
+ *   b2c_dashboard: Online Dashboard (B2C store analytics) + KrishiDukan (the store builder)
+ *                  appear on every B2C/retailer plan; they would never exist without b2c_dashboard.
+ *   pos:           Khata, Customer Profiles, Order History, Online Orders, and Loyalty are all
+ *                  POS-adjacent pages that ship with every POS plan tier.
+ *   dashboard:     B2B Dashboard (the distributor/manufacturer tier) always implies
+ *                  the Retailers nav item and Dispatch Board.
+ */
+export const MODULE_COROLLARY_SCREENS: Partial<Record<AppScreen, AppScreen[]>> = {
+    b2c_dashboard: ['online_dashboard', 'krishidukan'],
+    pos:           ['khata', 'customers', 'order_history', 'online_orders', 'loyalty'],
+    dashboard:     ['retailers', 'dispatch'],
+};
+
+/** Inject module corollaries into an existing screen set (mutates in place). */
+export function injectModuleCorollaries(screens: Set<AppScreen>): void {
+    for (const [parent, corollaries] of Object.entries(MODULE_COROLLARY_SCREENS) as [AppScreen, AppScreen[]][]) {
+        if (screens.has(parent)) {
+            for (const c of corollaries) screens.add(c);
+        }
+    }
+}
+
 // ─── Screen vocabulary ─────────────────────────────────────────────────────────
 // Runtime list of every AppScreen (the TS union has no runtime form). Keep in
 // sync with the AppScreen type in AuthContext.
@@ -373,6 +407,13 @@ export function resolveEntitlements(
     if (screens.has('admin')) {
         for (const s of ADMIN_COROLLARY_SCREENS) screens.add(s);
     }
+
+    // Module corollary screens: individual nav items that belong to a parent module.
+    // The Super Admin toggles the parent (e.g. "POS"); the corollaries (Khata,
+    // Customer Profiles, Order History …) are injected automatically, matching the
+    // same pattern as admin corollaries. Injecting here as a safety net also fixes
+    // plans that were saved before this rule was introduced.
+    injectModuleCorollaries(screens);
 
     const featureList = [...(plan.features ?? []), ...(subscription.overrides?.features ?? [])];
     const moduleList = [...(plan.modules ?? []), ...(subscription.overrides?.modules ?? [])];

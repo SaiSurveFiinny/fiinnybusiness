@@ -324,9 +324,14 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
   // those two screenKeys would let this list go away.
   const BASIC_PLAN_HIDDEN_PATHS = ['/ai-advisor', '/quotations', '/delivery-challans', '/warehouses', '/manage-transport'];
 
+  // TEMPORARILY HIDDEN (2026-12-19): routes and pages preserved; remove paths from
+  // this list to restore a module in the nav without any other changes.
+  const TEMP_HIDDEN_NAV_PATHS = ['/barcode', '/modules', '/payment-links', '/ai-advisor', '/returns'];
+
   const navItems = mainNavItems.filter(item => {
     if (isSalesUser) return SALES_NAV_PATHS.includes(item.path);
     if (!isOwner && !isShopkeeper) return false;
+    if (TEMP_HIDDEN_NAV_PATHS.includes(item.path)) return false;
     if (isShopkeeper && BASIC_PLAN_HIDDEN_PATHS.includes(item.path)) return false;
     // Subscription plan gate — hide screens the tenant's plan excludes (rule 1),
     // plus the feature group for screen-sharing modules (e.g. Supplier Ledger).
