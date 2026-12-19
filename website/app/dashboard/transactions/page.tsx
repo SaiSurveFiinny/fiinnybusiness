@@ -4,6 +4,7 @@ import { useAuth } from "@/components/AuthProvider";
 import { computeSidebarStats, useDashboardShell } from "@/components/dashboard/DashboardShell";
 import TransactionDetailsModal from "@/components/dashboard/transactions/TransactionDetailsModal";
 import { isValidCounterparty } from "@/lib/txDisplay";
+import { myShareOf } from "@/lib/splitMath";
 import BulkActionsBar from "@/components/dashboard/transactions/BulkActionsBar";
 import { FilterState } from "@/components/dashboard/transactions/FilterModal";
 import TransactionFilterBar from "@/components/dashboard/transactions/TransactionFilterBar";
@@ -294,12 +295,15 @@ export default function TransactionsPage() {
 
                 {/* Summary strip for whatever the filters show (founder-dashboard style) */}
                 {!isLoadingData && (() => {
-                    const spent = filteredTransactions.filter(t => !isIncomeTx(t)).reduce((s, t) => s + t.amount, 0);
+                    // Only my share of each expense counts as spent: friends' split
+                    // copies count my part, settlements count nothing.
+                    const me = user.phoneNumber || user.uid;
+                    const spent = filteredTransactions.filter(t => !isIncomeTx(t)).reduce((s, t) => s + myShareOf(t as ExpenseItem, me), 0);
                     const cameIn = filteredTransactions.filter(t => isIncomeTx(t)).reduce((s, t) => s + t.amount, 0);
                     const net = cameIn - spent;
                     const rupees = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
                     const tiles = [
-                        { label: "Spent", value: rupees(spent), caption: "Payments in this view.", tone: "border-l-orange-400" },
+                        { label: "Spent", value: rupees(spent), caption: "Your share of payments in this view.", tone: "border-l-orange-400" },
                         { label: "Came in", value: rupees(cameIn), caption: "Income and refunds in this view.", tone: "border-l-emerald-500" },
                         { label: net < 0 ? "Net outflow" : "Net saved", value: rupees(Math.abs(net)), caption: net < 0 ? "More went out than came in." : "Came in minus spent.", tone: net < 0 ? "border-l-rose-500" : "border-l-teal-600", danger: net < 0 },
                         { label: "Transactions", value: filteredTransactions.length.toLocaleString("en-IN"), caption: "Matching your filters.", tone: "border-l-slate-300" },
@@ -344,6 +348,7 @@ export default function TransactionsPage() {
                             onEdit={(tx) => setViewingTx(tx)}
                             onViewDetails={(tx) => setViewingTx(tx)}
                             groupBy={filters.groupBy}
+                            me={user.phoneNumber || user.uid}
                         />
                     )}
                 </div>

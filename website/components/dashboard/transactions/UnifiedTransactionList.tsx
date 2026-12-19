@@ -16,6 +16,7 @@ import {
     Edit2
 } from "lucide-react";
 import TransactionCard from "@/components/widgets/TransactionCard";
+import { myShareOf } from "@/lib/splitMath";
 
 interface UnifiedTransactionListProps {
     transactions: (ExpenseItem | IncomeItem)[];
@@ -26,6 +27,8 @@ interface UnifiedTransactionListProps {
     onSplit?: (tx: ExpenseItem | IncomeItem) => void;
     onViewDetails?: (tx: ExpenseItem | IncomeItem) => void;
     groupBy: "none" | "day" | "week" | "month" | "category";
+    /** Signed-in user's ledger id: day totals count only their share of splits, and split rows show it. */
+    me?: string;
 }
 
 export default function UnifiedTransactionList({
@@ -36,7 +39,8 @@ export default function UnifiedTransactionList({
     onEdit,
     onSplit,
     onViewDetails,
-    groupBy
+    groupBy,
+    me
 }: UnifiedTransactionListProps) {
 
     const getIcon = (tx: ExpenseItem | IncomeItem) => {
@@ -97,6 +101,7 @@ export default function UnifiedTransactionList({
                 onEdit={onEdit}
                 onSplit={onSplit}
                 onViewDetails={onViewDetails}
+                me={me}
             />
         );
     };
@@ -120,7 +125,8 @@ export default function UnifiedTransactionList({
                                 ? t.kind === "income"
                                 : t.type === "Income" || (typeof t.type === "string" && t.type.toLowerCase().includes("credit"));
                             const incSum = groupTxs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
-                            const expSum = groupTxs.filter(t => !isIncome(t)).reduce((s, t) => s + t.amount, 0);
+                            const expSum = groupTxs.filter(t => !isIncome(t))
+                                .reduce((s, t) => s + (me ? myShareOf(t as ExpenseItem, me) : t.amount), 0);
                             const today = format(new Date(), "EEEE, MMM d, yyyy");
                             const yesterday = format(new Date(Date.now() - 86_400_000), "EEEE, MMM d, yyyy");
                             const label = groupBy === "day"

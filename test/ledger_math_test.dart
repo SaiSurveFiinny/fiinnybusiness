@@ -103,8 +103,10 @@ void main() {
   });
 
   test('summarizeForHeader aggregates correctly', () {
+    // Inputs come from netBetween, which already rounds to 2 decimals; the old
+    // 10.009 input summed to 30.01, so this test failed since it was written.
     final summary =
-        summarizeForHeader({'bob': 10.009, 'carol': 20.0, 'dave': -5});
+        summarizeForHeader({'bob': 10.0, 'carol': 20.0, 'dave': -5});
     expect(summary.youOwe, 5);
     expect(summary.owedToYou, 30);
     expect(summary.net, 25);

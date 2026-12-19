@@ -1,5 +1,5 @@
 import '../models/expense_item.dart';
-import '../group/group_balance_math.dart' show computeSplits;
+import '../group/ledger_math.dart' show pairDelta;
 
 class PairwiseTotals {
   final double owe;
@@ -48,18 +48,11 @@ bool isSettlementLike(ExpenseItem e) {
   return false;
 }
 
-bool involvesPair(ExpenseItem e, String you, String friend) {
-  if (isSettlementLike(e)) {
-    final recipients = e.friendIds;
-    final youPaidFriend = e.payerId == you && recipients.contains(friend);
-    final friendPaidYou = e.payerId == friend && recipients.contains(you);
-    return youPaidFriend || friendPaidYou;
-  }
-  final splits = computeSplits(e);
-  final youPaidFriendIn = (e.payerId == you) && splits.containsKey(friend);
-  final friendPaidYouIn = (e.payerId == friend) && splits.containsKey(you);
-  return youPaidFriendIn || friendPaidYouIn;
-}
+/// True when [e] moves money between [you] and [friend]. Uses the app's one
+/// balance formula (ledger_math.pairDelta), which also counts old "they paid"
+/// records that listed only the payer — they were missing from history.
+bool involvesPair(ExpenseItem e, String you, String friend) =>
+    pairDelta(e, you, friend) != 0.0;
 
 List<ExpenseItem> pairwiseExpenses(
   String you,
@@ -86,28 +79,13 @@ PairwiseBreakdown computePairwiseBreakdown(
 
   for (final e in pairwise) {
     final bucket = bucketId(e.groupId);
-
-    if (isSettlementLike(e)) {
-      if (e.payerId == you) {
-        owedToYou += e.amount;
-        owedByBucket[bucket] = (owedByBucket[bucket] ?? 0) + e.amount;
-      } else if (e.payerId == friend) {
-        youOwe += e.amount;
-        oweByBucket[bucket] = (oweByBucket[bucket] ?? 0) + e.amount;
-      }
-      continue;
-    }
-
-    final splits = computeSplits(e);
-    final yourShare = splits[you] ?? 0.0;
-    final theirShare = splits[friend] ?? 0.0;
-
-    if (e.payerId == you) {
-      owedToYou += theirShare;
-      owedByBucket[bucket] = (owedByBucket[bucket] ?? 0) + theirShare;
-    } else if (e.payerId == friend) {
-      youOwe += yourShare;
-      oweByBucket[bucket] = (oweByBucket[bucket] ?? 0) + yourShare;
+    final d = pairDelta(e, you, friend); // +ve: friend owes you
+    if (d > 0) {
+      owedToYou += d;
+      owedByBucket[bucket] = (owedByBucket[bucket] ?? 0) + d;
+    } else if (d < 0) {
+      youOwe += -d;
+      oweByBucket[bucket] = (oweByBucket[bucket] ?? 0) - d;
     }
   }
 

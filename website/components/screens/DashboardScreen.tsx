@@ -12,9 +12,11 @@ import TransactionModal from "../dashboard/transactions/TransactionModal";
 
 import { Plus, Search, Filter, Download, X, Save, Trash2, Tag, Check, Edit2, RefreshCw, Layers } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { ExpenseService } from "@/lib/services/ExpenseService";
 import { doc, setDoc, collection, Timestamp, writeBatch } from "firebase/firestore";
 import { startOfDay, endOfDay, startOfWeek, endOfWeek, startOfMonth, endOfMonth, startOfQuarter, endOfQuarter, startOfYear, endOfYear, isWithinInterval, format } from "date-fns";
 import { GmailService } from "@/lib/gmail";
+import { myShareOf } from "@/lib/splitMath";
 import GmailLinkModal from "../dashboard/transactions/GmailLinkModal";
 
 const kExpenseCategories = [
@@ -149,16 +151,18 @@ export default function DashboardScreen({ expenses, incomes, userProfile, userId
     }, [allTransactions, searchQuery, filterType, dateRange, filterConfig]);
 
     // --- Stats for Summary Ring ---
+    // Spending counts only my share of each expense (friends' split copies,
+    // settlements = 0; see lib/splitMath.ts). Rows keep their full amounts.
     const summaryStats = useMemo(() => {
         let income = 0;
         let expense = 0;
         filteredTransactions.forEach(tx => {
             const isIncome = (tx as any).kind === 'income';
             if (isIncome) income += tx.amount;
-            else expense += tx.amount;
+            else expense += myShareOf(tx as ExpenseItem, userId);
         });
         return { income, expense, count: filteredTransactions.length };
-    }, [filteredTransactions]);
+    }, [filteredTransactions, userId]);
 
     // --- Stats for Charts ---
     const chartData = useMemo(() => {
@@ -170,15 +174,17 @@ export default function DashboardScreen({ expenses, incomes, userProfile, userId
             if (filterType === "expense" && isIncome) return;
             if (filterType === "all" && isIncome) return; // Default to showing expenses breakdown for "All"
 
+            const value = isIncome ? tx.amount : myShareOf(tx as ExpenseItem, userId);
+            if (!value) return; // settlements and splits I'm not on
+
             let cat = (tx.category || "Uncategorized").trim();
             if (!cat) cat = "Uncategorized";
             // Capitalize first letter for consistency
             cat = cat.charAt(0).toUpperCase() + cat.slice(1);
-            data[cat] = (data[cat] || 0) + tx.amount;
+            data[cat] = (data[cat] || 0) + value;
         });
-        console.log("DashboardScreen: Chart Data Categories:", Object.keys(data));
         return Object.entries(data).map(([name, value]) => ({ name, value }));
-    }, [filteredTransactions, filterType]);
+    }, [filteredTransactions, filterType, userId]);
 
 
     // --- Handlers ---
@@ -289,13 +295,19 @@ export default function DashboardScreen({ expenses, incomes, userProfile, userId
                 id,
                 date: Timestamp.fromDate(new Date(data.date)),
                 amount: parseFloat(data.amount),
-                payerId: userId, // Default to self
+                // Only new records default to me as payer; an edit keeps who paid.
+                ...(editingTx ? {} : { payerId: userId }),
             };
 
             // Clean up UI-only fields
             delete payload.type;
 
-            await setDoc(docRef, payload, { merge: true });
+            if (isExpense) {
+                const { failed } = await ExpenseService.saveExpense(userId, id, payload);
+                if (failed.length) alert(`Saved for you, but ${failed.length} friend(s) could not be updated. Check they are in your Friends list.`);
+            } else {
+                await setDoc(docRef, payload, { merge: true });
+            }
 
             setIsAddModalOpen(false);
             setEditingTx(null);
@@ -309,8 +321,8 @@ export default function DashboardScreen({ expenses, incomes, userProfile, userId
     const handleSplitSave = async (expenseId: string, friendIds: string[]) => {
         if (!userId) return;
         try {
-            const ref = doc(db, "users", userId, "expenses", expenseId);
-            await setDoc(ref, { friendIds }, { merge: true });
+            const { failed } = await ExpenseService.saveExpense(userId, expenseId, { friendIds });
+            if (failed.length) alert(`Saved for you, but ${failed.length} friend(s) could not be updated. Check they are in your Friends list.`);
             setIsSplitModalOpen(false);
             setSplitTx(null);
             onRefresh();
@@ -548,6 +560,7 @@ export default function DashboardScreen({ expenses, incomes, userProfile, userId
                     onSplit={(tx) => { setSplitTx(tx as ExpenseItem); setIsSplitModalOpen(true); }}
                     onViewDetails={(tx) => setViewingTx(tx)}
                     groupBy="day"
+                    me={userId}
                 />
             </div>
 

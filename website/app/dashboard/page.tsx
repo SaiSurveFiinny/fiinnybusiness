@@ -30,6 +30,7 @@ import PeriodFilterBar from "@/components/dashboard/PeriodFilterBar";
 import SpendSpeedCard from "@/components/dashboard/SpendSpeedCard";
 import WhereMoneyGoes from "@/components/dashboard/WhereMoneyGoes";
 import { spendSpeed, whereMoneyGoes } from "@/lib/spendInsights";
+import { withMyShare } from "@/lib/splitMath";
 import StatsCards from "@/components/dashboard/StatsCards";
 import BarChartCard from "@/components/dashboard/BarChartCard";
 import SmartInsightCard from "@/components/dashboard/SmartInsightCard";
@@ -76,6 +77,7 @@ import {
     deleteExpense,
     deleteIncome
 } from "@/lib/firestore";
+import { ExpenseService } from "@/lib/services/ExpenseService";
 import { doc, setDoc, collection, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import FiinnyBrainChat from "@/components/FiinnyBrainChat";
@@ -106,6 +108,10 @@ function DashboardContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const { setSidebarStats } = useDashboardShell();
+    // Ledger id (users are keyed by phone). Spending totals count only this
+    // user's share of each record: the ledger also holds copies of friends'
+    // splits, and settlements are not spending (lib/splitMath.ts).
+    const me = user?.phoneNumber || user?.uid || "";
 
     // Data states
     const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
@@ -161,11 +167,17 @@ function DashboardContent() {
                 id,
                 date: Timestamp.fromDate(new Date(data.date)),
                 amount: parseFloat(data.amount),
-                payerId: userId,
+                // Only new records default to me as payer; an edit keeps who paid.
+                ...(editingTx ? {} : { payerId: userId }),
             };
             delete payload.type;
 
-            await setDoc(docRef, payload, { merge: true });
+            if (isExpense) {
+                const { failed } = await ExpenseService.saveExpense(userId, id, payload);
+                if (failed.length) alert(`Saved for you, but ${failed.length} friend(s) could not be updated. Check they are in your Friends list.`);
+            } else {
+                await setDoc(docRef, payload, { merge: true });
+            }
 
             setIsAddTxModalOpen(false);
             setEditingTx(null);
@@ -196,8 +208,8 @@ function DashboardContent() {
         if (!user || (!user.phoneNumber && !user.uid)) return;
         const userId = user.phoneNumber || user.uid;
         try {
-            const ref = doc(db, "users", userId, "expenses", expenseId);
-            await setDoc(ref, { friendIds }, { merge: true });
+            const { failed } = await ExpenseService.saveExpense(userId, expenseId, { friendIds });
+            if (failed.length) alert(`Saved for you, but ${failed.length} friend(s) could not be updated. Check they are in your Friends list.`);
             setIsSplitModalOpen(false);
             setSplitTx(null);
             loadDashboardData(userId);
@@ -285,7 +297,7 @@ function DashboardContent() {
             try {
                 if (Array.isArray(expensesData) && Array.isArray(incomesData)) {
                     const generatedInsights = generateInsights(
-                        expensesData,
+                        withMyShare(expensesData, userId),
                         incomesData,
                         Array.isArray(goalsData) ? goalsData : [],
                         Array.isArray(loansData) ? loansData : []
@@ -302,7 +314,15 @@ function DashboardContent() {
             // display currency.
             const toTarget = (amount: number) =>
                 targetCurrency === 'INR' ? amount : FxService.getInstance().convert(amount, 'INR', targetCurrency);
-            const convertedExpenses = expensesData.map(e => targetCurrency === 'INR' ? e : { ...e, amount: toTarget(e.amount) });
+            // customSplits are rupee amounts too; convert them with the amount so
+            // "my share" stays consistent.
+            const convertedExpenses = expensesData.map(e => targetCurrency === 'INR' ? e : {
+                ...e,
+                amount: toTarget(e.amount),
+                customSplits: e.customSplits
+                    ? Object.fromEntries(Object.entries(e.customSplits).map(([k, v]) => [k, toTarget(Number(v) || 0)]))
+                    : e.customSplits,
+            });
             const convertedIncomes = incomesData.map(i => targetCurrency === 'INR' ? i : { ...i, amount: toTarget(i.amount) });
 
             setExpenses(convertedExpenses);
@@ -425,8 +445,13 @@ function DashboardContent() {
         return aggregateBanksFromTransactions(filteredExpenses, filteredIncomes);
     }, [filteredExpenses, filteredIncomes]);
 
+    // My share of each expense (friends' copies and settlements adjusted);
+    // the rows themselves still show their full amounts elsewhere.
+    const mySpend = useMemo(() => withMyShare(filteredExpenses, me), [filteredExpenses, me]);
+    const mySpendAll = useMemo(() => withMyShare(expenses, me), [expenses, me]);
+
     const totalIncome = filteredIncomes.reduce((sum, i) => sum + i.amount, 0);
-    const totalExpense = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
+    const totalExpense = mySpend.reduce((sum, e) => sum + e.amount, 0);
     const savings = totalIncome - totalExpense;
     const savingsRate = totalIncome > 0 ? (savings / totalIncome) * 100 : 0;
 
@@ -434,7 +459,7 @@ function DashboardContent() {
     const totalAssets = assets.reduce((sum, a) => sum + (a.value || 0), 0);
     const netWorth = totalAssets - totalLoans;
     const hasNetWorthData = assets.length > 0 || loans.some(l => !l.isClosed);
-    const avgPerExpense = filteredExpenses.length > 0 ? totalExpense / filteredExpenses.length : 0;
+    const avgPerExpense = mySpend.length > 0 ? totalExpense / mySpend.length : 0;
 
     // Spend speed + "where your money goes" (founder-dashboard style sections).
     const speed = useMemo(() => {
@@ -449,8 +474,8 @@ function DashboardContent() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activePeriod, totalExpense, expenses]);
     const moneyGoes = useMemo(
-        () => whereMoneyGoes(filteredExpenses, expenses),
-        [filteredExpenses, expenses],
+        () => whereMoneyGoes(mySpend, mySpendAll),
+        [mySpend, mySpendAll],
     );
 
     // The Spending Alert banner and the "Negative Cashflow" insight say the same
@@ -483,12 +508,12 @@ function DashboardContent() {
             // Hourly (0-23)
             data = new Array(24).fill(0);
             labels = Array.from({ length: 24 }, (_, i) => i.toString().padStart(2, '0') + ":00");
-            filteredExpenses.forEach(e => data[e.date.getHours()] += e.amount);
+            mySpend.forEach(e => data[e.date.getHours()] += e.amount);
         } else if (activePeriod === "W") {
             // Daily (Mon-Sun)
             data = new Array(7).fill(0);
             labels = ["M", "T", "W", "T", "F", "S", "S"];
-            filteredExpenses.forEach(e => {
+            mySpend.forEach(e => {
                 const day = e.date.getDay() || 7;
                 data[day - 1] += e.amount;
             });
@@ -497,7 +522,7 @@ function DashboardContent() {
             const daysInMonth = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
             data = new Array(daysInMonth).fill(0);
             labels = Array.from({ length: daysInMonth }, (_, i) => (i + 1).toString());
-            filteredExpenses.forEach(e => data[e.date.getDate() - 1] += e.amount);
+            mySpend.forEach(e => data[e.date.getDate() - 1] += e.amount);
         } else if (activePeriod === "Q") {
             // Weekly (approx 13 weeks)
             // Simplified: Just show 3 months
@@ -507,7 +532,7 @@ function DashboardContent() {
                 const d = new Date(start.getFullYear(), startMonth + i, 1);
                 return d.toLocaleString('default', { month: 'short' });
             });
-            filteredExpenses.forEach(e => {
+            mySpend.forEach(e => {
                 const monthIndex = e.date.getMonth() - startMonth;
                 if (monthIndex >= 0 && monthIndex < 3) data[monthIndex] += e.amount;
             });
@@ -515,13 +540,13 @@ function DashboardContent() {
             // Monthly (Jan-Dec)
             data = new Array(12).fill(0);
             labels = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
-            filteredExpenses.forEach(e => data[e.date.getMonth()] += e.amount);
+            mySpend.forEach(e => data[e.date.getMonth()] += e.amount);
         } else if (activePeriod === "ALL") {
             // Yearly (last 5 years?)
             const currentYear = new Date().getFullYear();
             data = new Array(5).fill(0);
             labels = Array.from({ length: 5 }, (_, i) => (currentYear - 4 + i).toString());
-            filteredExpenses.forEach(e => {
+            mySpend.forEach(e => {
                 const yearIndex = e.date.getFullYear() - (currentYear - 4);
                 if (yearIndex >= 0 && yearIndex < 5) data[yearIndex] += e.amount;
             });
@@ -638,6 +663,7 @@ function DashboardContent() {
                     />
                 ) : activeTab === "portfolio" ? (
                     <AnalyticsScreen
+                        me={me}
                         expenses={expenses}
                         incomes={incomes}
                         friends={friends.map(f => ({ id: f.phone, name: f.name }))}
@@ -783,7 +809,7 @@ function DashboardContent() {
                                 <BarChartCard
                                     title="Spending over time"
                                     isCurrency
-                                    headline={filteredExpenses.length > 0 ? `₹${formatInr(avgPerExpense)}` : "—"}
+                                    headline={mySpend.length > 0 ? `₹${formatInr(avgPerExpense)}` : "—"}
                                     caption="Average per transaction"
                                     data={amountChartData.data}
                                     labels={amountChartData.labels}
