@@ -29,58 +29,67 @@ export const onFriendExpenseMirrored = onDocumentCreated(
         const data = snap.data();
 
         // Only trigger if this expense was Mirrored (created by someone else)
-        const creator = String(data.mirroredFrom || "").trim();
-        if (!creator || creator === friendPhone) return;
-        // Restored historical copies are not news; don't ping for them.
+        const fromPhone = typeof data.mirroredFrom === "string" ? data.mirroredFrom.trim() : "";
+        if (!fromPhone || fromPhone === friendPhone) return;
+        // Restored historical copies (data repair) are not news.
         if (data.copyRepair) return;
 
-        // The name THIS user saved for the creator, else the creator's profile name.
-        // (It used to read a `createdBy` field nobody writes: "New Expense from undefined".)
-        const [contactDoc, creatorDoc, friendDoc] = await Promise.all([
-            db.collection("users").doc(friendPhone).collection("friends").doc(creator).get(),
-            db.collection("users").doc(creator).get(),
-            db.collection("users").doc(friendPhone).get(),
-        ]);
-        const creatorName =
-            String(contactDoc.data()?.name || creatorDoc.data()?.name || "").trim() || "A friend";
+        // Recipient: token lives on users/{phone} (the app saves it there).
+        const friendDoc = await db.collection("users").doc(friendPhone).get();
         const token = friendDoc.data()?.fcmToken;
         if (!token) return;
 
-        const amount = Number(data.amount) || 0;
-        const note = String(data.note || data.label || "an expense").trim();
-        const payer = String(data.payerId || "").trim();
-        const type = String(data.type || "").toLowerCase();
-        const label = String(data.label || "").toLowerCase();
-        const friendIds: string[] = Array.isArray(data.friendIds) ? data.friendIds : [];
-        const isSettlement = type.includes("settle") || label.includes("settle") ||
-            (data.isBill === true && friendIds.length === 1);
-        const rupees = (v: number) => `₹${Number.isInteger(v) ? v : v.toFixed(2)}`;
+        // Respect the recipient's notification settings.
+        const prefsDoc = await db.doc(`users/${friendPhone}/prefs/notifications`).get();
+        if (prefsDoc.exists && prefsDoc.get("push_enabled") === false) return;
 
-        // This user's share, same rule as the app (ledger_math.myShareOf).
+        // Sender's display name (previously used `createdBy`, which the app
+        // never sets, so the title read "New Expense from undefined").
+        const [contactDoc, fromDoc] = await Promise.all([
+            db.collection("users").doc(friendPhone).collection("friends").doc(fromPhone).get(),
+            db.collection("users").doc(fromPhone).get(),
+        ]);
+        const fromName = String(contactDoc.get("name") || fromDoc.get("name") || "").trim() || "A friend";
+
+        const total = Number(data.amount || 0);
+        const rupees = (v: number) => `₹${Math.round(v).toLocaleString("en-IN")}`;
+        const label = String(data.title || data.label || data.note || "").trim();
+        const type = String(data.type || "").toLowerCase();
+        const friendIds: string[] = Array.isArray(data.friendIds) ? data.friendIds : [];
+        const isSettlement = type.includes("settle") ||
+            String(data.label || "").toLowerCase().includes("settle") ||
+            (data.isBill === true && friendIds.length === 1);
+        const payer = String(data.payerId || "").trim();
+
+        // The recipient's own share, same rule as the app (ledger_math.myShareOf).
         const splits = data.customSplits as Record<string, number> | undefined;
-        let share: number;
+        // ...and the sender's share (what the sender owes when the recipient paid).
+        let share = 0;
+        let fromShare = 0;
         if (splits && Object.keys(splits).length > 0) {
             share = Number(splits[friendPhone] || 0);
+            fromShare = Number(splits[fromPhone] || 0);
         } else {
             const people = new Set<string>([payer, ...friendIds].filter(Boolean));
             if (payer && payer !== friendPhone && people.size === 1) people.add(friendPhone);
-            share = people.has(friendPhone) && people.size > 0 ? amount / people.size : 0;
+            if (people.has(friendPhone)) share = total / people.size;
+            if (people.has(fromPhone)) fromShare = total / people.size;
         }
 
         let title: string;
         let body: string;
         if (isSettlement) {
-            title = `💸 ${creatorName} recorded a payment`;
+            title = `${fromName} recorded a settlement`;
             body = payer === friendPhone
-                ? `You paid ${creatorName} ${rupees(amount)}.`
-                : `${creatorName} paid you ${rupees(amount)}.`;
+                ? `You paid ${fromName} ${rupees(total)}. Tap to see your balance.`
+                : `${fromName} paid you ${rupees(total)}. Tap to see your balance.`;
         } else if (payer === friendPhone) {
-            const theirs = Math.max(0, amount - share);
-            title = `🧾 ${creatorName} added "${note}"`;
-            body = `You paid ${rupees(amount)} · ${creatorName} owes you ${rupees(Math.round(theirs * 100) / 100)}.`;
+            // A friend logged something THIS user paid for: they are owed.
+            title = `${fromName} added a shared expense`;
+            body = `${label ? `"${label}" · ` : ""}you paid ${rupees(total)}; ${fromName} owes you ${rupees(fromShare)}.`;
         } else {
-            title = `🧾 ${creatorName} added "${note}"`;
-            body = `Your share: ${rupees(Math.round(share * 100) / 100)}.`;
+            title = `${fromName} added a shared expense`;
+            body = `${label ? `"${label}" · ` : ""}your share ${rupees(share)}. Tap to see what you owe.`;
         }
 
         try {
@@ -88,17 +97,18 @@ export const onFriendExpenseMirrored = onDocumentCreated(
                 token: token,
                 notification: { title, body },
                 android: {
+                    priority: "high",
                     notification: {
-                        channelId: "fiinny_social",
+                        // Must be a channel the app creates (fiinny_social never existed).
+                        channelId: "fiinny_default",
                         tag: `friend_expense_${event.params.expenseId}`,
-                        clickAction: "FLUTTER_NOTIFICATION_CLICK"
-                    }
+                    },
                 },
                 data: {
-                    type: "friend_expense",
+                    type: isSettlement ? "friend_settlement" : "friend_expense",
                     expenseId: event.params.expenseId,
-                    deeplink: "app://friends", // Open Friend tab to settle
-                }
+                    deeplink: "app://friends", // Opens the Friends screen
+                },
             });
             logger.info(`Sent friend mirror notif (…${friendPhone.slice(-4)})`);
         } catch (e) {
