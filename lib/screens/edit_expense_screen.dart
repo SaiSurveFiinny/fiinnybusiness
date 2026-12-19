@@ -484,7 +484,26 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
 
       final groupId =
           (_selectedGroupId ?? '').isNotEmpty ? _selectedGroupId : null;
-      final friendIds = groupId != null ? <String>[] : normalizedFriends;
+      // friendIds = everyone on the expense except the payer.
+      // - Group expense in the same group: keep its members (this used to be
+      //   [], which wiped the split and deleted every member's copy).
+      // - Otherwise: me + selected friends, minus the payer (so "they paid"
+      //   keeps me in the split instead of listing only the payer).
+      final payer = _selectedPayerPhone ?? widget.userPhone;
+      final List<String> friendIds;
+      if (groupId != null && groupId == widget.expense.groupId) {
+        friendIds = widget.expense.friendIds
+            .where((p) => p.trim().isNotEmpty && p != payer)
+            .toSet()
+            .toList();
+        if (payer != widget.userPhone && !friendIds.contains(widget.userPhone)) {
+          friendIds.add(widget.userPhone);
+        }
+      } else {
+        friendIds = <String>{widget.userPhone, ...normalizedFriends}
+            .where((p) => p != payer)
+            .toList();
+      }
 
       // Preserve settled status if valid
       final settledFriends = groupId != null

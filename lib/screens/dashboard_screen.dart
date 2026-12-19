@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
 import '../models/expense_item.dart';
+import '../group/ledger_math.dart' show myShareOf;
 import '../models/income_item.dart';
 import '../models/goal_model.dart';
 import '../models/insight_model.dart';
@@ -1014,6 +1015,12 @@ class _DashboardScreenState extends State<DashboardScreen>
     });
   }
 
+  /// What an expense really cost ME: my share of a split, 0 for a
+  /// settlement. Spending totals and bars use this, so friends' shares
+  /// and settle-ups no longer inflate "what I spent" (bank-card views
+  /// still see the full card amount).
+  double _myShare(ExpenseItem e) => myShareOf(e, widget.userPhone);
+
   // 1️⃣ --- Filtering Helpers ---
   List<ExpenseItem> _filteredExpensesForPeriod(String period) {
     final range = _periodRange(period);
@@ -1044,7 +1051,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   // --- Limit helpers (SPENDING only) ---
   double get periodSpendOnly {
     return _filteredExpensesForPeriod(txPeriod)
-        .fold(0.0, (a, b) => a + b.amount);
+        .fold(0.0, (a, b) => a + _myShare(b));
   }
 
   void _resetLimitWarnings() {
@@ -1111,7 +1118,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       // 24h bar
       bars = List<double>.filled(24, 0.0);
       for (var e in expenses) {
-        bars[e.date.hour] += e.amount;
+        bars[e.date.hour] += _myShare(e);
       }
       for (var i in incomes) {
         bars[i.date.hour] += i.amount;
@@ -1120,7 +1127,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       // 7 days, Mon-Sun
       bars = List<double>.filled(7, 0.0);
       for (var e in expenses) {
-        bars[e.date.weekday - 1] += e.amount;
+        bars[e.date.weekday - 1] += _myShare(e);
       }
       for (var i in incomes) {
         bars[i.date.weekday - 1] += i.amount;
@@ -1130,7 +1137,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       final days = DateTime(now.year, now.month + 1, 0).day;
       bars = List<double>.filled(days, 0.0);
       for (var e in expenses) {
-        bars[e.date.day - 1] += e.amount;
+        bars[e.date.day - 1] += _myShare(e);
       }
       for (var i in incomes) {
         bars[i.date.day - 1] += i.amount;
@@ -1139,7 +1146,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       // 12 months
       bars = List<double>.filled(12, 0.0);
       for (var e in expenses) {
-        bars[e.date.month - 1] += e.amount;
+        bars[e.date.month - 1] += _myShare(e);
       }
       for (var i in incomes) {
         bars[i.date.month - 1] += i.amount;
@@ -1150,9 +1157,9 @@ class _DashboardScreenState extends State<DashboardScreen>
       final yesterday = now.subtract(const Duration(days: 1));
       for (var e in expenses) {
         if (_isSameDay(e.date, now)) {
-          bars[1] += e.amount;
+          bars[1] += _myShare(e);
         } else if (_isSameDay(e.date, yesterday)) {
-          bars[0] += e.amount;
+          bars[0] += _myShare(e);
         }
       }
       for (var i in incomes) {
@@ -1168,7 +1175,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       for (var d = 0; d < 5; d++) {
         final targetDay = now.subtract(Duration(days: 4 - d));
         for (var e in expenses) {
-          if (_isSameDay(e.date, targetDay)) bars[d] += e.amount;
+          if (_isSameDay(e.date, targetDay)) bars[d] += _myShare(e);
         }
         for (var i in incomes) {
           if (_isSameDay(i.date, targetDay)) bars[d] += i.amount;
@@ -1198,7 +1205,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           for (var e in expenses) {
             final idx = (e.date.year - minDate.year) * 12 +
                 (e.date.month - minDate.month);
-            bars[idx] += e.amount;
+            bars[idx] += _myShare(e);
           }
           for (var i in incomes) {
             final idx = (i.date.year - minDate.year) * 12 +
@@ -1335,7 +1342,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   // 4️⃣ --- Get Total For Current Period ---
   double get periodTotalAmount {
     final exp =
-        _filteredExpensesForPeriod(txPeriod).fold(0.0, (a, b) => a + b.amount);
+        _filteredExpensesForPeriod(txPeriod).fold(0.0, (a, b) => a + _myShare(b));
     final inc =
         _filteredIncomesForPeriod(txPeriod).fold(0.0, (a, b) => a + b.amount);
     return exp + inc;
@@ -1380,7 +1387,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           .fold(0.0, (a, b) => a + b.amount);
       final newTotalExpense = expenses
           .where((t) => t.date.month == now.month && t.date.year == now.year)
-          .fold(0.0, (a, b) => a + b.amount);
+          .fold(0.0, (a, b) => a + myShareOf(b, widget.userPhone));
       final newSavings = newTotalIncome - newTotalExpense;
 
       final userData = await FiinnyBrainService.createFromLiveData(
@@ -2621,7 +2628,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       credit =
           _filteredIncomesForPeriod(period).fold(0.0, (a, b) => a + b.amount);
       debit =
-          _filteredExpensesForPeriod(period).fold(0.0, (a, b) => a + b.amount);
+          _filteredExpensesForPeriod(period).fold(0.0, (a, b) => a + _myShare(b));
     }
 
     final summary = {"credit": credit, "debit": debit, "net": credit - debit};
