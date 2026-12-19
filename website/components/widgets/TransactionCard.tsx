@@ -1,5 +1,6 @@
 import { ExpenseItem, IncomeItem } from "@/lib/firestore";
-import { getAmountView, getInstrumentLabel, getTxTitle } from "@/lib/txDisplay";
+import { formatInr, getAmountView, getInstrumentLabel, getTxTitle } from "@/lib/txDisplay";
+import { isSharedTx, looksLikeSettlement, myShareOf } from "@/lib/splitMath";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
 import {
@@ -18,6 +19,8 @@ interface TransactionCardProps {
     onDelete: (id: string, type: "expense" | "income") => void;
     onEdit: (tx: ExpenseItem | IncomeItem) => void;
     onSplit?: (tx: ExpenseItem | IncomeItem) => void;
+    /** Signed-in user's ledger id; when set, split rows show "your share". */
+    me?: string;
 }
 
 export default function TransactionCard({
@@ -27,7 +30,8 @@ export default function TransactionCard({
     onDelete,
     onEdit,
     onSplit,
-    onViewDetails
+    onViewDetails,
+    me
 }: TransactionCardProps & { onViewDetails?: (tx: ExpenseItem | IncomeItem) => void }) {
     // Standardized check: use tagged 'kind' property
     const isIncome = (tx as any).kind === 'income';
@@ -35,6 +39,15 @@ export default function TransactionCard({
     const title = getTxTitle({ ...tx, kind: isIncome ? 'income' : 'expense' });
     const instrumentLabel = getInstrumentLabel(tx);
     const amountView = getAmountView(tx, isIncome ? "+" : "-");
+    // Shared expense: the row keeps its full amount; this says what part is mine.
+    const splitNote = (() => {
+        if (isIncome || !me) return null;
+        const e = tx as ExpenseItem;
+        if (looksLikeSettlement(e)) return "Settlement · not spending";
+        if (!isSharedTx(e)) return null;
+        const share = myShareOf(e, me);
+        return share > 0 ? `Your share ₹${formatInr(share)}` : "Not your spending";
+    })();
 
     const getIcon = () => {
         if (isIncome) {
@@ -124,6 +137,12 @@ export default function TransactionCard({
                             }
                             return null;
                         })()}
+
+                        {splitNote && (
+                            <span className="inline-flex items-center px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full text-xs font-medium">
+                                {splitNote}
+                            </span>
+                        )}
 
                         {/* Time */}
                         <span className="text-xs text-slate-500">

@@ -32,6 +32,7 @@ import SubcategoryModal from "@/components/dashboard/analytics/SubcategoryModal"
 import AnalyticsTransactionList from "@/components/dashboard/analytics/AnalyticsTransactionList";
 import MonthlyTrend from "@/components/dashboard/analytics/MonthlyTrend";
 import SpendsByCategory from "@/components/dashboard/analytics/SpendsByCategory";
+import { myShareOf, withMyShare } from "@/lib/splitMath";
 
 export default function AnalyticsPage() {
     const { user, loading } = useAuth();
@@ -39,6 +40,7 @@ export default function AnalyticsPage() {
 
     // Data
     const [transactions, setTransactions] = useState<(ExpenseItem | IncomeItem)[]>([]);
+    const [expenseRefs, setExpenseRefs] = useState<Set<ExpenseItem | IncomeItem>>(new Set());
     const [friends, setFriends] = useState<{ id: string; name: string }[]>([]);
     const [groups, setGroups] = useState<{ id: string; name: string }[]>([]);
     const [isLoadingData, setIsLoadingData] = useState(true);
@@ -97,6 +99,7 @@ export default function AnalyticsPage() {
             );
 
             setTransactions(all);
+            setExpenseRefs(new Set(expenses));
             setFriends(friendsList.map(f => ({ id: f.phone, name: f.name })));
             setGroups(groupsList.map(g => ({ id: g.id, name: g.name })));
         } catch (error) {
@@ -209,6 +212,15 @@ export default function AnalyticsPage() {
         return result;
     }, [transactions, filters, searchQuery]);
 
+    // Expenses count only my share (friends' split copies, settlements = 0);
+    // incomes count in full. See lib/splitMath.ts.
+    const me = user?.phoneNumber || "";
+    const valueOf = useMemo(
+        () => (tx: ExpenseItem | IncomeItem) =>
+            me && expenseRefs.has(tx) ? myShareOf(tx as ExpenseItem, me) : tx.amount,
+        [expenseRefs, me],
+    );
+
     // Aggregations
     const aggregations = useMemo(() => {
         // 1. Spend Trend
@@ -223,7 +235,7 @@ export default function AnalyticsPage() {
             trendData.push(...interval.map(date => {
                 const amount = filteredData
                     .filter(tx => isSameDay(tx.date, date))
-                    .reduce((sum, tx) => sum + tx.amount, 0);
+                    .reduce((sum, tx) => sum + valueOf(tx), 0);
                 return {
                     date: format(date, "MMM d"),
                     amount
@@ -234,8 +246,10 @@ export default function AnalyticsPage() {
         // 2. Category Breakdown
         const categoryMap = new Map<string, number>();
         filteredData.forEach(tx => {
+            const value = valueOf(tx);
+            if (!value) return; // settlements and splits I'm not on
             const cat = tx.category || "Uncategorized";
-            categoryMap.set(cat, (categoryMap.get(cat) || 0) + tx.amount);
+            categoryMap.set(cat, (categoryMap.get(cat) || 0) + value);
         });
 
         const categoryColors = [
@@ -254,13 +268,15 @@ export default function AnalyticsPage() {
         // 3. Top Merchants
         const merchantMap = new Map<string, { amount: number; count: number }>();
         filteredData.forEach(tx => {
+            const value = valueOf(tx);
+            if (!value) return;
             // Skip email-footer junk ("BLOCK UPI", "CALL US") picked up as a counterparty.
             const merchant = isValidCounterparty(tx.counterparty)
                 ? (tx.counterparty as string)
                 : (extractPayeeFromNote(tx.note) || "Unknown");
             const current = merchantMap.get(merchant) || { amount: 0, count: 0 };
             merchantMap.set(merchant, {
-                amount: current.amount + tx.amount,
+                amount: current.amount + value,
                 count: current.count + 1
             });
         });
@@ -290,7 +306,7 @@ export default function AnalyticsPage() {
                     const isExpense = !('type' in tx && (tx as IncomeItem).type === 'Income');
                     return isExpense && tx.date >= monthStart && tx.date <= monthEnd;
                 })
-                .reduce((sum, tx) => sum + tx.amount, 0);
+                .reduce((sum, tx) => sum + valueOf(tx), 0);
 
             monthlyTrendData.push({
                 month: format(monthDate, 'MMM'),
@@ -306,7 +322,7 @@ export default function AnalyticsPage() {
             uniqueCards,
             monthlyTrendData
         };
-    }, [filteredData, transactions]);
+    }, [filteredData, transactions, valueOf]);
 
     // Sankey Data (Respects Period, ignores Type filter to show full flow)
     const sankeyData = useMemo(() => {
@@ -355,9 +371,11 @@ export default function AnalyticsPage() {
     const expenses = filteredData.filter(tx => !('type' in tx && (tx as IncomeItem).type === 'Income')) as ExpenseItem[];
     const incomes = filteredData.filter(tx => 'type' in tx && (tx as IncomeItem).type === 'Income') as IncomeItem[];
 
+    const spendRows = me ? withMyShare(expenses, me) : expenses;
+
     // Handle category click to open subcategory modal
     const handleCategoryClick = (category: string, amount: number) => {
-        const categoryExpenses = expenses.filter(e => e.category === category);
+        const categoryExpenses = spendRows.filter(e => (e.category || "Uncategorized") === category);
         const now = new Date();
         const dateRange = `${format(startOfMonth(now), 'MMM d')} - ${format(endOfMonth(now), 'MMM d, yyyy')}`;
 
@@ -435,7 +453,7 @@ export default function AnalyticsPage() {
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                                 <MonthlyTrend data={aggregations.monthlyTrendData} />
                                 <SpendsByCategory
-                                    expenses={expenses}
+                                    expenses={spendRows}
                                     onCategoryClick={handleCategoryClick}
                                 />
                             </div>
