@@ -34,7 +34,7 @@ export default function HeroSection() {
                 <p className="text-xl md:text-2xl text-slate-500 max-w-2xl mx-auto font-medium leading-relaxed">
                     We engineered a fortress.<br className="hidden md:block" />
                     <span className="text-slate-800 font-semibold block mt-1 text-lg md:text-xl">
-                        (Your data never leaves your phone. Ever.)
+                        (Encrypted in transit and at rest. Never sold. Ever.)
                     </span>
                 </p>
             </motion.div>

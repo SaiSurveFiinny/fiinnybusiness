@@ -25,6 +25,7 @@ import SubcategoryModal from "../dashboard/analytics/SubcategoryModal";
 import AnalyticsTransactionList from "../dashboard/analytics/AnalyticsTransactionList";
 import MonthlyTrend from "../dashboard/analytics/MonthlyTrend";
 import SpendsByCategory from "../dashboard/analytics/SpendsByCategory";
+import { myShareOf, withMyShare } from "@/lib/splitMath";
 
 interface AnalyticsScreenProps {
     expenses: ExpenseItem[];
@@ -32,6 +33,8 @@ interface AnalyticsScreenProps {
     friends: { id: string; name: string }[];
     groups: { id: string; name: string }[];
     isLoading?: boolean;
+    /** Signed-in user's ledger id: expense totals then count only their share of splits. */
+    me?: string;
 }
 
 export default function AnalyticsScreen({
@@ -39,7 +42,8 @@ export default function AnalyticsScreen({
     incomes,
     friends,
     groups,
-    isLoading = false
+    isLoading = false,
+    me
 }: AnalyticsScreenProps) {
     // Filters
     const [searchQuery, setSearchQuery] = useState("");
@@ -181,6 +185,21 @@ export default function AnalyticsScreen({
         return result;
     }, [transactions, filters, searchQuery]);
 
+    // Money each row adds to the charts: for expenses only my share (friends'
+    // split copies count my part, settlements count nothing); incomes in full.
+    const expenseSet = useMemo(() => new Set<ExpenseItem | IncomeItem>(expenses), [expenses]);
+    const valueOf = useMemo(
+        () => (tx: ExpenseItem | IncomeItem) =>
+            me && expenseSet.has(tx) ? myShareOf(tx as ExpenseItem, me) : tx.amount,
+        [expenseSet, me],
+    );
+
+    // Expense rows in view, with amount = my share, for the category drill-downs.
+    const spendRows = useMemo(() => {
+        const rows = filteredData.filter(tx => expenseSet.has(tx)) as ExpenseItem[];
+        return me ? withMyShare(rows, me) : rows;
+    }, [filteredData, expenseSet, me]);
+
     // Aggregations
     const aggregations = useMemo(() => {
         // 1. Spend Trend
@@ -195,7 +214,7 @@ export default function AnalyticsScreen({
             trendData.push(...interval.map(date => {
                 const amount = filteredData
                     .filter(tx => isSameDay(tx.date, date))
-                    .reduce((sum, tx) => sum + tx.amount, 0);
+                    .reduce((sum, tx) => sum + valueOf(tx), 0);
                 return {
                     date: format(date, "MMM d"),
                     amount
@@ -206,8 +225,10 @@ export default function AnalyticsScreen({
         // 2. Category Breakdown
         const categoryMap = new Map<string, number>();
         filteredData.forEach(tx => {
+            const value = valueOf(tx);
+            if (!value) return; // settlements and splits I'm not on
             const cat = tx.category || "Uncategorized";
-            categoryMap.set(cat, (categoryMap.get(cat) || 0) + tx.amount);
+            categoryMap.set(cat, (categoryMap.get(cat) || 0) + value);
         });
 
         const categoryColors = [
@@ -226,10 +247,12 @@ export default function AnalyticsScreen({
         // 3. Top Merchants
         const merchantMap = new Map<string, { amount: number; count: number }>();
         filteredData.forEach(tx => {
+            const value = valueOf(tx);
+            if (!value) return;
             const merchant = tx.counterparty || "Unknown";
             const current = merchantMap.get(merchant) || { amount: 0, count: 0 };
             merchantMap.set(merchant, {
-                amount: current.amount + tx.amount,
+                amount: current.amount + value,
                 count: current.count + 1
             });
         });
@@ -259,7 +282,7 @@ export default function AnalyticsScreen({
                     const isExpense = !('type' in tx && (tx as IncomeItem).type === 'Income');
                     return isExpense && tx.date >= monthStart && tx.date <= monthEnd;
                 })
-                .reduce((sum, tx) => sum + tx.amount, 0);
+                .reduce((sum, tx) => sum + valueOf(tx), 0);
 
             monthlyTrendData.push({
                 month: format(monthDate, 'MMM'),
@@ -275,7 +298,7 @@ export default function AnalyticsScreen({
             uniqueCards,
             monthlyTrendData
         };
-    }, [filteredData, transactions]);
+    }, [filteredData, transactions, valueOf]);
 
     if (isLoading) {
         return (
@@ -405,12 +428,9 @@ export default function AnalyticsScreen({
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <MonthlyTrend data={aggregations.monthlyTrendData} />
                     <SpendsByCategory
-                        expenses={filteredData.filter(tx => !('type' in tx && (tx as IncomeItem).type === 'Income')) as ExpenseItem[]}
+                        expenses={spendRows}
                         onCategoryClick={(category, amount) => {
-                            const categoryExpenses = filteredData.filter(tx => {
-                                const isExpense = !('type' in tx && (tx as IncomeItem).type === 'Income');
-                                return isExpense && tx.category === category;
-                            }) as ExpenseItem[];
+                            const categoryExpenses = spendRows.filter(tx => (tx.category || "Uncategorized") === category);
                             const now = new Date();
                             const dateRange = `${format(startOfMonth(now), 'MMM d')} - ${format(endOfMonth(now), 'MMM d, yyyy')}`;
                             setSubcategoryModal({
@@ -433,10 +453,7 @@ export default function AnalyticsScreen({
                     <CategoryPieChart
                         data={aggregations.categoryData}
                         onCategoryClick={(category, amount) => {
-                            const categoryExpenses = filteredData.filter(tx => {
-                                const isExpense = !('type' in tx && (tx as IncomeItem).type === 'Income');
-                                return isExpense && tx.category === category;
-                            }) as ExpenseItem[];
+                            const categoryExpenses = spendRows.filter(tx => (tx.category || "Uncategorized") === category);
                             const now = new Date();
                             const dateRange = `${format(startOfMonth(now), 'MMM d')} - ${format(endOfMonth(now), 'MMM d, yyyy')}`;
                             setSubcategoryModal({

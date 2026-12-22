@@ -25,7 +25,6 @@ export default function FraudReporting() {
                                 <AlertTriangle size={24} />
                             </div>
                             <h3 className="text-rose-700 font-bold text-lg">Emergency Zone</h3>
-                            <p className="text-xs text-rose-500 mt-2 font-medium">Avg Response: &lt; 24 Hrs</p>
                         </div>
 
                         <div className="p-8 md:p-10 w-full md:w-2/3">
@@ -33,11 +32,11 @@ export default function FraudReporting() {
                                 Lost your phone? Spotted a scam?
                             </h4>
                             <p className="text-slate-600 mb-6 text-sm">
-                                Don't panic. Follow these steps to secure your Fiinny account instantly:
+                                Don't panic. Follow these steps to secure your Fiinny account:
                             </p>
 
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-                                <Step number="1" text="Lock App" icon={Lock} />
+                                <Step number="1" text="Lock Phone" icon={Lock} />
                                 <Step number="2" text="Revoke Access" icon={Shield} />
                                 <Step number="3" text="Wipe Data" icon={Trash2} />
                                 <Step number="4" text="Contact Us" icon={Phone} />
@@ -46,7 +45,7 @@ export default function FraudReporting() {
                             <div className="flex flex-col sm:flex-row gap-4">
                                 <a href="/contact?urgent=true" className="flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-6 py-3 rounded-xl font-semibold transition-all shadow-lg shadow-rose-600/20 active:scale-95 w-full sm:w-auto">
                                     <Lock size={18} />
-                                    Lock Account Instantly
+                                    Report a Problem
                                 </a>
                                 <a href="mailto:support@fiinny.com" className="flex items-center justify-center gap-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-6 py-3 rounded-xl font-semibold transition-all w-full sm:w-auto">
                                     Contact Security Team
@@ -59,13 +58,12 @@ export default function FraudReporting() {
 
                 <div className="mt-12 text-center border-t border-slate-200 pt-8">
                     <h5 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-4">
-                        Regulatory Compliance
+                        Data Protection
                     </h5>
                     <div className="flex flex-wrap justify-center gap-x-8 gap-y-2 text-sm text-slate-500">
-                        <span>ISO 27001 Aligned</span>
-                        <span>DPDP Act 2023 Compliant</span>
-                        <span>GDPR Ready</span>
-                        <span>AES-256 Standard</span>
+                        <span>AES-256 at rest</span>
+                        <span>TLS in transit</span>
+                        <span>Never sold</span>
                     </div>
                 </div>
 

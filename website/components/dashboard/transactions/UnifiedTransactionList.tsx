@@ -16,6 +16,7 @@ import {
     Edit2
 } from "lucide-react";
 import TransactionCard from "@/components/widgets/TransactionCard";
+import { myShareOf } from "@/lib/splitMath";
 
 interface UnifiedTransactionListProps {
     transactions: (ExpenseItem | IncomeItem)[];
@@ -26,6 +27,8 @@ interface UnifiedTransactionListProps {
     onSplit?: (tx: ExpenseItem | IncomeItem) => void;
     onViewDetails?: (tx: ExpenseItem | IncomeItem) => void;
     groupBy: "none" | "day" | "week" | "month" | "category";
+    /** Signed-in user's ledger id: day totals count only their share of splits, and split rows show it. */
+    me?: string;
 }
 
 export default function UnifiedTransactionList({
@@ -36,7 +39,8 @@ export default function UnifiedTransactionList({
     onEdit,
     onSplit,
     onViewDetails,
-    groupBy
+    groupBy,
+    me
 }: UnifiedTransactionListProps) {
 
     const getIcon = (tx: ExpenseItem | IncomeItem) => {
@@ -97,6 +101,7 @@ export default function UnifiedTransactionList({
                 onEdit={onEdit}
                 onSplit={onSplit}
                 onViewDetails={onViewDetails}
+                me={me}
             />
         );
     };
@@ -113,28 +118,31 @@ export default function UnifiedTransactionList({
                         className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden"
                     >
                         {/* Group Header */}
-                        {groupBy !== "none" && (
-                            <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 flex flex-col md:flex-row md:justify-between md:items-center gap-2">
-                                <h3 className="font-semibold text-slate-700 text-sm">{groupTitle}</h3>
-                                <div className="flex items-center gap-3 text-xs font-medium">
-                                    <span className="text-slate-500">
-                                        {groupTxs.length} txns
-                                    </span>
-                                    {(() => {
-                                        const inc = groupTxs.filter(t => t.type === 'Income' || t.type === 'Email Credit' || (t.type && t.type.toLowerCase().includes('credit')));
-                                        const exp = groupTxs.filter(t => !(t.type === 'Income' || t.type === 'Email Credit' || (t.type && t.type.toLowerCase().includes('credit'))));
-                                        const incSum = inc.reduce((sum, t) => sum + t.amount, 0);
-                                        const expSum = exp.reduce((sum, t) => sum + t.amount, 0);
-                                        return (
-                                            <>
-                                                {inc.length > 0 && <span className="text-green-600">+{inc.length} (₹{incSum.toLocaleString('en-IN')})</span>}
-                                                {exp.length > 0 && <span className="text-red-600">-{exp.length} (₹{expSum.toLocaleString('en-IN')})</span>}
-                                            </>
-                                        );
-                                    })()}
+                        {groupBy !== "none" && (() => {
+                            // Prefer the `kind` tag set when rows are loaded (which
+                            // collection they came from); fall back to the type text.
+                            const isIncome = (t: any) => t.kind
+                                ? t.kind === "income"
+                                : t.type === "Income" || (typeof t.type === "string" && t.type.toLowerCase().includes("credit"));
+                            const incSum = groupTxs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+                            const expSum = groupTxs.filter(t => !isIncome(t))
+                                .reduce((s, t) => s + (me ? myShareOf(t as ExpenseItem, me) : t.amount), 0);
+                            const today = format(new Date(), "EEEE, MMM d, yyyy");
+                            const yesterday = format(new Date(Date.now() - 86_400_000), "EEEE, MMM d, yyyy");
+                            const label = groupBy === "day"
+                                ? groupTitle === today ? "Today" : groupTitle === yesterday ? "Yesterday" : groupTitle.replace(/, \d{4}$/, (y) => (y.endsWith(String(new Date().getFullYear())) ? "" : y))
+                                : groupTitle;
+                            return (
+                                <div className="bg-slate-50/80 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-3">
+                                    <h3 className="font-bold text-slate-800 text-sm">{label}</h3>
+                                    <div className="flex items-center gap-3 text-xs font-semibold">
+                                        {expSum > 0 && <span className="text-slate-700">₹{expSum.toLocaleString("en-IN", { maximumFractionDigits: 0 })} spent</span>}
+                                        {incSum > 0 && <span className="text-emerald-600">+₹{incSum.toLocaleString("en-IN", { maximumFractionDigits: 0 })} in</span>}
+                                        <span className="text-slate-400 font-medium">{groupTxs.length} txn{groupTxs.length === 1 ? "" : "s"}</span>
+                                    </div>
                                 </div>
-                            </div>
-                        )}
+                            );
+                        })()}
 
                         {/* Transactions List */}
                         <div className="divide-y divide-slate-100">

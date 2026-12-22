@@ -3,7 +3,7 @@ import TrustPageContent from "./components/TrustPageContent";
 
 export const metadata = {
     title: 'Trust & Security | Fiinny',
-    description: 'Your financial data belongs to you. Fiinny uses on-device processing and bank-grade encryption to ensure your privacy is never compromised.',
+    description: 'Your financial data belongs to you. Fiinny encrypts it in transit and at rest, restricts access to your account, and never sells it.',
 };
 
 export default function TrustPage() {

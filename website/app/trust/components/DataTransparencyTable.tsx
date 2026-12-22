@@ -69,16 +69,16 @@ export default function DataTransparencyTable() {
                         icon={MessageSquare}
                         title="SMS Data"
                         reason="To automate expense tracking"
-                        access="Read LOCALLY for transaction alerts."
-                        noAccess="Personal texts, OTPs, or chats."
+                        access="Bank transaction alerts, read on your phone. The transaction and the alert text are saved to your Fiinny account."
+                        noAccess="Saving personal texts, OTP-only messages, or chats."
                         delay={0.1}
                     />
                     <DataRow
                         icon={User}
                         title="Contacts"
-                        reason="Not needed"
-                        access="Nothing. We don't ask for permission."
-                        noAccess="Your contact list, friends, family."
+                        reason="To add friends for bill splitting"
+                        access="Only if you allow it: the contacts you pick to add as friends. Names are matched on your phone."
+                        noAccess="Uploading your whole contact list."
                         delay={0.2}
                     />
                     <DataRow
@@ -86,15 +86,15 @@ export default function DataTransparencyTable() {
                         title="Web History"
                         reason="Not needed"
                         access="Nothing."
-                        noAccess="Browser history, cookies, trackers."
+                        noAccess="Your browser history."
                         delay={0.3}
                     />
                     <DataRow
                         icon={Smartphone}
                         title="Device Info"
-                        reason="Performance optimization"
-                        access="Basic device model name."
-                        noAccess="IMEI, Serial Number, or Hardware IDs."
+                        reason="Crash reports and ads in the free plan"
+                        access="Basic device details such as model and OS version, and the advertising ID used by Google ads."
+                        noAccess="IMEI, serial number, or other hardware IDs."
                         delay={0.4}
                     />
                 </div>

@@ -1,4 +1,6 @@
 import { ExpenseItem, IncomeItem } from "@/lib/firestore";
+import { formatInr, getAmountView, getInstrumentLabel, getTxTitle } from "@/lib/txDisplay";
+import { isSharedTx, looksLikeSettlement, myShareOf } from "@/lib/splitMath";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
 import {
@@ -17,6 +19,8 @@ interface TransactionCardProps {
     onDelete: (id: string, type: "expense" | "income") => void;
     onEdit: (tx: ExpenseItem | IncomeItem) => void;
     onSplit?: (tx: ExpenseItem | IncomeItem) => void;
+    /** Signed-in user's ledger id; when set, split rows show "your share". */
+    me?: string;
 }
 
 export default function TransactionCard({
@@ -26,10 +30,24 @@ export default function TransactionCard({
     onDelete,
     onEdit,
     onSplit,
-    onViewDetails
+    onViewDetails,
+    me
 }: TransactionCardProps & { onViewDetails?: (tx: ExpenseItem | IncomeItem) => void }) {
     // Standardized check: use tagged 'kind' property
     const isIncome = (tx as any).kind === 'income';
+    // Clean display strings; the raw note stays in the details view.
+    const title = getTxTitle({ ...tx, kind: isIncome ? 'income' : 'expense' });
+    const instrumentLabel = getInstrumentLabel(tx);
+    const amountView = getAmountView(tx, isIncome ? "+" : "-");
+    // Shared expense: the row keeps its full amount; this says what part is mine.
+    const splitNote = (() => {
+        if (isIncome || !me) return null;
+        const e = tx as ExpenseItem;
+        if (looksLikeSettlement(e)) return "Settlement · not spending";
+        if (!isSharedTx(e)) return null;
+        const share = myShareOf(e, me);
+        return share > 0 ? `Your share ₹${formatInr(share)}` : "Not your spending";
+    })();
 
     const getIcon = () => {
         if (isIncome) {
@@ -71,12 +89,19 @@ export default function TransactionCard({
             {/* Details */}
             <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-slate-900 truncate pr-2">
-                        {tx.title || tx.note || (isIncome ? "Income" : "Expense")}
+                    <h3 className="font-bold text-slate-900 truncate pr-2" title={title}>
+                        {title}
                     </h3>
-                    <span className={`font-bold whitespace-nowrap ${isIncome ? "text-green-600" : "text-slate-900"
-                        }`}>
-                        {isIncome ? "+" : "-"}₹{tx.amount.toLocaleString('en-IN')}
+                    <span className="flex items-baseline gap-1.5 whitespace-nowrap">
+                        {amountView.original && (
+                            <span className="text-xs font-medium text-slate-500">{amountView.original}</span>
+                        )}
+                        <span
+                            className={`font-bold ${isIncome ? "text-green-600" : "text-slate-900"}`}
+                            title={amountView.approx ? "Approximate rupee value, converted from the original currency" : undefined}
+                        >
+                            {amountView.text}
+                        </span>
                     </span>
                 </div>
 
@@ -113,17 +138,30 @@ export default function TransactionCard({
                             return null;
                         })()}
 
+                        {splitNote && (
+                            <span className="inline-flex items-center px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full text-xs font-medium">
+                                {splitNote}
+                            </span>
+                        )}
+
                         {/* Time */}
                         <span className="text-xs text-slate-500">
                             {format(tx.date, "h:mm a")}
                         </span>
 
-                        {/* Counterparty */}
-                        {tx.counterparty && (
+                        {/* Paid with (card / UPI / account) */}
+                        {instrumentLabel && (
                             <>
                                 <span className="text-xs text-slate-400">•</span>
-                                <span className="text-xs text-slate-500">{tx.counterparty}</span>
+                                <span className="text-xs text-slate-500">{instrumentLabel}</span>
                             </>
+                        )}
+
+                        {/* Foreign amount that was never converted to INR */}
+                        {amountView.foreignUnconverted && (
+                            <span className="inline-flex items-center px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full text-xs font-medium">
+                                Foreign currency txn
+                            </span>
                         )}
                     </div>
 

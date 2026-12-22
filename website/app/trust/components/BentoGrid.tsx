@@ -37,8 +37,8 @@ export default function BentoGrid() {
 
                 {/* Large Left Card - Local Intelligence */}
                 <BentoCard
-                    title="Smarter, Local Processing"
-                    description="Unlike others, we don't upload your raw SMS data to a cloud server. Our ML engine runs 100% on your phone's Neural Engine."
+                    title="SMS Read on Your Phone"
+                    description="Fiinny reads your bank alerts on your phone and works out the amount, merchant and category there. It then saves the transaction, with the alert text, to your Fiinny account so you can see it in the app and on the web."
                     icon={Cpu}
                     className="md:col-span-1 md:row-span-2 bg-gradient-to-b from-white to-slate-50 min-h-[500px]"
                     delay={0.1}
@@ -64,7 +64,7 @@ export default function BentoGrid() {
                         </svg>
                         <div className="absolute bottom-4 left-4 right-4 bg-white/90 backdrop-blur px-3 py-2 rounded-lg border border-teal-100 text-teal-700 text-[10px] font-mono shadow-sm flex justify-between items-center">
                             <span>STATUS</span>
-                            <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" /> ON DEVICE</span>
+                            <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" /> PARSED ON DEVICE</span>
                         </div>
                     </div>
                 </BentoCard>
@@ -72,7 +72,7 @@ export default function BentoGrid() {
                 {/* Top Middle - Encryption Vault */}
                 <BentoCard
                     title="The Vault Standard"
-                    description="Your database is encrypted with AES-256 at rest. Even if your phone is stolen and rooted, your financial history remains a jumbled mess of characters to anyone else."
+                    description="Your data is stored in your Fiinny account in Google Cloud (Firebase). It is encrypted with AES-256 at rest and TLS in transit, and security rules restrict access to your account."
                     icon={Lock}
                     className="md:col-span-2 md:row-span-1 min-h-[300px]"
                     delay={0.2}
@@ -91,8 +91,8 @@ export default function BentoGrid() {
 
                 {/* Bottom Left - Biometrics */}
                 <BentoCard
-                    title="Biological Key"
-                    description="FaceID & Fingerprint locked. Your biometrics are the only key we accept."
+                    title="Your Phone, Your Lock"
+                    description="Fiinny uses your phone's own screen lock. Keep a PIN, pattern, FaceID or fingerprint lock on your phone to keep the app private."
                     icon={Smartphone}
                     className="md:col-span-1 md:row-span-1"
                     delay={0.3}
@@ -101,7 +101,7 @@ export default function BentoGrid() {
                 {/* Bottom Right - Security Tips (Educational) */}
                 <BentoCard
                     title="Proactive Defense Tips"
-                    description="Stay ahead of scammers with live updates."
+                    description="Simple habits that keep scammers out."
                     icon={ShieldAlert}
                     className="md:col-span-1 md:row-span-1 bg-violet-50/50 border-violet-100"
                     delay={0.4}

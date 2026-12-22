@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'gmail_dtos.dart';
+import '../ingest_filters.dart' as filt;
 
 enum BankTier { major, other, unknown }
 
@@ -228,7 +229,7 @@ class GmailPureParser {
   }
 
   static bool hasCurrencyAmount(String s) => RegExp(
-        r'(?:₹|inr|rs\.?)\s*[0-9][\d,]*(?:\s*\.\s*\d{1,2})?',
+        r'(?:₹|\binr\b|\brs\.?|\b(?:' + _fxCodes + r')\b)\s*[0-9][\d,]*(?:\s*\.\s*\d{1,2})?',
         caseSensitive: false,
       ).hasMatch(s);
 
@@ -383,9 +384,27 @@ class GmailPureParser {
       'TO CANCEL',
       'HELP YOU',
       'ALWAYS OPEN TO HELP YOU',
+      // Footer / call-to-action text that bank emails put after "to"/"at"
+      'CONNECT WITH US',
+      'CLARIFICATION',
+      'ACCESS YOUR',
+      'VIEW YOUR',
+      'MONEY QUOTIENT',
+      'STATEMENT',
+      'CUSTOMER CARE',
+      'HELPLINE',
+      'NOT INITIATED',
+      'NOT DONE BY YOU',
+      'IF THIS',
+      'REPORT',
+      'KNOW MORE',
     ];
+    if (RegExp(r'\bOPTION\s*\d').hasMatch(upper)) return null;
+    // Check the raw candidate too: the noise cleaning above truncates at
+    // "UPI", which turned "BLOCK UPI" into "BLOCK" and slipped past this list.
+    final rawUpper = raw.toUpperCase();
     for (final phrase in skipPhrases) {
-      if (upper.contains(phrase)) {
+      if (upper.contains(phrase) || rawUpper.contains(phrase)) {
         return null;
       }
     }
@@ -640,13 +659,31 @@ class GmailPureParser {
       stmtEnd = parseLooseDate(pMatch.group(2) ?? '');
     }
 
-    if (totalDue == null && minDue == null) {
+    // Table layout used by e.g. Axis statements: the three headers come first,
+    // then the values — "Total Amount Due INR Minimum Amount Due (INR)
+    // Payment Due Date (DD-MM-YYYY) 46324.25 Dr 1191 Dr 01/01/2027".
+    var tTotal = totalDue;
+    var tMin = minDue;
+    if (tTotal == null && tMin == null) {
+      final table = RegExp(
+        r'total\s*(?:amt|amount)?\s*due.{0,40}?min(?:imum)?\s*(?:amt|amount)?\s*due.{0,60}?due\s*date[^0-9]{0,40}([0-9][\d,]*(?:\.\d{1,2})?)\s*(?:dr|cr)?\s+([0-9][\d,]*(?:\.\d{1,2})?)\s*(?:dr|cr)?\s+(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})',
+        caseSensitive: false,
+        dotAll: true,
+      ).firstMatch(text);
+      if (table != null) {
+        tTotal = double.tryParse(table.group(1)!.replaceAll(',', ''));
+        tMin = double.tryParse(table.group(2)!.replaceAll(',', ''));
+        dueDate ??= parseLooseDate(table.group(3)!);
+      }
+    }
+
+    if (tTotal == null && tMin == null) {
       return null;
     }
 
     return {
-      'totalDue': totalDue,
-      'minDue': minDue,
+      'totalDue': tTotal,
+      'minDue': tMin,
       'dueDate': dueDate?.toIso8601String(),
       'statementStart': stmtStart?.toIso8601String(),
       'statementEnd': stmtEnd?.toIso8601String(),
@@ -740,9 +777,51 @@ class GmailPureParser {
     return re.firstMatch(text)?.group(1);
   }
 
+  static const _fxCodes =
+      'USD|EUR|GBP|AED|SGD|JPY|AUD|CAD|CHF|HKD|THB|MYR|SAR|QAR|NZD|CNY';
+
+  /// Normalises ₹ / INR / Rs / Rs. to "INR"; FX codes are upper-cased.
+  static String _normCurrency(String raw) {
+    final r = raw.trim().toUpperCase().replaceAll('.', '');
+    if (r == '₹' || r == 'INR' || r == 'RS') return 'INR';
+    return r;
+  }
+
+  /// The amount a bank/gateway template states with an explicit label
+  /// ("Amount Debited: INR 100.00", "Transaction Amount: USD 17.7",
+  /// "Amount Paid ₹1,748"). Returns {'amount': double, 'currency': String}.
+  /// An explicit 0.00 is returned as 0 so callers can drop the message —
+  /// e.g. an AutoPay/mandate set-up mail stating "Transaction Amount: INR 0.00"
+  /// and "Max Limit: INR 35998.51" must not become a ₹35,998 expense.
+  static Map<String, dynamic>? explicitAmount(String text) {
+    final rx = RegExp(
+      r'(amount\s*(?:debited|credited|paid|refunded)|transaction\s*amount|txn\s*amount|total\s*(?:amount|paid)|amount\s*paid|grand\s*total|order\s*total|net\s*amount|final\s*amount)\s*[:\-]?\s*(?:of\s*)?(₹|INR|Rs\.?|' +
+          _fxCodes +
+          r')\s*\.?\s*([0-9][\d,]*(?:\s*\.\s*\d{1,2})?)',
+      caseSensitive: false,
+    );
+    final m = rx.firstMatch(text);
+    if (m == null) return null;
+    final v = double.tryParse(
+        (m.group(3) ?? '').replaceAll(',', '').replaceAll(RegExp(r'\s+'), ''));
+    if (v == null) return null;
+    return {'amount': v, 'currency': _normCurrency(m.group(2) ?? 'INR')};
+  }
+
+  /// Amounts right after these words are limits/caps, never the spend.
+  static final RegExp _limitCue = RegExp(
+    r'(limit|max(?:imum)?\s*(?:amt|amount)?|credit\s*line|lmt)\s*[:\-]?\s*$',
+    caseSensitive: false,
+  );
+
   static double? extractTxnAmount(String text, {String? direction}) {
     if (text.isEmpty) {
       return null;
+    }
+
+    final labeled = explicitAmount(text);
+    if (labeled != null && labeled['currency'] == 'INR') {
+      return labeled['amount'] as double;
     }
 
     final strongPatterns = <RegExp>[
@@ -805,6 +884,7 @@ class GmailPureParser {
           final lookbackStart = math.max(0, absoluteStart - 40);
           final lookback = text.substring(lookbackStart, absoluteStart);
           if (balanceCue.hasMatch(lookback)) continue;
+          if (_limitCue.hasMatch(lookback)) continue;
           final numStr = (m.group(1) ?? '')
               .replaceAll(',', '')
               .replaceAll(RegExp(r'\s+'), '');
@@ -831,6 +911,7 @@ class GmailPureParser {
         final lookbackStart = math.max(0, absoluteStart - 40);
         final lookback = text.substring(lookbackStart, absoluteStart);
         if (balanceCue.hasMatch(lookback)) continue;
+        if (_limitCue.hasMatch(lookback)) continue;
         final numStr = (m.group(1) ?? '')
             .replaceAll(',', '')
             .replaceAll(RegExp(r'\s+'), '');
@@ -880,8 +961,9 @@ class GmailPureParser {
           caseSensitive: false),
     ];
     for (final rx in rxs) {
-      final m = rx.firstMatch(text);
-      if (m != null) {
+      for (final m in rx.allMatches(text)) {
+        final lookback = text.substring(math.max(0, m.start - 40), m.start);
+        if (_limitCue.hasMatch(lookback)) continue;
         final numStr = (m.group(1) ?? '')
             .replaceAll(',', '')
             .replaceAll(RegExp(r'\s+'), '');
@@ -895,6 +977,24 @@ class GmailPureParser {
   }
 
   static Map<String, dynamic>? extractFx(String text) {
+    // Labeled form first: "Transaction Amount: USD 17.7", "Amount: EUR 1,204.50"
+    final labeled = explicitAmount(text);
+    if (labeled != null && labeled['currency'] != 'INR') {
+      final amt = labeled['amount'] as double;
+      if (amt > 0) return {'currency': labeled['currency'], 'amount': amt};
+    }
+    final generic = RegExp(
+      r'(?:spent|purchase|txn|transaction|charged|amount)\s*(?:of\s*)?[:\-]?\s*(' +
+          _fxCodes +
+          r')\s*([0-9][\d,]*(?:\.[0-9]+)?)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (generic != null) {
+      final amt = double.tryParse((generic.group(2) ?? '').replaceAll(',', ''));
+      if (amt != null && amt > 0) {
+        return {'currency': generic.group(1)!.toUpperCase(), 'amount': amt};
+      }
+    }
     final pats = <RegExp>[
       RegExp(
           r'(spent|purchase|txn|transaction|charged)\s+(usd|eur|gbp|aed|sgd|jpy|aud|cad)\s*([0-9]+(?:\.[0-9]+)?)',
@@ -938,22 +1038,51 @@ class GmailPureParser {
         lower.contains('payment of') && lower.contains('loan account')) {
       return 'debit';
     }
+    // 1) Explicit template labels are decisive ("Amount Credited: INR 88000").
+    //    Previously the generic word "transaction" in "summary of your
+    //    transaction: Amount Credited" made credits come out as debits.
+    final labelCredit =
+        RegExp(r'amount\s*credited\s*[:\-]').firstMatch(lower)?.start;
+    final labelDebit =
+        RegExp(r'amount\s*debited\s*[:\-]').firstMatch(lower)?.start;
+    if (labelCredit != null && labelDebit == null) return 'credit';
+    if (labelDebit != null && labelCredit == null) return 'debit';
+    if (labelCredit != null && labelDebit != null) {
+      return labelCredit < labelDebit ? 'credit' : 'debit';
+    }
+    // Completed refunds are money coming back.
+    if (RegExp(r'refund(?:ed)?\s*(?:of\s*\S+\s*)?(?:has\s*been\s*|is\s*)?(?:processed|credited|completed|successful)')
+        .hasMatch(lower)) {
+      return 'credit';
+    }
+    // Card-template words that are not about money coming in: "Total Credit
+    // Limit", "credit cards", "Credit/Debit Card number", "available credit".
     final cleaned = lower
-        .replaceAll(RegExp(r'\bcredit\s+card\b'), '')
-        .replaceAll(RegExp(r'\bdebit\s+card\b'), '');
-    final strongCredit = RegExp(
-            r'(has\s*been\s*credited|credited\s*(?:by|with)|amount\s*credited)',
+        .replaceAll(RegExp(r'\bcredit\s*/\s*debit\b'), '')
+        .replaceAll(RegExp(r'\bcredit\s+cards?\b'), '')
+        .replaceAll(RegExp(r'\bdebit\s+cards?\b'), '')
+        .replaceAll(RegExp(r'\b(?:total\s*|available\s*|avl\.?\s*)?credit\s*(?:limit|line|lmt)\b'), '')
+        .replaceAll(RegExp(r'\bavailable\s*credit\b'), '');
+    // 2) Strong verbs: if both kinds appear, the earliest one describes the
+    //    user's own account ("₹500 debited from your a/c … credited to VPA x").
+    final strongCreditM = RegExp(
+            r'(has\s*been\s*credited|credited\s*(?:to|by|with|in)|amount\s*credited|salary\s*credited)',
             caseSensitive: false)
-        .hasMatch(lower);
-    final strongDebit = RegExp(
-            r'(has\s*been\s*debited|debited|amount\s*debited)',
+        .firstMatch(lower); // same string as strongDebitM, so positions compare
+    final strongDebitM = RegExp(
+            r'(has\s*been\s*debited|debited|amount\s*debited|has\s*been\s*(?:charged|spent)|paid\s*successfully|payment\s*(?:is\s*|was\s*)?successful|card\s*transaction\s*:?\s*transaction\s*amount|\bspent\s*(?:on|at|via)\b|(?:inr|rs\.?|₹)\s*[\d,]+(?:\.\d+)?\s*spent|auto\s*pay[^.\n]{0,80}processed)',
             caseSensitive: false)
-        .hasMatch(lower);
+        .firstMatch(lower);
+    final strongCredit = strongCreditM != null;
+    final strongDebit = strongDebitM != null;
     if (strongCredit && !strongDebit) {
       return 'credit';
     }
     if (strongDebit && !strongCredit) {
       return 'debit';
+    }
+    if (strongCredit && strongDebit) {
+      return strongCreditM.start < strongDebitM.start ? 'credit' : 'debit';
     }
     final isDR = RegExp(r'\bdr\b').hasMatch(cleaned);
     final isCR = RegExp(r'\bcr\b').hasMatch(cleaned);
@@ -975,14 +1104,16 @@ class GmailPureParser {
     if ((credit || isCR) && !(debit || isDR)) {
       return 'credit';
     }
-    final dIdx =
-        RegExp(r'debit|spent|purchase|paid|payment|dr|auto[-\s]?debit|autopay|nach|mandate|transaction|txn',
-                    caseSensitive: false)
-                .firstMatch(cleaned)
-                ?.start ??
-            -1;
+    // Neutral words ("transaction", "txn", "payment") deliberately excluded:
+    // they appear in credit alerts too.
+    final dIdx = RegExp(
+                r'\bdebit|\bspent\b|\bpurchase|\bpaid\b|\bdr\b|auto[-\s]?debit|autopay|\bnach\b|mandate',
+                caseSensitive: false)
+            .firstMatch(cleaned)
+            ?.start ??
+        -1;
     final cIdx = RegExp(
-                r'credit(?!\s*card)|received|rcvd|deposit|salary|refund|cr',
+                r'\bcredit(?!\s*card)|\breceived\b|\brcvd\b|\bdeposit|\bsalary\b|\brefund|\bcr\b',
                 caseSensitive: false)
             .firstMatch(cleaned)
             ?.start ??
@@ -993,28 +1124,59 @@ class GmailPureParser {
     return null;
   }
 
+  /// Cuts text that bank templates put right after a merchant name
+  /// ("CHAI CHURI AXIS BANK CREDIT CARD NO. XX4777 DATE & TIME ...").
+  static String trimMerchantTail(String v) {
+    final cut = RegExp(
+      r'\s+(?:(?:AXIS|HDFC|ICICI|SBI|KOTAK|YES|IDFC|INDUSIND|FEDERAL|RBL|AU)\s+BANK\b|BANK\b|CREDIT\s+CARD\b|DEBIT\s+CARD\b|CARD\s+NO\b|DATE\b|ON\s+\d|AT\s+\d|AVAILABLE\b|AVL\b|REF\b|UPI\b|AUTOPAY\s+ID\b)',
+    ).firstMatch(v);
+    return (cut != null ? v.substring(0, cut.start) : v).trim();
+  }
+
+  /// Whole-word test on upper-case text. A bare indexOf made the brand "VI"
+  /// match SERVICE / VIEW / PROVIDED and "OLA" match COLA.
+  static int wordIndex(String upper, String word) {
+    final m = RegExp('(?<![A-Z0-9])${RegExp.escape(word)}(?![A-Z0-9])')
+        .firstMatch(upper);
+    return m?.start ?? -1;
+  }
+
+  /// Merchant/payee from explicit fields only (`Merchant Name: X`,
+  /// `UPI/P2M/<ref>/X`), which are far more reliable than free-text guesses.
+  static String? metaMerchant(String text) {
+    final t = text.toUpperCase();
+    final m1 = RegExp(r'MERCHANT\s*NAME\s*[:\-]?\s*([A-Z0-9&\.\-\*/ ]{2,60})')
+        .firstMatch(t);
+    if (m1 != null) {
+      // also drop trailing store/terminal codes: "UPWORK -972" → "UPWORK"
+      final raw = trimMerchantTail(m1.group(1)!.trim())
+          .replaceAll(RegExp(r'\s*[-*#]\s*\d+$'), '');
+      final c = cleanMerchantName(raw);
+      if (c != null) return c;
+    }
+    final mUpi = RegExp(r'\bUPI\/P2[AM]\/[^\/\s]+\/([^\/\n\r]+)').firstMatch(t);
+    if (mUpi != null) {
+      final raw = trimMerchantTail(mUpi.group(1)!.trim());
+      final c = cleanMerchantName(raw.split(RegExp(r'\s{2,}|\s+IF\s')).first);
+      if (c != null) return c;
+    }
+    return null;
+  }
+
   static String? guessMerchantSmart(String text) {
     final t = text.toUpperCase();
 
-    // 1) explicit "Merchant Name:"
-    final m1 = RegExp(r'MERCHANT\s*NAME\s*[:\-]\s*([A-Z0-9&\.\-\* ]{3,40})')
-            .firstMatch(t) ??
-        RegExp(r'MERCHANT\s*NAME[\s\r\n]*[:\-]?[\s\r\n]*([A-Z0-9&\.\-\* ]{3,40})')
-            .firstMatch(t);
-    if (m1 != null) {
-      final v = m1.group(1)!.trim();
-      if (v.isNotEmpty) {
-        return v;
-      }
-    }
+    // 1) explicit "Merchant Name:" / UPI payee
+    final meta = metaMerchant(text);
+    if (meta != null) return meta;
 
     // 2) “for <merchant>” after autopay/purchase/txn cues
     final m2 = RegExp(
             r'\b(AUTOPAY|AUTO[-\s]?DEBIT|TXN|TRANSACTION|PURCHASE|PAYMENT)\b[^A-Z0-9]{0,40}\bFOR\b\s*([A-Z0-9&\.\-\* ]{3,40})')
         .firstMatch(t);
     if (m2 != null) {
-      final v = m2.group(2)!.trim();
-      if (v.isNotEmpty) {
+      final v = cleanMerchantName(trimMerchantTail(m2.group(2)!.trim()));
+      if (v != null) {
         return v;
       }
     }
@@ -1055,7 +1217,7 @@ class GmailPureParser {
       'ZEPTO'
     ];
     for (final k in known) {
-      final idx = t.indexOf(k);
+      final idx = wordIndex(t, k);
       if (idx >= 0) {
         final windowStart = idx - 60 < 0 ? 0 : idx - 60;
         final windowEnd = idx + 60 > t.length ? t.length : idx + 60;
@@ -1069,11 +1231,14 @@ class GmailPureParser {
       }
     }
 
-    // 4) “at|to <merchant>”
-    final m3 = RegExp(r'\b(AT|TO)\b\s*([A-Z0-9&\.\-\* ]{3,40})').firstMatch(t);
-    if (m3 != null) {
-      final v = m3.group(2)!.trim();
-      if (v.isNotEmpty) {
+    // 4) “at|to <merchant>” — only if it survives the junk filter
+    // ("TO BLOCK UPI", "CONNECT WITH US ..." used to land here).
+    for (final m3 in RegExp(r'\b(AT|TO)\b\s*([A-Z0-9&\.\-\* ]{3,40})')
+        .allMatches(t)) {
+      final v = cleanMerchantName(trimMerchantTail(m3.group(2)!.trim()));
+      if (v != null &&
+          !RegExp(r'^(THE|MY|YOUR|ENDS|ENDING|AC|ACCOUNT|TXN|REF|RS|INR|USD|HOME|OFFICE|BLOCK|ANY)\b')
+              .hasMatch(v)) {
         return v;
       }
     }
@@ -1316,4 +1481,311 @@ class GmailPureParser {
     if (p.length > 80) p = '${p.substring(0, 80)}…';
     return p;
   }
+
+  // ── Transaction-vs-notice classification ──────────────────────────────────
+
+  /// Phrases that only appear when money actually moved (or a receipt for it).
+  /// Bank marketing mails mention ₹ amounts and "card"/"account" too, so the
+  /// old currency+verb gate let them through as expenses.
+  static bool hasStrongTxnPhrase(String text) => RegExp(
+        r'(amount\s*(?:debited|credited|paid|refunded)|(?:has\s*been|is|was)\s*(?:debited|credited|deducted|charged|spent|withdrawn)|debited\s*(?:from|for|with|by|to)|credited\s*(?:to|with|by|in(?:to)?)|transaction\s*amount|txn\s*amount|\bspent\s*(?:₹|inr|rs\.?|' +
+            _fxCodes +
+            r'|on|at)|(?:inr|rs\.?|₹)\s*[\d,]+(?:\.\d+)?\s*spent|(?:paid|sent)\s*(?:₹|inr|rs\.?)|you\s*(?:have\s*)?(?:paid|spent|sent|received)\b|payment\s*(?:is\s*|was\s*|has\s*been\s*)?(?:successful|received|completed|done)|paid\s*successfully|total\s*paid|order\s*total|grand\s*total|refund(?:ed)?\s*(?:of\s*\S+\s*)?(?:has\s*been\s*|is\s*)?(?:processed|credited|completed|successful)|\bwithdrawn\b|withdrawal\s*of|purchase\s*of|charged\s*(?:₹|inr|rs\.?)|towards\s*your\s*emi|emi\s*(?:of|for|paid|debited)|salary\s*credited|payment\s*summary|auto\s*pay[^.\n]{0,80}processed|(?:has\s*been|was)\s*processed\s*on\s*your|payment\s*status\s*[:\-]?\s*(?:confirmed|approved|success)|tax\s*invoice|invoice\s*(?:value|amount|total))',
+        caseSensitive: false,
+      ).hasMatch(text);
+
+  /// Why a message that mentions money is NOT a transaction, or null.
+  static String? nonTransactionalReason(String text) {
+    final t = text.toLowerCase();
+    // Statement / bill-generated notices: these create bill reminders, never
+    // expenses (the individual card spends are the expenses).
+    final strongStatement = RegExp(
+            r'(please\s*find\s*(?:enclosed|attached)\s*(?:your|the)?[^.\n]{0,60}statement|statement\s*(?:for|of)\s*[^.\n]{0,40}(?:is\s*ready|has\s*been\s*generated|is\s*attached)|statement\s*(?:generated|ready)|bill\s*(?:generated|ready))')
+        .hasMatch(t);
+    // Footer links ("view your e-statement") also appear in real alerts, so
+    // they only count when nothing in the mail says money moved.
+    final weakStatement =
+        RegExp(r'(e-?statement|access\s*your\s*statement)').hasMatch(t);
+    if (strongStatement || (weakStatement && !hasStrongTxnPhrase(text))) {
+      return 'statement_notice';
+    }
+    // Refund *initiated* is a promise; the money arrives later as a credit.
+    if (RegExp(r'refund\s*(?:has\s*been\s*|is\s*|was\s*)?initiated|initiated\s*(?:a\s*|the\s*)?refund|rrn\s*for\s*refund')
+            .hasMatch(t) &&
+        !RegExp(r'refund(?:ed)?\s*(?:has\s*been\s*|is\s*)?(?:processed|credited|completed)')
+            .hasMatch(t)) {
+      return 'refund_initiated';
+    }
+    // Declined card transactions — no money moved. ("failed" EMI/SI mails are
+    // kept: the writer turns those into critical alerts.)
+    if (RegExp(r'(?:has\s*been|was|is|got)\s*declined|transaction\s*declined')
+        .hasMatch(t)) {
+      return 'declined';
+    }
+    // Pre-debit notices ("upcoming autopay transaction", "will be debited").
+    if (RegExp(r'upcoming\s*(?:auto\s*pay|autopay|debit|emi|payment)|will\s*be\s*(?:debited|charged|deducted)')
+        .hasMatch(t)) {
+      return 'upcoming_debit';
+    }
+    // Mandate / AutoPay registration — no money moved.
+    if (RegExp(r'(mandate|autopay|auto\s*pay|e-?mandate|standing\s*instruction)[^.\n]{0,40}(registered|created|set\s*up|activated|registration)')
+        .hasMatch(t)) {
+      return 'mandate_setup';
+    }
+    // Marketing: several promo cues and no strong transaction phrase.
+    const promo = [
+      'click here', 'know more', 'money quotient', 'exclusive', 'offer',
+      'benefit', 'privilege', 'best seats', 'pre-approved', 'preapproved',
+      'apply now', 'upgrade', 'limited period', 'book now', 'earn up to',
+      'reward points', 'cashback up to', 'invite', 'webinar', 'unsubscribe',
+    ];
+    final hits = promo.where(t.contains).length;
+    if (hits >= 2 && !hasStrongTxnPhrase(text)) return 'marketing';
+    return null;
+  }
+
+  /// UPI person-to-person transfer (UPI/P2A/…), not a merchant purchase.
+  static bool isP2PTransfer(String text) =>
+      RegExp(r'\bUPI\/P2A\/', caseSensitive: false).hasMatch(text);
+
+  /// Loan EMI context. AutoPay alone (e.g. a software subscription) is not an
+  /// EMI and must not get the "Paid towards your EMI" note / loan category.
+  static bool isEmiCue(String text) => RegExp(
+        r'\b(EMI|NACH|LOAN\s*(?:A/?C|ACCOUNT|REPAYMENT|INSTAL+MENT))\b',
+        caseSensitive: false,
+      ).hasMatch(text);
+
+  /// Rough INR per unit, used only when a card alert states a foreign amount
+  /// and no INR amount. Stored with fx.inrEstimated=true so UIs show "≈".
+  /// Approximate reference values — replace with live rates when available.
+  static const Map<String, double> approxInrPerUnit = {
+    'USD': 88.0, 'EUR': 102.0, 'GBP': 117.0, 'AED': 24.0, 'SGD': 68.0,
+    'JPY': 0.58, 'AUD': 58.0, 'CAD': 63.0, 'CHF': 110.0, 'HKD': 11.3,
+    'THB': 2.7, 'MYR': 21.0, 'SAR': 23.5, 'QAR': 24.0, 'NZD': 51.0,
+    'CNY': 12.3,
+  };
+
+  static Set<String> _merchantTokens(String? m) {
+    if (m == null) return {};
+    const generic = {
+      'PRIVATE', 'PVT', 'LIMITED', 'LTD', 'INDIA', 'THE', 'AND', 'COM',
+      'MARKETPLACE', 'MARKE', 'TECHNOLOGIES', 'SERVICES', 'PAYMENTS',
+    };
+    return m
+        .toUpperCase()
+        .split(RegExp(r'[^A-Z0-9]+'))
+        .where((w) => w.length >= 3 && !generic.contains(w))
+        .toSet();
+  }
+
+  /// Same real-world payment seen from two sources (bank alert + merchant /
+  /// gateway receipt, or SMS + email)? Amount must match, times must be
+  /// close, card digits must not conflict, and named payees must overlap.
+  /// [sameSenderDifferentMessage]: two separate alerts from the same sender
+  /// are two transactions (banks send one alert per transaction).
+  static bool likelySameTxn({
+    required double amountA,
+    required DateTime timeA,
+    String? last4A,
+    String? merchantA,
+    required double amountB,
+    required DateTime timeB,
+    String? last4B,
+    String? merchantB,
+    bool sameSenderDifferentMessage = false,
+    Duration window = const Duration(minutes: 20),
+  }) {
+    if (sameSenderDifferentMessage) return false;
+    if ((amountA - amountB).abs() > 0.009) return false;
+    if (timeA.difference(timeB).abs() > window) return false;
+    if ((last4A ?? '').isNotEmpty &&
+        (last4B ?? '').isNotEmpty &&
+        last4A != last4B) {
+      return false;
+    }
+    final ta = _merchantTokens(merchantA), tb = _merchantTokens(merchantB);
+    if (ta.isNotEmpty && tb.isNotEmpty && ta.intersection(tb).isEmpty) {
+      return false;
+    }
+    return true;
+  }
+
+  static String titleCase(String s) => s
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((w) => w.isNotEmpty)
+      .map((w) => w[0].toUpperCase() + w.substring(1))
+      .join(' ');
+
+  /// Short human-readable note instead of the raw email body (the raw text is
+  /// kept in sourceRecord.raw). E.g. "Zepto · Axis Credit Card ••4777",
+  /// "To Some Name · UPI", "Upwork · USD 17.70 · Axis Credit Card ••4777".
+  static String summaryNote({
+    String? merchant,
+    required String direction,
+    bool isP2P = false,
+    String? instrument,
+    String? bank,
+    String? last4,
+    String? fxCurrency,
+    double? fxAmount,
+  }) {
+    final parts = <String>[];
+    if ((merchant ?? '').trim().isNotEmpty) {
+      final name = titleCase(merchant!.trim());
+      parts.add(isP2P ? (direction == 'credit' ? 'From $name' : 'To $name') : name);
+    }
+    if (fxCurrency != null && fxAmount != null) {
+      parts.add('$fxCurrency ${fxAmount.toStringAsFixed(2)}');
+    }
+    final instr = (instrument ?? '').trim();
+    final bankName = (bank ?? '').trim();
+    if (instr.isNotEmpty || bankName.isNotEmpty) {
+      final label = [
+        if (bankName.isNotEmpty) titleCase(bankName),
+        if (instr.isNotEmpty && instr.toUpperCase() != 'CARD') instr,
+      ].join(' ');
+      final digits = (last4 ?? '').isNotEmpty ? ' ••$last4' : '';
+      parts.add('$label$digits'.trim());
+    }
+    if (parts.isEmpty) {
+      return direction == 'credit' ? 'Money received' : 'Payment';
+    }
+    return parts.join(' · ');
+  }
+}
+
+/// Parses one Gmail message into a transaction candidate, or null when the
+/// message is not a completed transaction or card-bill notice. Pure (no
+/// Flutter/Firebase), so it can run in an isolate and be unit-tested.
+ParsedGmailTxn? parseGmailMessage(RawGmailMessage msg) {
+  String subject() => msg.headers
+      .firstWhere((h) => h.name.toLowerCase() == 'subject',
+          orElse: () => MessageHeaderDto('', ''))
+      .value;
+  final combined = '${msg.plainTextBody}\n${subject()}'.trim();
+  if (combined.isEmpty) return null;
+
+  // 1. Detect bank
+  final bank = GmailPureParser.detectBank(headers: msg.headers, body: combined);
+
+  // 2. Gates
+  final emailDomain = GmailPureParser.fromDomain(msg.headers);
+  final fromHdr = GmailPureParser.getHeader(msg.headers, 'from') ?? '';
+  final listId = GmailPureParser.getHeader(msg.headers, 'list-id') ?? '';
+
+  final isCardBill = filt.isLikelyCardBillNotice(combined);
+  final nonTxn = GmailPureParser.nonTransactionalReason(combined);
+  final billInfo = (isCardBill || nonTxn == 'statement_notice')
+      ? GmailPureParser.extractCardBillInfo(combined)
+      : null;
+
+  // Statements / bill notices only ever feed bill reminders.
+  if (isCardBill || nonTxn == 'statement_notice') {
+    if (billInfo == null) return null;
+  } else {
+    if (nonTxn != null) return null;
+    final looksTxn = GmailPureParser.passesTxnGate(combined,
+            domain: emailDomain, bank: bank) &&
+        GmailPureParser.hasStrongTxnPhrase(combined);
+    if (!looksTxn) return null;
+    if (filt.isLikelyNewsletter(listId, fromHdr) &&
+        !GmailPureParser.hasStrongTxnPhrase(combined)) {
+      return null;
+    }
+  }
+
+  // 3. Extraction
+  final direction = GmailPureParser.inferDirection(combined);
+
+  final labeled = GmailPureParser.explicitAmount(combined);
+  double? amountInr;
+  double? fxAmount;
+  String? fxCurrency;
+  if (labeled != null) {
+    if (labeled['currency'] == 'INR') {
+      amountInr = labeled['amount'] as double;
+    } else {
+      fxAmount = labeled['amount'] as double;
+      fxCurrency = labeled['currency'] as String;
+    }
+  } else {
+    final fx = GmailPureParser.extractFx(combined);
+    if (fx != null) {
+      fxAmount = fx['amount'] as double;
+      fxCurrency = fx['currency'] as String;
+    } else {
+      amountInr =
+          GmailPureParser.extractTxnAmount(combined, direction: direction) ??
+              GmailPureParser.extractAnyInr(combined);
+    }
+  }
+
+  double? fxRate;
+  double? amount = amountInr;
+  if (amount == null && fxAmount != null) {
+    fxRate = GmailPureParser.approxInrPerUnit[fxCurrency];
+    // Unknown currency: keep the foreign figure (flagged, not estimated).
+    amount = fxRate != null
+        ? double.parse((fxAmount * fxRate).toStringAsFixed(2))
+        : fxAmount;
+  }
+
+  // An explicit 0.00 (mandate set-up etc.) or no amount → not a transaction.
+  if ((amount == null || amount <= 0) && billInfo == null) {
+    return null;
+  }
+
+  final postBal = GmailPureParser.extractPostTxnBalance(combined);
+  final detectedBankCode =
+      bank.code ?? GmailPureParser.guessIssuerBankFromBody(combined);
+
+  var instrument = GmailPureParser.inferInstrument(combined);
+  final hasCardContext = GmailPureParser.hasStrongCardCue(combined);
+  var cardLast4 =
+      hasCardContext ? GmailPureParser.extractCardLast4(combined) : null;
+  final accountLast4 = GmailPureParser.extractAccountLast4(combined);
+  final network = GmailPureParser.inferCardNetwork(combined);
+
+  final isEmi = GmailPureParser.isEmiCue(combined);
+
+  if (accountLast4 != null && (!hasCardContext || isEmi)) {
+    instrument = 'Bank Account';
+    cardLast4 = null;
+  }
+
+  final metaMerchant = GmailPureParser.metaMerchant(combined);
+  final paidTo = GmailPureParser.extractPaidToName(combined);
+  final guessedMerchant =
+      metaMerchant ?? GmailPureParser.guessMerchantSmart(combined);
+
+  return ParsedGmailTxn(
+    msgId: msg.id,
+    threadId: msg.threadId,
+    internalDate: msg.internalDate,
+    msgDate:
+        DateTime.fromMillisecondsSinceEpoch(int.tryParse(msg.internalDate) ?? 0),
+    combinedBody: combined,
+    emailDomain: emailDomain ?? '',
+    direction: direction,
+    amount: amount,
+    amountFx: fxAmount,
+    fxCurrency: fxCurrency,
+    fxRate: fxRate,
+    accountLast4: accountLast4,
+    cardLast4: cardLast4,
+    bankName: detectedBankCode,
+    instrument: instrument,
+    network: network,
+    postBalance: postBal,
+    merchantName: paidTo,
+    guessedMerchant: guessedMerchant,
+    creditCardMetadata: GmailPureParser.extractCreditCardMetadata(combined),
+    upiVpa: GmailPureParser.extractUpiVpa(combined),
+    fees: GmailPureParser.extractFees(combined),
+    isEmiAutopay: isEmi,
+    isP2P: GmailPureParser.isP2PTransfer(combined),
+    passesIncomeGate: true,
+    billInfo: billInfo,
+  );
 }

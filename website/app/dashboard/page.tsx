@@ -5,29 +5,32 @@ import { generateInsights, Insight } from "@/lib/ai/insight_engine";
 
 
 import { GmailService } from "@/lib/gmail";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, useMemo } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState, useMemo, Suspense } from "react";
 import { motion } from "framer-motion";
 import {
-    TrendingUp,
-    Users,
-    Share2,
     CreditCard,
     Target,
-    PieChart,
-    User,
-    LogOut,
     Loader2,
     Flag,
-    Diamond,
-    Play,
-    AlertCircle,
-    FileText
 } from "lucide-react";
 import Link from "next/link";
-import Navbar from "@/components/Navbar";
+import { signOut } from "firebase/auth";
+import { auth } from "@/lib/firebase";
+import {
+    DashboardTab,
+    computeSidebarStats,
+    dashboardTabHref,
+    parseDashboardTab,
+    useDashboardShell,
+} from "@/components/dashboard/DashboardShell";
+import { formatInr, summarizeCards } from "@/lib/txDisplay";
 import TransactionRing from "@/components/dashboard/TransactionRing";
 import PeriodFilterBar from "@/components/dashboard/PeriodFilterBar";
+import SpendSpeedCard from "@/components/dashboard/SpendSpeedCard";
+import WhereMoneyGoes from "@/components/dashboard/WhereMoneyGoes";
+import { spendSpeed, whereMoneyGoes } from "@/lib/spendInsights";
+import { withMyShare } from "@/lib/splitMath";
 import StatsCards from "@/components/dashboard/StatsCards";
 import BarChartCard from "@/components/dashboard/BarChartCard";
 import SmartInsightCard from "@/components/dashboard/SmartInsightCard";
@@ -74,14 +77,41 @@ import {
     deleteExpense,
     deleteIncome
 } from "@/lib/firestore";
+import { ExpenseService } from "@/lib/services/ExpenseService";
 import { doc, setDoc, collection, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import FiinnyBrainChat from "@/components/FiinnyBrainChat";
 // import AiAssistant from "@/components/dashboard/AiAssistant";
 
+function DashboardLoading() {
+    return (
+        <div className="py-24 flex items-center justify-center">
+            <div className="text-center">
+                <Loader2 className="w-12 h-12 animate-spin text-teal-600 mx-auto mb-4" />
+                <p className="text-slate-600">Loading your dashboard...</p>
+            </div>
+        </div>
+    );
+}
+
+// useSearchParams needs a Suspense boundary for the static export build.
 export default function Dashboard() {
+    return (
+        <Suspense fallback={<DashboardLoading />}>
+            <DashboardContent />
+        </Suspense>
+    );
+}
+
+function DashboardContent() {
     const { user, loading } = useAuth();
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const { setSidebarStats } = useDashboardShell();
+    // Ledger id (users are keyed by phone). Spending totals count only this
+    // user's share of each record: the ledger also holds copies of friends'
+    // splits, and settlements are not spending (lib/splitMath.ts).
+    const me = user?.phoneNumber || user?.uid || "";
 
     // Data states
     const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
@@ -96,14 +126,11 @@ export default function Dashboard() {
     const [userEmail, setUserEmail] = useState<string | null>(null);
     const [insights, setInsights] = useState<Insight[]>([]);
 
-    // Subscription sidebar state
-    const [monthlySubTotal, setMonthlySubTotal] = useState<number>(0);
-    const [subNames, setSubNames] = useState<string[]>([]);
-    const [hasForexAlert, setHasForexAlert] = useState<boolean>(false);
-    const [forexMarkup, setForexMarkup] = useState<number>(0);
-
     // UI states
-    const [activeTab, setActiveTab] = useState("overview");
+    // The active section lives in the URL (?tab=goals) so the shared sidebar in
+    // app/dashboard/layout.tsx can link to it from every /dashboard/* page.
+    const activeTab = parseDashboardTab(searchParams.get("tab"));
+    const setActiveTab = (tab: DashboardTab) => router.push(dashboardTabHref(tab));
     const [activePeriod, setActivePeriod] = useState("M"); // Month by default
     const [dataLoading, setDataLoading] = useState(true);
     const [gmailConnecting, setGmailConnecting] = useState(false);
@@ -140,11 +167,17 @@ export default function Dashboard() {
                 id,
                 date: Timestamp.fromDate(new Date(data.date)),
                 amount: parseFloat(data.amount),
-                payerId: userId,
+                // Only new records default to me as payer; an edit keeps who paid.
+                ...(editingTx ? {} : { payerId: userId }),
             };
             delete payload.type;
 
-            await setDoc(docRef, payload, { merge: true });
+            if (isExpense) {
+                const { failed } = await ExpenseService.saveExpense(userId, id, payload);
+                if (failed.length) alert(`Saved for you, but ${failed.length} friend(s) could not be updated. Check they are in your Friends list.`);
+            } else {
+                await setDoc(docRef, payload, { merge: true });
+            }
 
             setIsAddTxModalOpen(false);
             setEditingTx(null);
@@ -175,8 +208,8 @@ export default function Dashboard() {
         if (!user || (!user.phoneNumber && !user.uid)) return;
         const userId = user.phoneNumber || user.uid;
         try {
-            const ref = doc(db, "users", userId, "expenses", expenseId);
-            await setDoc(ref, { friendIds }, { merge: true });
+            const { failed } = await ExpenseService.saveExpense(userId, expenseId, { friendIds });
+            if (failed.length) alert(`Saved for you, but ${failed.length} friend(s) could not be updated. Check they are in your Friends list.`);
             setIsSplitModalOpen(false);
             setSplitTx(null);
             loadDashboardData(userId);
@@ -264,7 +297,7 @@ export default function Dashboard() {
             try {
                 if (Array.isArray(expensesData) && Array.isArray(incomesData)) {
                     const generatedInsights = generateInsights(
-                        expensesData,
+                        withMyShare(expensesData, userId),
                         incomesData,
                         Array.isArray(goalsData) ? goalsData : [],
                         Array.isArray(loansData) ? loansData : []
@@ -274,30 +307,23 @@ export default function Dashboard() {
             } catch (err) {
                 console.error("Failed to generate insights:", err);
             }
-            // Convert Expenses
-            const convertedExpenses = expensesData.map(e => {
-                const itemCurrency = e.fx?.currency || 'INR';
-                if (itemCurrency !== targetCurrency) {
-                    return {
-                        ...e,
-                        amount: FxService.getInstance().convert(e.amount, itemCurrency, targetCurrency),
-                        // We could store original if needed, but for dashboard aggregation, converted is king.
-                    };
-                }
-                return e;
+            // Stored amounts are already INR: a foreign transaction keeps its
+            // original amount/currency in `fx` and its (estimated) rupee value in
+            // `amount`. Converting `amount` from fx.currency would multiply rupees
+            // by the USD rate, so only convert when the profile uses another
+            // display currency.
+            const toTarget = (amount: number) =>
+                targetCurrency === 'INR' ? amount : FxService.getInstance().convert(amount, 'INR', targetCurrency);
+            // customSplits are rupee amounts too; convert them with the amount so
+            // "my share" stays consistent.
+            const convertedExpenses = expensesData.map(e => targetCurrency === 'INR' ? e : {
+                ...e,
+                amount: toTarget(e.amount),
+                customSplits: e.customSplits
+                    ? Object.fromEntries(Object.entries(e.customSplits).map(([k, v]) => [k, toTarget(Number(v) || 0)]))
+                    : e.customSplits,
             });
-
-            // Convert Incomes
-            const convertedIncomes = incomesData.map(i => {
-                const itemCurrency = i.fx?.currency || 'INR';
-                if (itemCurrency !== targetCurrency) {
-                    return {
-                        ...i,
-                        amount: FxService.getInstance().convert(i.amount, itemCurrency, targetCurrency)
-                    };
-                }
-                return i;
-            });
+            const convertedIncomes = incomesData.map(i => targetCurrency === 'INR' ? i : { ...i, amount: toTarget(i.amount) });
 
             setExpenses(convertedExpenses);
             setIncomes(convertedIncomes);
@@ -313,39 +339,8 @@ export default function Dashboard() {
 
             setContextData({ expenses: convertedExpenses, incomes: convertedIncomes });
 
-            // --- Subscription Detection ---
-            // Look at last 35 days for recurring subscription-like expenses
-            const cutoff = new Date();
-            cutoff.setDate(cutoff.getDate() - 35);
-            const subKeywords = ['netflix', 'spotify', 'amazon', 'prime', 'youtube', 'hotstar', 'jio', 'apple', 'google', 'microsoft', 'adobe', 'canva', 'slack', 'zoom', 'notion', 'dropbox', 'claude', 'openai', 'subscription', 'plan', 'premium'];
-            const recentSubs = convertedExpenses.filter(e => {
-                const name = (e.description || e.category || '').toLowerCase();
-                return e.date >= cutoff && subKeywords.some(k => name.includes(k));
-            });
-            const subTotal = recentSubs.reduce((s, e) => s + e.amount, 0);
-            const uniqueSubNames = [...new Set(recentSubs.map(e => {
-                const name = e.description || e.category || 'Subscription';
-                return name.charAt(0).toUpperCase() + name.slice(1, 12);
-            }))].slice(0, 3);
-            setMonthlySubTotal(Math.round(subTotal));
-            setSubNames(uniqueSubNames);
-
-            // --- Forex Markup Detection ---
-            const forexTxs = convertedExpenses.filter(e => {
-                const desc = (e.description || '').toLowerCase();
-                const isIntl = e.fx?.currency && e.fx.currency !== (profileData?.currency || 'INR');
-                const hasForexWord = desc.includes('forex') || desc.includes('currency') || desc.includes('international') || desc.includes('foreign');
-                return isIntl || hasForexWord;
-            });
-            if (forexTxs.length > 0) {
-                // Estimate ~2.5% forex markup on international transactions
-                const estimated = Math.round(forexTxs.reduce((s, e) => s + e.amount * 0.025, 0));
-                setHasForexAlert(estimated > 0);
-                setForexMarkup(estimated);
-            } else {
-                setHasForexAlert(false);
-                setForexMarkup(0);
-            }
+            // Active Subs / Hidden Fee cards in the shared sidebar
+            setSidebarStats(computeSidebarStats(convertedExpenses, targetCurrency));
         } catch (error) {
             console.error("Error loading dashboard data:", error);
         } finally {
@@ -450,14 +445,43 @@ export default function Dashboard() {
         return aggregateBanksFromTransactions(filteredExpenses, filteredIncomes);
     }, [filteredExpenses, filteredIncomes]);
 
+    // My share of each expense (friends' copies and settlements adjusted);
+    // the rows themselves still show their full amounts elsewhere.
+    const mySpend = useMemo(() => withMyShare(filteredExpenses, me), [filteredExpenses, me]);
+    const mySpendAll = useMemo(() => withMyShare(expenses, me), [expenses, me]);
+
     const totalIncome = filteredIncomes.reduce((sum, i) => sum + i.amount, 0);
-    const totalExpense = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
+    const totalExpense = mySpend.reduce((sum, e) => sum + e.amount, 0);
     const savings = totalIncome - totalExpense;
     const savingsRate = totalIncome > 0 ? (savings / totalIncome) * 100 : 0;
 
     const totalLoans = loans.filter(l => !l.isClosed).reduce((sum, l) => sum + (l.amount || 0), 0);
     const totalAssets = assets.reduce((sum, a) => sum + (a.value || 0), 0);
     const netWorth = totalAssets - totalLoans;
+    const hasNetWorthData = assets.length > 0 || loans.some(l => !l.isClosed);
+    const avgPerExpense = mySpend.length > 0 ? totalExpense / mySpend.length : 0;
+
+    // Spend speed + "where your money goes" (founder-dashboard style sections).
+    const speed = useMemo(() => {
+        const { start, end } = getPeriodRange(activePeriod);
+        let from = start;
+        if (activePeriod === "ALL") {
+            const first = expenses.reduce<number>((m, e) => Math.min(m, e.date.getTime()), Date.now());
+            from = new Date(first);
+        }
+        return spendSpeed(totalExpense, activePeriod, from, end);
+        // getPeriodRange is a plain helper recreated each render; activePeriod covers it.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activePeriod, totalExpense, expenses]);
+    const moneyGoes = useMemo(
+        () => whereMoneyGoes(mySpend, mySpendAll),
+        [mySpend, mySpendAll],
+    );
+
+    // The Spending Alert banner and the "Negative Cashflow" insight say the same
+    // thing; when the banner is up, drop the duplicate insight.
+    const showCashflowAlert = totalIncome > 0 && totalExpense > totalIncome;
+    const visibleInsights = showCashflowAlert ? insights.filter(i => i.id !== 'savings-neg') : insights;
     const goalsProgress = goals.length > 0
         ? goals.reduce((sum, g) => sum + (g.savedAmount / g.targetAmount) * 100, 0) / goals.length
         : 0;
@@ -484,12 +508,12 @@ export default function Dashboard() {
             // Hourly (0-23)
             data = new Array(24).fill(0);
             labels = Array.from({ length: 24 }, (_, i) => i.toString().padStart(2, '0') + ":00");
-            filteredExpenses.forEach(e => data[e.date.getHours()] += e.amount);
+            mySpend.forEach(e => data[e.date.getHours()] += e.amount);
         } else if (activePeriod === "W") {
             // Daily (Mon-Sun)
             data = new Array(7).fill(0);
             labels = ["M", "T", "W", "T", "F", "S", "S"];
-            filteredExpenses.forEach(e => {
+            mySpend.forEach(e => {
                 const day = e.date.getDay() || 7;
                 data[day - 1] += e.amount;
             });
@@ -498,7 +522,7 @@ export default function Dashboard() {
             const daysInMonth = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
             data = new Array(daysInMonth).fill(0);
             labels = Array.from({ length: daysInMonth }, (_, i) => (i + 1).toString());
-            filteredExpenses.forEach(e => data[e.date.getDate() - 1] += e.amount);
+            mySpend.forEach(e => data[e.date.getDate() - 1] += e.amount);
         } else if (activePeriod === "Q") {
             // Weekly (approx 13 weeks)
             // Simplified: Just show 3 months
@@ -508,7 +532,7 @@ export default function Dashboard() {
                 const d = new Date(start.getFullYear(), startMonth + i, 1);
                 return d.toLocaleString('default', { month: 'short' });
             });
-            filteredExpenses.forEach(e => {
+            mySpend.forEach(e => {
                 const monthIndex = e.date.getMonth() - startMonth;
                 if (monthIndex >= 0 && monthIndex < 3) data[monthIndex] += e.amount;
             });
@@ -516,13 +540,13 @@ export default function Dashboard() {
             // Monthly (Jan-Dec)
             data = new Array(12).fill(0);
             labels = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
-            filteredExpenses.forEach(e => data[e.date.getMonth()] += e.amount);
+            mySpend.forEach(e => data[e.date.getMonth()] += e.amount);
         } else if (activePeriod === "ALL") {
             // Yearly (last 5 years?)
             const currentYear = new Date().getFullYear();
             data = new Array(5).fill(0);
             labels = Array.from({ length: 5 }, (_, i) => (currentYear - 4 + i).toString());
-            filteredExpenses.forEach(e => {
+            mySpend.forEach(e => {
                 const yearIndex = e.date.getFullYear() - (currentYear - 4);
                 if (yearIndex >= 0 && yearIndex < 5) data[yearIndex] += e.amount;
             });
@@ -589,404 +613,341 @@ export default function Dashboard() {
 
     if (!user) return null;
 
-    if (dataLoading) {
-        return (
-            <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-                <div className="text-center">
-                    <Loader2 className="w-12 h-12 animate-spin text-teal-600 mx-auto mb-4" />
-                    <p className="text-slate-600">Loading your dashboard...</p>
-                </div>
-            </div>
-        );
-    }
+    if (dataLoading) return <DashboardLoading />;
 
+    // Header + sidebar come from app/dashboard/layout.tsx (DashboardShell).
     return (
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
-            <Navbar />
-
-            <div className="container mx-auto px-4 py-8 pt-32">
-                <div className="flex flex-col lg:flex-row gap-8">
-
-                    {/* Sidebar / Tabs */}
-                    <div className="w-full lg:w-64 flex-shrink-0">
-                        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sticky top-32">
-                            <div className="space-y-2">
-                                <button
-                                    onClick={() => setActiveTab("overview")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "overview" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <TrendingUp className="w-5 h-5" />
-                                    <span>Overview</span>
-                                </button>
-                                <button
-                                    onClick={() => setActiveTab("transactions")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "transactions" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <CreditCard className="w-5 h-5" />
-                                    <span>Transactions</span>
-                                </button>
-                                <button
-                                    onClick={() => setActiveTab("goals")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "goals" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <Target className="w-5 h-5" />
-                                    <span>Goals</span>
-                                </button>
-                                <button
-                                    onClick={() => setActiveTab("portfolio")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "portfolio" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <PieChart className="w-5 h-5" />
-                                    <span>Portfolio</span>
-                                </button>
-                                <button
-                                    onClick={() => setActiveTab("loans")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "loans" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <CreditCard className="w-5 h-5" />
-                                    <span>Loans</span>
-                                </button>
-                                <Link href="/dashboard/friends">
-                                    <button className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-600 hover:bg-slate-50 transition-colors">
-                                        <Users className="w-5 h-5" />
-                                        <span>Friends</span>
-                                    </button>
-                                </Link>
-                                <Link href="/dashboard/sharing">
-                                    <button className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-600 hover:bg-slate-50 transition-colors">
-                                        <Share2 className="w-5 h-5" />
-                                        <span>Partner Sharing</span>
-                                    </button>
-                                </Link>
-                                <button
-                                    onClick={() => setActiveTab("tax")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "tax" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <FileText className="w-5 h-5" />
-                                    <span>Tax</span>
-                                </button>
-                                <button
-                                    onClick={() => setActiveTab("profile")}
-                                    className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-colors ${activeTab === "profile" ? "bg-teal-50 text-teal-700 font-bold" : "text-slate-600 hover:bg-slate-50"}`}
-                                >
-                                    <User className="w-5 h-5" />
-                                    <span>Profile</span>
-                                </button>
-
-                                <div className="pt-4 mt-4 border-t border-slate-100">
-                                    <Link href="/dashboard/subscription">
-                                        <div className="w-full bg-slate-900 rounded-xl p-4 cursor-pointer hover:shadow-lg transition-all group relative overflow-hidden">
-                                            <div className="absolute top-0 right-0 w-24 h-24 bg-teal-500/20 rounded-full blur-2xl -translate-y-1/2 translate-x-1/2" />
-                                            <div className="relative z-10">
-                                                <div className="flex items-center gap-2 text-teal-400 mb-2">
-                                                    <Play className="w-4 h-4 fill-current" />
-                                                    <span className="text-xs font-bold tracking-wider">ACTIVE SUBS</span>
-                                                </div>
-                                                <div className="flex items-baseline gap-1 text-white mb-1">
-                                                    <span className="text-2xl font-bold">
-                                                        {monthlySubTotal > 0 ? `₹${monthlySubTotal.toLocaleString('en-IN')}` : '₹0'}
-                                                    </span>
-                                                    <span className="text-xs text-slate-400">/mo</span>
-                                                </div>
-                                                <p className="text-xs text-slate-400">
-                                                    {subNames.length > 0
-                                                        ? subNames.slice(0, 2).join(', ') + (subNames.length > 2 ? ` +${subNames.length - 2}` : '')
-                                                        : 'No subscriptions detected'}
-                                                </p>
-                                            </div>
-                                        </div>
-                                    </Link>
-
-                                    {/* Live Forex Markup Alert — only shown when real forex transactions exist */}
-                                    {hasForexAlert && (
-                                        <div className="mt-3 bg-red-50 border border-red-100 rounded-xl p-3 flex items-start gap-3">
-                                            <AlertCircle className="w-5 h-5 text-red-500 shrink-0" />
-                                            <div>
-                                                <p className="text-xs font-bold text-red-700">Hidden Fee Detected</p>
-                                                <p className="text-[10px] text-red-600 leading-tight">Est. Forex Markup of ~₹{forexMarkup} on intl transactions.</p>
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
+        <>
+            <div className="space-y-8">
+                {activeTab === "transactions" ? (
+                    <DashboardScreen
+                        expenses={expenses}
+                        incomes={incomes}
+                        userProfile={userProfile}
+                        userId={user?.phoneNumber || user?.uid || ""}
+                        onRefresh={() => {
+                            const userId = user?.phoneNumber || user?.uid;
+                            if (userId) loadDashboardData(userId);
+                        }}
+                        friends={friends}
+                        groups={groups}
+                    />
+                ) : activeTab === "tax" ? (
+                    <TaxDashboardScreen
+                        expenses={expenses}
+                        incomes={incomes}
+                        userProfile={userProfile}
+                    />
+                ) : activeTab === "profile" ? (
+                    <ProfileScreen
+                        userProfile={userProfile}
+                        userPhone={user?.phoneNumber || ""}
+                        onSignOut={async () => {
+                            try {
+                                await signOut(auth);
+                            } catch (error) {
+                                console.error("Sign out failed:", error);
+                            }
+                            router.push('/login');
+                        }}
+                    />
+                ) : activeTab === "goals" ? (
+                    <GoalsScreen
+                        goals={goals}
+                        loading={dataLoading}
+                    />
+                ) : activeTab === "loans" ? (
+                    <LoansScreen
+                        loans={loans}
+                        loading={dataLoading}
+                    />
+                ) : activeTab === "portfolio" ? (
+                    <AnalyticsScreen
+                        me={me}
+                        expenses={expenses}
+                        incomes={incomes}
+                        friends={friends.map(f => ({ id: f.phone, name: f.name }))}
+                        groups={groups.map(g => ({ id: g.id, name: g.name }))}
+                        isLoading={dataLoading}
+                    />
+                ) : (
+                    <>
+                        {/* Compact header: greeting + period chips + sync */}
+                        <motion.div
+                            initial={{ opacity: 0, y: 12 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            className="flex flex-col xl:flex-row xl:items-end justify-between gap-4"
+                        >
+                            <div>
+                                <p className="text-sm font-semibold text-teal-700">Hi {userName} 👋</p>
+                                <h1 className="text-3xl md:text-4xl font-black text-slate-900 tracking-tight">
+                                    Your money, {getPeriodLabel().toLowerCase()}
+                                </h1>
                             </div>
-                        </div>
-                    </div>
+                            <button
+                                onClick={handleGmailConnect}
+                                disabled={gmailConnecting}
+                                className="self-start xl:self-auto px-4 py-2 bg-slate-900 text-white rounded-xl shadow-lg shadow-slate-900/10 hover:bg-slate-800 transition-all flex items-center gap-2 text-sm font-medium"
+                            >
+                                {gmailConnecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <div className="w-4 h-4 bg-white rounded-full flex items-center justify-center text-[8px] text-slate-900 font-bold">G</div>}
+                                <span>Sync Gmail</span>
+                            </button>
+                        </motion.div>
 
-                    {/* Main Content */}
-                    <div className="flex-1 space-y-8">
-                        {activeTab === "transactions" ? (
-                            <DashboardScreen
-                                expenses={expenses}
-                                incomes={incomes}
-                                userProfile={userProfile}
-                                userId={user?.phoneNumber || user?.uid || ""}
-                                onRefresh={() => {
-                                    const userId = user?.phoneNumber || user?.uid;
-                                    if (userId) loadDashboardData(userId);
-                                }}
+                        <PeriodFilterBar
+                            activePeriod={activePeriod}
+                            onPeriodChange={setActivePeriod}
+                        />
+
+                        {/* Spend speed + one bar for the period (founder-dashboard style) */}
+                        <SpendSpeedCard
+                            speed={speed}
+                            totalSpent={totalExpense}
+                            totalIncome={totalIncome}
+                            periodLabel={getPeriodLabel()}
+                        />
+
+                        {/* Magic Input */}
+                        <div className="mt-2 mb-2">
+                            <MagicInput onAdd={handleSaveTransaction} />
+                        </div>
+
+                        {/* Biggest payees, with "still running / last paid" */}
+                        <WhereMoneyGoes
+                            rows={moneyGoes.rows}
+                            rest={moneyGoes.rest}
+                            total={moneyGoes.total}
+                            periodLabel={getPeriodLabel()}
+                            onOpenTransactions={() => setActiveTab("transactions")}
+                        />
+
+
+
+                        <BankDetailsModal
+                            isOpen={!!selectedBankGroup}
+                            onClose={() => setSelectedBankGroup(null)}
+                            bankName={selectedBankGroup?.bankName || ''}
+                            cards={selectedBankGroup ? summarizeCards(selectedBankGroup.cards).cards : []}
+                            userName={userName}
+                            expenses={filteredExpenses}
+                            incomes={filteredIncomes}
+                            onDeleteTransaction={handleDeleteTransaction}
+                            onEditTransaction={(tx) => { setEditingTx(tx); setIsAddTxModalOpen(true); }}
+                            onSplitTransaction={(tx) => { setSplitTx(tx as ExpenseItem); setIsSplitModalOpen(true); }}
+                            onViewTransactionDetails={(tx) => setViewingTx(tx)}
+                        />
+
+                        {/* Shared Transaction Modals */}
+                        {isAddTxModalOpen && (
+                            <TransactionModal
+                                isOpen={isAddTxModalOpen}
+                                onClose={() => { setIsAddTxModalOpen(false); setEditingTx(null); }}
+                                initialData={editingTx}
+                                onSave={handleSaveTransaction}
                                 friends={friends}
                                 groups={groups}
                             />
-                        ) : activeTab === "tax" ? (
-                            <TaxDashboardScreen
-                                expenses={expenses}
-                                incomes={incomes}
-                                userProfile={userProfile}
-                            />
-                        ) : activeTab === "profile" ? (
-                            <ProfileScreen
-                                userProfile={userProfile}
-                                userPhone={user?.phoneNumber || ""}
-                                onSignOut={() => router.push('/login')}
-                            />
-                        ) : activeTab === "goals" ? (
-                            <GoalsScreen
-                                goals={goals}
-                                loading={dataLoading}
-                            />
-                        ) : activeTab === "loans" ? (
-                            <LoansScreen
-                                loans={loans}
-                                loading={dataLoading}
-                            />
-                        ) : activeTab === "portfolio" ? (
-                            <AnalyticsScreen
-                                expenses={expenses}
-                                incomes={incomes}
-                                friends={friends.map(f => ({ id: f.phone, name: f.name }))}
-                                groups={groups.map(g => ({ id: g.id, name: g.name }))}
-                                isLoading={dataLoading}
-                            />
-                        ) : (
-                            <>
-                                {/* Welcome Header */}
-                                <motion.div
-                                    initial={{ opacity: 0, y: 20 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    className="bg-white rounded-3xl p-8 shadow-sm border border-slate-200 relative overflow-hidden"
-                                >
-                                    <div className="relative z-10">
-                                        <h1 className="text-4xl font-bold text-slate-900 mb-2">
-                                            Welcome back, {userName}! 👋
-                                        </h1>
-                                        <p className="text-lg text-slate-700 leading-loose">
-                                            Here's your financial overview for {getPeriodLabel().toLowerCase()}.
-                                        </p>
-                                    </div>
-                                    <div className="relative z-10 mt-6 flex gap-3">
-                                        <button
-                                            onClick={handleGmailConnect}
-                                            disabled={gmailConnecting}
-                                            className="px-4 py-2 bg-slate-900 text-white rounded-xl shadow-lg shadow-slate-900/10 hover:bg-slate-800 transition-all flex items-center gap-2 text-sm font-medium"
-                                        >
-                                            {gmailConnecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <div className="w-4 h-4 bg-white rounded-full flex items-center justify-center text-[8px] text-slate-900 font-bold">G</div>}
-                                            <span>Sync Gmail</span>
-                                        </button>
-                                    </div>
-                                    <div className="absolute top-0 right-0 w-64 h-64 bg-teal-50/50 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2" />
-                                </motion.div>
-
-                                {/* Magic Input (Kept at top) */}
-                                <div className="mt-8 mb-6">
-                                    <MagicInput onAdd={handleSaveTransaction} />
-                                </div>
-
-
-
-                                <BankDetailsModal
-                                    isOpen={!!selectedBankGroup}
-                                    onClose={() => setSelectedBankGroup(null)}
-                                    bankName={selectedBankGroup?.bankName || ''}
-                                    cards={selectedBankGroup?.cards || []}
-                                    userName={userName}
-                                    expenses={filteredExpenses}
-                                    incomes={filteredIncomes}
-                                    onDeleteTransaction={handleDeleteTransaction}
-                                    onEditTransaction={(tx) => { setEditingTx(tx); setIsAddTxModalOpen(true); }}
-                                    onSplitTransaction={(tx) => { setSplitTx(tx as ExpenseItem); setIsSplitModalOpen(true); }}
-                                    onViewTransactionDetails={(tx) => setViewingTx(tx)}
-                                />
-
-                                {/* Shared Transaction Modals */}
-                                {isAddTxModalOpen && (
-                                    <TransactionModal
-                                        isOpen={isAddTxModalOpen}
-                                        onClose={() => { setIsAddTxModalOpen(false); setEditingTx(null); }}
-                                        initialData={editingTx}
-                                        onSave={handleSaveTransaction}
-                                        friends={friends}
-                                        groups={groups}
-                                    />
-                                )}
-                                {isSplitModalOpen && splitTx && (
-                                    <SplitExpenseModal
-                                        isOpen={isSplitModalOpen}
-                                        onClose={() => { setIsSplitModalOpen(false); setSplitTx(null); }}
-                                        expense={splitTx}
-                                        friends={friends}
-                                        onSave={handleSplitSave}
-                                    />
-                                )}
-                                {viewingTx && (
-                                    <TransactionDetailsModal
-                                        isOpen={!!viewingTx}
-                                        onClose={() => setViewingTx(null)}
-                                        transaction={viewingTx}
-                                        onEdit={(tx) => { setViewingTx(null); setEditingTx(tx); setIsAddTxModalOpen(true); }}
-                                        onDelete={handleDeleteTransaction}
-                                    />
-                                )}
-
-
-
-                                <AddCardModal
-                                    isOpen={showAddCard}
-                                    onClose={() => setShowAddCard(false)}
-                                    onAdd={handleAddCard}
-                                />
-
-                                {/* Period Filter */}
-                                <PeriodFilterBar
-                                    activePeriod={activePeriod}
-                                    onPeriodChange={setActivePeriod}
-                                />
-
-                                {/* Transaction Ring */}
-                                <div
-                                    className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden cursor-pointer hover:shadow-md transition-shadow"
-                                    onClick={() => setActiveTab("transactions")}
-                                >
-                                    <TransactionRing
-                                        credit={totalIncome}
-                                        debit={totalExpense}
-                                        period={getPeriodLabel()}
-                                        onClick={() => setActiveTab("transactions")}
-                                    />
-                                </div>
-
-                                {/* Bar Charts Row */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    <div className="h-[300px]">
-                                        <BarChartCard
-                                            title="Transaction Count"
-                                            data={countChartData}
-                                            labels={amountChartData.labels} // Reuse labels
-                                            period={activePeriod}
-                                            color="#0f172a" // Slate-900
-                                            onViewAll={() => setActiveTab("transactions")}
-                                        />
-                                    </div>
-                                    <div className="h-[300px]">
-                                        <BarChartCard
-                                            title="Transaction Amount"
-                                            data={amountChartData.data}
-                                            labels={amountChartData.labels}
-                                            period={activePeriod}
-                                            color="#0d9488" // Teal-600
-                                            onViewAll={() => setActiveTab("transactions")}
-                                        />
-                                    </div>
-                                </div>
-
-                                {/* My Cards Section (Show Full Width) */}
-                                <div className="mt-8">
-                                    <div className="flex items-center justify-between mb-4 px-1">
-                                        <h2 className="text-xl font-bold text-slate-900">My Cards</h2>
-                                        <button
-                                            onClick={() => setShowAddCard(true)}
-                                            className="text-sm font-semibold text-teal-600 hover:text-teal-700 bg-teal-50 hover:bg-teal-100 px-3 py-1.5 rounded-lg transition-colors"
-                                        >
-                                            + Add Card
-                                        </button>
-                                    </div>
-                                    <div className="flex gap-6 overflow-x-auto pb-6 scrollbar-hide snap-x max-w-[72rem]">
-                                        {bankGroups.length === 0 ? (
-                                            <div
-                                                onClick={() => setShowAddCard(true)}
-                                                className="w-80 h-48 rounded-2xl border-2 border-dashed border-slate-300 flex flex-col items-center justify-center cursor-pointer hover:border-teal-400 hover:bg-teal-50/50 transition-all group shrink-0"
-                                            >
-                                                <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mb-3 group-hover:bg-teal-100 group-hover:text-teal-600 transition-colors">
-                                                    <CreditCard className="w-6 h-6 text-slate-400 group-hover:text-teal-600" />
-                                                </div>
-                                                <p className="font-semibold text-slate-600 group-hover:text-teal-700">Add your first card</p>
-                                            </div>
-                                        ) : (
-                                            bankGroups.map((group, i) => (
-                                                <BankCard
-                                                    key={i}
-                                                    bankName={group.bankName}
-                                                    cardType={group.cards.length > 1 ? `${group.cards.length} Cards` : group.cards[0]?.cardType || 'Card'}
-                                                    last4={group.cards.length > 1 ? '••••' : group.cards[0]?.last4 || 'XXXX'}
-                                                    name={userName}
-                                                    colorTheme={i % 2 === 0 ? 'black' : 'blue'}
-                                                    logoUrl={group.logoUrl}
-                                                    stats={group.stats}
-                                                    onClick={() => setSelectedBankGroup(group)}
-                                                />
-                                            ))
-                                        )}
-                                    </div>
-                                </div>
-
-
-                                {/* Banners & Insights */}
-                                <div className="space-y-4">
-                                    <GmailBackfillBanner
-                                        isLinked={!!userEmail}
-                                        onRetry={() => {
-                                            const userId = user?.phoneNumber || user?.uid;
-                                            if (userId) loadDashboardData(userId);
-                                        }}
-                                        onConnect={handleGmailConnect}
-                                        connecting={gmailConnecting}
-                                    />
-
-                                    <CrisisAlertBanner
-                                        totalIncome={totalIncome}
-                                        totalExpense={totalExpense}
-                                    />
-
-                                    <SmartInsightCard
-                                        insights={insights}
-                                    />
-                                </div>
-
-                                {/* Goals & Net Worth Tiles (Layout Builder equivalent) */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm hover:shadow-md transition-shadow cursor-pointer" onClick={() => setActiveTab("goals")}>
-                                        <div className="flex items-center justify-between mb-4">
-                                            <div className="p-3 bg-amber-100 text-amber-600 rounded-xl">
-                                                <Target className="w-6 h-6" />
-                                            </div>
-                                            <span className="text-2xl font-bold text-slate-900">{goals.length}</span>
-                                        </div>
-                                        <h3 className="font-bold text-slate-900">Active Goals</h3>
-                                        <p className="text-slate-500 text-sm">
-                                            Total Target: ₹{goals.reduce((sum, g) => sum + g.targetAmount, 0).toLocaleString('en-IN')}
-                                        </p>
-                                    </div>
-
-                                    <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm hover:shadow-md transition-shadow cursor-pointer" onClick={() => setActiveTab("portfolio")}>
-                                        <div className="flex items-center justify-between mb-4">
-                                            <div className="p-3 bg-indigo-100 text-indigo-600 rounded-xl">
-                                                <Flag className="w-6 h-6" />
-                                            </div>
-                                            <span className="text-2xl font-bold text-slate-900">₹{netWorth.toLocaleString('en-IN')}</span>
-                                        </div>
-                                        <h3 className="font-bold text-slate-900">Net Worth</h3>
-                                        <p className="text-slate-500 text-sm">
-                                            Assets - Loans
-                                        </p>
-                                    </div>
-                                </div>
-
-
-
-                            </>
                         )}
-                    </div>
+                        {isSplitModalOpen && splitTx && (
+                            <SplitExpenseModal
+                                isOpen={isSplitModalOpen}
+                                onClose={() => { setIsSplitModalOpen(false); setSplitTx(null); }}
+                                expense={splitTx}
+                                friends={friends}
+                                onSave={handleSplitSave}
+                            />
+                        )}
+                        {viewingTx && (
+                            <TransactionDetailsModal
+                                isOpen={!!viewingTx}
+                                onClose={() => setViewingTx(null)}
+                                transaction={viewingTx}
+                                onEdit={(tx) => { setViewingTx(null); setEditingTx(tx); setIsAddTxModalOpen(true); }}
+                                onDelete={handleDeleteTransaction}
+                            />
+                        )}
 
-                </div>
+
+
+                        <AddCardModal
+                            isOpen={showAddCard}
+                            onClose={() => setShowAddCard(false)}
+                            onAdd={handleAddCard}
+                        />
+
+                        {/* Details */}
+                        <h2 className="text-lg font-bold text-slate-900 px-1 pt-2">Details</h2>
+
+                        {/* Transaction Ring */}
+                        <div
+                            className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden cursor-pointer hover:shadow-md transition-shadow"
+                            onClick={() => setActiveTab("transactions")}
+                        >
+                            <TransactionRing
+                                credit={totalIncome}
+                                debit={totalExpense}
+                                period={getPeriodLabel()}
+                                onClick={() => setActiveTab("transactions")}
+                            />
+                        </div>
+
+                        {/* Bar Charts Row */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="h-[300px]">
+                                <BarChartCard
+                                    title="Transaction Count"
+                                    data={countChartData}
+                                    labels={amountChartData.labels} // Reuse labels
+                                    period={activePeriod}
+                                    color="#0f172a" // Slate-900
+                                    onViewAll={() => setActiveTab("transactions")}
+                                />
+                            </div>
+                            <div className="h-[300px]">
+                                {/* Headline is the average spend per transaction: the
+                                    total already shows as Expenses on the ring above. */}
+                                <BarChartCard
+                                    title="Spending over time"
+                                    isCurrency
+                                    headline={mySpend.length > 0 ? `₹${formatInr(avgPerExpense)}` : "—"}
+                                    caption="Average per transaction"
+                                    data={amountChartData.data}
+                                    labels={amountChartData.labels}
+                                    period={activePeriod}
+                                    color="#0d9488" // Teal-600
+                                    onViewAll={() => setActiveTab("transactions")}
+                                />
+                            </div>
+                        </div>
+
+                        {/* My Cards Section (Show Full Width) */}
+                        <div className="mt-8">
+                            <div className="flex items-center justify-between mb-4 px-1">
+                                <h2 className="text-xl font-bold text-slate-900">My Cards</h2>
+                                <button
+                                    onClick={() => setShowAddCard(true)}
+                                    className="text-sm font-semibold text-teal-600 hover:text-teal-700 bg-teal-50 hover:bg-teal-100 px-3 py-1.5 rounded-lg transition-colors"
+                                >
+                                    + Add Card
+                                </button>
+                            </div>
+                            <div className="flex gap-6 overflow-x-auto pb-6 scrollbar-hide snap-x max-w-[72rem]">
+                                {bankGroups.length === 0 ? (
+                                    <div
+                                        onClick={() => setShowAddCard(true)}
+                                        className="w-80 h-48 rounded-2xl border-2 border-dashed border-slate-300 flex flex-col items-center justify-center cursor-pointer hover:border-teal-400 hover:bg-teal-50/50 transition-all group shrink-0"
+                                    >
+                                        <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mb-3 group-hover:bg-teal-100 group-hover:text-teal-600 transition-colors">
+                                            <CreditCard className="w-6 h-6 text-slate-400 group-hover:text-teal-600" />
+                                        </div>
+                                        <p className="font-semibold text-slate-600 group-hover:text-teal-700">Add your first card</p>
+                                    </div>
+                                ) : (
+                                    bankGroups.map((group, i) => {
+                                        // group.cards has one entry per (last4, type) spelling,
+                                        // including "XXXX"/"Unknown" placeholders, which is where
+                                        // counts like "7 CARDS" came from. Only show real cards.
+                                        const summary = summarizeCards(group.cards);
+                                        return (
+                                            <BankCard
+                                                key={group.bankName}
+                                                bankName={group.bankName}
+                                                cardType={summary.typeLabel}
+                                                last4={summary.cards.length === 1 ? summary.cards[0].last4 : undefined}
+                                                last4List={summary.cards.length > 1 ? summary.cards.map(c => c.last4) : undefined}
+                                                name={userName}
+                                                colorTheme={i % 2 === 0 ? 'black' : 'blue'}
+                                                logoUrl={group.logoUrl}
+                                                stats={group.stats}
+                                                onClick={() => setSelectedBankGroup(group)}
+                                            />
+                                        );
+                                    })
+                                )}
+                            </div>
+                        </div>
+
+
+                        {/* Banners & Insights */}
+                        <div className="space-y-4">
+                            <GmailBackfillBanner
+                                isLinked={!!userEmail}
+                                onRetry={() => {
+                                    const userId = user?.phoneNumber || user?.uid;
+                                    if (userId) loadDashboardData(userId);
+                                }}
+                                onConnect={handleGmailConnect}
+                                connecting={gmailConnecting}
+                            />
+
+                            <CrisisAlertBanner
+                                totalIncome={totalIncome}
+                                totalExpense={totalExpense}
+                            />
+
+                            <SmartInsightCard
+                                insights={visibleInsights}
+                            />
+                        </div>
+
+                        {/* Goals & Net Worth Tiles (Layout Builder equivalent) */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm hover:shadow-md transition-shadow cursor-pointer" onClick={() => setActiveTab("goals")}>
+                                <div className="flex items-center justify-between mb-4">
+                                    <div className="p-3 bg-amber-100 text-amber-600 rounded-xl">
+                                        <Target className="w-6 h-6" />
+                                    </div>
+                                    <span className="text-2xl font-bold text-slate-900">{goals.length}</span>
+                                </div>
+                                <h3 className="font-bold text-slate-900">Active Goals</h3>
+                                {goals.length > 0 ? (
+                                    <p className="text-slate-500 text-sm">
+                                        Total Target: ₹{formatInr(goals.reduce((sum, g) => sum + g.targetAmount, 0))}
+                                    </p>
+                                ) : (
+                                    <>
+                                        <p className="text-slate-500 text-sm">No goals yet.</p>
+                                        <Link
+                                            href={dashboardTabHref("goals")}
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="inline-block mt-3 text-sm font-semibold text-teal-700 hover:text-teal-800"
+                                        >
+                                            Set your first goal →
+                                        </Link>
+                                    </>
+                                )}
+                            </div>
+
+                            <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm hover:shadow-md transition-shadow cursor-pointer" onClick={() => setActiveTab("portfolio")}>
+                                <div className="flex items-center justify-between mb-4">
+                                    <div className="p-3 bg-indigo-100 text-indigo-600 rounded-xl">
+                                        <Flag className="w-6 h-6" />
+                                    </div>
+                                    <span className="text-2xl font-bold text-slate-900">
+                                        {hasNetWorthData ? `${netWorth < 0 ? "−" : ""}₹${formatInr(Math.abs(netWorth))}` : "—"}
+                                    </span>
+                                </div>
+                                <h3 className="font-bold text-slate-900">Net Worth</h3>
+                                <p className="text-slate-500 text-sm">
+                                    {hasNetWorthData ? "Assets − Loans" : "Nothing tracked yet. Net worth is your assets minus your loans."}
+                                </p>
+                                {!hasNetWorthData && (
+                                    <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold">
+                                        <Link href={dashboardTabHref("portfolio")} onClick={(e) => e.stopPropagation()} className="text-teal-700 hover:text-teal-800">
+                                            Open portfolio →
+                                        </Link>
+                                        <Link href={dashboardTabHref("loans")} onClick={(e) => e.stopPropagation()} className="text-teal-700 hover:text-teal-800">
+                                            Add a loan →
+                                        </Link>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+
+
+                    </>
+                )}
             </div>
             {isGmailLinkOpen && (
                 <GmailLinkModal
@@ -1004,6 +965,6 @@ export default function Dashboard() {
             {user && (
                 <FiinnyBrainChat userPhone={user.phoneNumber || user.uid || ""} />
             )}
-        </div >
+        </>
     );
 }

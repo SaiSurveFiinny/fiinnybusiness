@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Check, User } from "lucide-react";
 import { ExpenseItem, FriendModel } from "@/lib/firestore";
+import { getTxTitle } from "@/lib/txDisplay";
 
 interface SplitExpenseModalProps {
     isOpen: boolean;
@@ -50,7 +51,7 @@ export default function SplitExpenseModal({ isOpen, onClose, expense, friends, o
                     <div>
                         <h3 className="text-lg font-bold text-slate-900">Split Expense</h3>
                         <p className="text-sm text-slate-500 truncate max-w-[200px]">
-                            {expense.note || expense.category || "Untitled"}
+                            {getTxTitle({ ...expense, kind: "expense" })}
                         </p>
                     </div>
                     <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-full transition-colors">

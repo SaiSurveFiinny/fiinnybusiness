@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lifemap/core/ads/ads_banner_card.dart';
 import 'package:lifemap/core/ads/ads_shell.dart';
@@ -9,6 +10,8 @@ import 'package:lifemap/models/group_model.dart';
 import 'package:lifemap/models/expense_item.dart';
 import 'package:lifemap/group/group_balance_math.dart'
     show computeSplits, computeNetByMember;
+import 'package:lifemap/group/ledger_math.dart'
+    show expenseParticipants, pairDelta;
 import 'package:intl/intl.dart';
 
 import 'package:lifemap/services/contact_name_service.dart';
@@ -236,6 +239,23 @@ class _FriendsScreenState extends State<FriendsScreen>
     _contactNames.addListener(_onContactNamesChanged);
     Future.microtask(
         () => FriendService().backfillNamesForUser(widget.userPhone));
+    Future.microtask(_repairFriendLinksOnce);
+  }
+
+  /// Re-links friendships whose reciprocal side was blocked by Firestore rules.
+  /// Runs once per phone per install (the flag is set only after it succeeds).
+  Future<void> _repairFriendLinksOnce() async {
+    final me = widget.userPhone;
+    if (me.isEmpty) return;
+    final key = 'friend_links_repair_v1_$me';
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(key) ?? false) return;
+      await FriendService().repairMutualLinks(me);
+      await prefs.setBool(key, true);
+    } catch (_) {
+      // Retry on the next open.
+    }
   }
 
   @override
@@ -887,50 +907,12 @@ bool _isSettlement(ExpenseItem e) {
   return false;
 }
 
-Set<String> _participantsOf(ExpenseItem e) {
-  final s = <String>{};
-  if (e.payerId.isNotEmpty) s.add(e.payerId);
-  s.addAll(e.friendIds);
-  if (e.customSplits != null && e.customSplits!.isNotEmpty) {
-    s.addAll(e.customSplits!.keys);
-  }
-  return s;
-}
-
-Map<String, double> _splitsOf(ExpenseItem e) {
-  if (e.customSplits != null && e.customSplits!.isNotEmpty) {
-    return Map<String, double>.from(e.customSplits!);
-  }
-  final parts = _participantsOf(e).toList();
-  if (parts.isEmpty) return const {};
-  final each = e.amount / parts.length;
-  return {for (final id in parts) id: each};
-}
-
 /// Signed pair delta between 'you' and 'other':
 /// + => other owes YOU; - => YOU owe other; 0 => no effect.
-double _pairSigned(ExpenseItem e, String you, String other) {
-  final parts = _participantsOf(e);
-  if (!parts.contains(you) || !parts.contains(other)) return 0.0;
-
-  if (_isSettlement(e)) {
-    final others = e.friendIds;
-    if (others.isEmpty) return 0.0;
-    final perOther = e.amount / others.length;
-    if (e.payerId == you && others.contains(other)) return perOther;
-    if (e.payerId == other && others.contains(you)) return -perOther;
-    return 0.0;
-  }
-
-  final splits = _splitsOf(e);
-  if (e.payerId == you && splits.containsKey(other)) {
-    return splits[other] ?? 0.0; // they owe you
-  }
-  if (e.payerId == other && splits.containsKey(you)) {
-    return -(splits[you] ?? 0.0); // you owe them
-  }
-  return 0.0; // third-party paid
-}
+double _pairSigned(ExpenseItem e, String you, String other) =>
+    // One balance formula for the whole app (lib/group/ledger_math.dart);
+    // it also counts old "they paid" records that listed only the payer.
+    pairDelta(e, you, other);
 
 // Overall totals (like Splitwise header)
 class _OverallTotals {
@@ -946,7 +928,7 @@ _OverallTotals _computeOverallTotals(
   final perPerson = <String, double>{};
 
   for (final e in allTx) {
-    final parts = _participantsOf(e);
+    final parts = expenseParticipants(e, ledgerOwner: you);
     for (final other in parts) {
       if (other == you) continue;
       final d = _pairSigned(e, you, other);
@@ -1208,14 +1190,16 @@ class AllTab extends StatelessWidget {
                   final members =
                       g.memberPhones.where((p) => p != userPhone).toList();
 
-                  for (final e in gtx) {
-                    for (final m in members) {
-                      final d = _pairSigned(e, userPhone, m);
-                      if (d > 0) {
-                        owedToYou += d;
-                      } else if (d < 0) {
-                        youOwe += (-d);
-                      }
+                  // Net each member over all the group's expenses FIRST, then add up:
+                  // summing per expense never cancelled out, so a settled group never
+                  // showed "All settled".
+                  for (final m in members) {
+                    final d = gtx.fold<double>(
+                        0.0, (sum, e) => sum + _pairSigned(e, userPhone, m));
+                    if (d > 0.005) {
+                      owedToYou += d;
+                    } else if (d < -0.005) {
+                      youOwe += (-d);
                     }
                   }
                   owedToYou = double.parse(owedToYou.toStringAsFixed(2));
@@ -1676,14 +1660,16 @@ class GroupsTab extends StatelessWidget {
                   double owedToYou = 0.0, youOwe = 0.0;
                   final members =
                       g.memberPhones.where((p) => p != userPhone).toList();
-                  for (final e in gtx) {
-                    for (final m in members) {
-                      final d = _pairSigned(e, userPhone, m);
-                      if (d > 0) {
-                        owedToYou += d;
-                      } else if (d < 0) {
-                        youOwe += (-d);
-                      }
+                  // Net each member over all the group's expenses FIRST, then add up:
+                  // summing per expense never cancelled out, so a settled group never
+                  // showed "All settled".
+                  for (final m in members) {
+                    final d = gtx.fold<double>(
+                        0.0, (sum, e) => sum + _pairSigned(e, userPhone, m));
+                    if (d > 0.005) {
+                      owedToYou += d;
+                    } else if (d < -0.005) {
+                      youOwe += (-d);
                     }
                   }
                   owedToYou = double.parse(owedToYou.toStringAsFixed(2));

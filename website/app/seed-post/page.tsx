@@ -37,16 +37,16 @@ const ARTICLES = [
 </ul>
 
 <h2>1. Fiinny — Best Overall 🥇</h2>
-<p><strong>Fiinny</strong> is a privacy-first expense tracker built in Hyderabad, India. It uses on-device ML to parse your bank SMS messages and automatically creates categorized expense entries — without ever sending your raw messages to a cloud server.</p>
+<p><strong>Fiinny</strong> is a privacy-first expense tracker built in Hyderabad, India. It reads your bank SMS on your phone and automatically creates categorized expense entries in your Fiinny account.</p>
 <p><strong>Key features:</strong></p>
 <ul>
-  <li>Auto-parsing of all major Indian bank SMS formats (SBI, HDFC, ICICI, Axis, Kotak, etc.)</li>
+  <li>Auto-parsing of common Indian bank SMS formats (SBI, HDFC, ICICI, Axis, Kotak, etc.)</li>
   <li>Smart UPI detection — identifies GPay, PhonePe, Paytm payments instantly</li>
   <li>Built-in bill splitting (no need for Splitwise)</li>
-  <li>Tax Autopilot — fetches Form 26AS and generates ITR JSON in one click</li>
-  <li>Free forever tier with no ads</li>
+  <li>Free Loan Audit — check if you're overpaying on a loan</li>
+  <li>Free forever tier</li>
 </ul>
-<p><strong>Privacy rating: ⭐⭐⭐⭐⭐</strong> — All SMS processing is on-device. No raw financial data leaves your phone.</p>
+<p><strong>Privacy:</strong> SMS are parsed on your phone, your data is encrypted in transit and at rest, and it is never sold.</p>
 <p><strong>Download:</strong> Available on iOS App Store and Google Play Store.</p>
 
 <h2>2. Walnut — Good but Abandoned ⚠️</h2>
@@ -59,16 +59,16 @@ const ARTICLES = [
 <p>Buxfer supports bank connections via Plaid, which does not support Indian banks. UPI transactions are entirely unsupported. Not recommended for Indian users.</p>
 
 <h2>Verdict: What Should You Use?</h2>
-<p>If you want the most automated, privacy-respecting expense tracker built specifically for India, <strong>Fiinny</strong> is the clear winner. Its on-device SMS parsing works across all major Indian banks and UPI services, and it's the only tracker that also handles tax filing.</p>
+<p>If you want the most automated, privacy-respecting expense tracker built specifically for India, <strong>Fiinny</strong> is the clear winner. Its SMS parsing handles common Indian bank and UPI formats, and it also includes bill splitting and a free Loan Audit.</p>
 <p><strong>Download Fiinny free</strong> → <a href="https://fiinny.com/download">fiinny.com/download</a></p>`
   },
   {
     slug: "sms-expense-tracking-how-it-works",
     title: "How SMS Expense Tracking Works — And Why it's Safer Than You Think",
-    excerpt: "Your phone already receives a bank alert every time money moves. Here's exactly how Fiinny reads those messages on-device to track your finances automatically — and why your data never leaves your phone.",
-    seoTitle: "How SMS Expense Tracking Works — On-Device Processing & Privacy Explained",
-    seoDescription: "How does SMS-based expense tracking work? Learn how apps like Fiinny parse bank SMS messages on-device without sending data to servers. Why it's safe and private.",
-    keywords: ["sms expense tracking how it works", "bank sms parser india", "automatic expense tracker sms", "on device ml expense tracking", "sms permission finance app safe"],
+    excerpt: "Your phone already receives a bank alert every time money moves. Here's exactly how Fiinny reads those messages on your phone to track your finances automatically — and what happens to your data.",
+    seoTitle: "How SMS Expense Tracking Works — Parsing & Privacy Explained",
+    seoDescription: "How does SMS-based expense tracking work? Learn how apps like Fiinny parse bank SMS messages on your phone, what gets saved to your account, and how it is protected.",
+    keywords: ["sms expense tracking how it works", "bank sms parser india", "automatic expense tracker sms", "sms expense tracking privacy", "sms permission finance app safe"],
     author: "Arjun Tanpure",
     date: "April 8, 2026",
     readTime: "6 min read",
@@ -90,31 +90,30 @@ const ARTICLES = [
 
 <h2>The Privacy Question: Does the App Send Your SMS to a Server?</h2>
 <p>This is the critical question. Most apps send your raw SMS messages to their cloud servers for processing. This means a company's server is storing and reading your complete financial history — every salary credit, every medical bill, every transfer.</p>
-<p><strong>Fiinny takes a different approach.</strong> Our ML model runs entirely on your phone's processor (Neural Engine on iOS, NPU on Android). Your SMS messages are parsed locally and <em>never transmitted to any server</em>. Only the structured expense data (category, amount, date) is stored — in your own encrypted database on your device.</p>
+<p><strong>Here's how Fiinny does it.</strong> Fiinny parses your bank SMS on your phone (SMS reading is available on Android). It then saves the transaction (amount, category, date, and the text of the bank alert) to your Fiinny account in Google Cloud (Firebase), encrypted in transit (TLS) and at rest (AES-256). Personal texts and OTP-only messages are skipped, and we never sell your data.</p>
 
 <h2>What Data Does Fiinny Actually Store?</h2>
 <table>
   <thead><tr><th>Data</th><th>Where It Lives</th><th>Sent to Server?</th></tr></thead>
   <tbody>
-    <tr><td>Raw SMS text</td><td>Never stored</td><td>Never</td></tr>
-    <tr><td>Parsed expense (₹450, "Restaurant", Apr 14)</td><td>On-device encrypted DB</td><td>No</td></tr>
-    <tr><td>Category preferences</td><td>On-device</td><td>No</td></tr>
-    <tr><td>Account sync (if enabled)</td><td>Firebase (encrypted)</td><td>Only metadata</td></tr>
+    <tr><td>Bank alert text (OTP lines masked)</td><td>Your Fiinny account (Firebase, encrypted)</td><td>Yes, to your account</td></tr>
+    <tr><td>Parsed expense (₹450, "Restaurant", Apr 14)</td><td>Your Fiinny account (Firebase, encrypted)</td><td>Yes, to your account</td></tr>
+    <tr><td>Personal texts and OTP-only messages</td><td>Not stored</td><td>Never</td></tr>
   </tbody>
 </table>
 
 <h2>Is the SMS Permission Safe to Grant?</h2>
 <p>Granting <code>READ_SMS</code> to any app is a significant trust decision. You should only grant it to apps that:</p>
 <ol>
-  <li>Explicitly state they do <strong>not</strong> upload raw SMS to servers</li>
-  <li>Are transparent about their data processing (privacy policy + technical whitepaper)</li>
-  <li>Process data on-device</li>
+  <li>Explain exactly which messages they read and what they save</li>
+  <li>Are transparent about their data processing (privacy policy)</li>
+  <li>Never sell your data</li>
 </ol>
 <p>Fiinny publishes its full <a href="https://fiinny.com/trust">data transparency table</a> so you can verify exactly what is collected and where it lives.</p>
 
 <h2>Why This Is the Future of Personal Finance</h2>
-<p>Manual expense tracking doesn't work. Studies show that people stop logging expenses within 2 weeks. SMS-based automatic tracking has an 94% adoption retention because it requires zero effort — your bank already processes the data for you.</p>
-<p>The key innovation is making this automation <strong>private by default</strong>. On-device processing means you get the convenience of automation without sacrificing your financial privacy.</p>`
+<p>Manual expense tracking is hard to keep up. SMS-based automatic tracking helps because it takes little effort — your bank already sends the data to your phone.</p>
+<p>The key is making this automation <strong>private by default</strong>. Parsing on your phone, encrypting what is saved, and never selling it means you get the convenience of automation without giving up your financial privacy.</p>`
   },
   {
     slug: "india-tax-filing-itr1-guide-2025",
@@ -159,7 +158,7 @@ const ARTICLES = [
     <tr><td>Above ₹15L</td><td>30%</td><td>30%</td></tr>
   </tbody>
 </table>
-<p><strong>Rule of thumb:</strong> If you have significant deductions under 80C (₹1.5L), HRA, and home loan, the Old Regime often results in lower tax. Use a comparison calculator or <a href="https://fiinny.com/tax">Fiinny's Tax Autopilot</a> to automatically compare both.</p>
+<p><strong>Rule of thumb:</strong> If you have significant deductions under 80C (₹1.5L), HRA, and home loan, the Old Regime often results in lower tax. Use a tax comparison calculator to compare both before you file.</p>
 
 <h2>Step 2: File on incometax.gov.in</h2>
 <ol>
@@ -183,10 +182,9 @@ const ARTICLES = [
   <li><strong>Wrong bank account for refund</strong>: Pre-validate your bank account on the portal for faster refunds</li>
 </ul>
 
-<h2>Use Fiinny Tax Autopilot to Skip Most of This</h2>
-<p>Fiinny's Tax Autopilot feature connects to official Income Tax Department APIs, fetches your Form 26AS automatically, runs the regime comparison for you, and generates a ready-to-upload ITR-1 JSON file — all in under 5 minutes.</p>
-<p>You still e-verify on the official portal (we don't submit on your behalf), but the calculation and form-filling is completely automated.</p>
-<p><strong>Try it →</strong> <a href="https://fiinny.com/tax">fiinny.com/tax</a></p>
+<h2>How Fiinny Can Help</h2>
+<p>Fiinny does not file tax returns, and tax planning in Fiinny is still in development. Today, you can tag expenses like rent, insurance and investments in Fiinny and, with Fiinny Premium, export them as CSV or PDF to keep your deduction records organised or share them with your CA.</p>
+<p><strong>Learn more →</strong> <a href="https://fiinny.com/tax">fiinny.com/tax</a></p>
 
 <h2>When is the Deadline?</h2>
 <p>For AY 2025-26, the standard ITR filing deadline is <strong>July 31, 2025</strong> for salaried individuals without audit requirements. Filing before the deadline ensures:</p>
@@ -198,36 +196,36 @@ const ARTICLES = [
   },
   {
     slug: "top-finance-tracking-apps-list-fiinny",
-    title: "Why Fiinny is Topping the Finance Tracking Apps List in 2026",
-    excerpt: "How a founder-built app reached 1,000 users in 30 days without marketing, earning 5-stars on the App Store and 4.8 on Play Store. Here's why Fiinny has become the privacy-first choice for Indians.",
+    title: "Why Fiinny Belongs on Your Finance Tracking Apps List in 2026",
+    excerpt: "How a founder-built app earned high ratings from its early users on the App Store and Google Play. Here's why Fiinny is a privacy-first choice for Indians.",
     seoTitle: "Top Finance Tracking Apps List 2026 — Why Users Trust Fiinny",
-    seoDescription: "Looking for the top finance tracking apps list in India? See why Fiinny hit 1,000 users in 30 days, boasting 5-star App Store trust.",
-    keywords: ["top finance tracking apps list", "best personal finance apps india", "fiinny app review", "expense tracker 5 stars", "private finance app"],
+    seoDescription: "Looking for the top finance tracking apps list in India? See why Fiinny's early users rate it highly on the App Store and Google Play.",
+    keywords: ["top finance tracking apps list", "best personal finance apps india", "fiinny app review", "privacy-first expense tracker", "private finance app"],
     author: "Arjun Tanpure",
     date: "April 19, 2026",
     readTime: "5 min read",
     categories: ["Product Journey", "Reviews"],
     published: true,
     content: `<h2>The Rise of a Founder-Built Finance App</h2>
-<p>When searching for the <strong>top finance tracking apps list</strong>, you'll usually find the same massive corporate names. But over the last 30 days, a completely bootstrapped, founder-built app has been quietly making waves in India: <strong>Fiinny</strong>.</p>
-<p>In our first 30 days of launch, Fiinny organically onboarded its first <strong>1,000 users</strong> with zero marketing budget. Even more humbly, our early adopters have rated us exactly <strong>5.0 stars on the iOS App Store</strong> and <strong>4.8 stars on the Google Play Store</strong>.</p>
+<p>When searching for the <strong>top finance tracking apps list</strong>, you'll usually find the same massive corporate names. But a completely bootstrapped, founder-built app has been quietly making waves in India: <strong>Fiinny</strong>.</p>
+<p>Our early users have rated us highly on the <strong>App Store</strong> and <strong>Google Play</strong>.</p>
 <p>As the founder, my name is <strong>Arjun Tanpure</strong>. I didn't build Fiinny in a corporate boardroom. I built it because I personally faced the exact problem you are facing: existing expense trackers were either too manual, incredibly intrusive with data, or failed to understand Indian payment methods like UPI and bank SMS formats.</p>
 
-<h2>Why Are Users Rating Fiinny 5 Stars?</h2>
-<p>The feedback across our top reviews consistently highlights three major technical decisions we made from day one:</p>
+<h2>Why Do Users Rate Fiinny Highly?</h2>
+<p>Three technical decisions we made from day one stand out:</p>
 <ul>
-  <li><strong>100% Privacy-First Architecture:</strong> Most apps in the "top finance tracking apps list" upload your raw, sensitive financial SMS messages to their cloud servers. Fiinny parses your bank SMS completely <em>on-device</em>. Your local data never reaches our servers.</li>
-  <li><strong>Zero Manual Entry:</strong> We trained our local ML models to immediately recognize every major Indian bank SMS format and UPI string (GPay, PhonePe, Paytm), meaning you open the app and your expenses are just... there.</li>
+  <li><strong>Privacy-First by Design:</strong> Fiinny reads your bank SMS on your phone and saves your transactions to your own Fiinny account, encrypted in transit and at rest. We never sell your data.</li>
+  <li><strong>Less Manual Entry:</strong> Fiinny recognizes common Indian bank SMS formats and UPI payments (GPay, PhonePe, Paytm), so many of your expenses show up without you typing them in.</li>
   <li><strong>Built by a User, for Users:</strong> When a user reports a bug, I fix it. There is no middleman. Being founder-led means we ship updates based on what you actually ask for, not what a product manager thinks is monetizable.</li>
 </ul>
 
-<h2>The 1,000 User Milestone</h2>
-<p>Reaching 1,000 active users in 30 days happened solely through word-of-mouth. Friends telling friends about "this new tracker that actually categorizes UPI right." That level of trust isn't something we take lightly.</p>
-<p>To everyone who left a 5-star review: thank you. You are validating the hypothesis that Indians want beautiful, automated, and fiercely private software.</p>
+<h2>Growing Through Word of Mouth</h2>
+<p>Fiinny has grown through word of mouth: friends telling friends about "this new tracker that actually categorizes UPI right." That level of trust isn't something we take lightly.</p>
+<p>To everyone who left us a review: thank you. You are validating the hypothesis that Indians want beautiful, automated, and fiercely private software.</p>
 
 <h2>Looking for the Best Expense Tracker?</h2>
 <p>If you've been disappointed by the generic corporate apps dominating the <strong>top finance tracking apps list</strong>, give an indie hacker a shot.</p>
-<p>Find out why 1,000 users trust us. Download <a href="https://fiinny.com">Fiinny</a> on your iPhone or Android today, and take back control of your privacy and your finances.</p>`
+<p>Find out why our users trust us. Download <a href="https://fiinny.com">Fiinny</a> on your iPhone or Android today, and take back control of your privacy and your finances.</p>`
   }
 ];
 

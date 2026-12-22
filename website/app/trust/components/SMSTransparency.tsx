@@ -44,9 +44,9 @@ export default function SMSTransparency() {
                     <div className="md:w-2/3 bg-slate-50 rounded-2xl p-6 border border-slate-100">
                         <ul className="grid sm:grid-cols-2 gap-4">
                             <CheckItem text="Read-only access" />
-                            <CheckItem text="On-device processing ONLY" />
-                            <CheckItem text="We NEVER read OTPs" />
-                            <CheckItem text="We NEVER read personal texts" />
+                            <CheckItem text="Bank alerts parsed on your phone" />
+                            <CheckItem text="OTP-only messages are skipped" />
+                            <CheckItem text="Personal texts are never saved" />
                             <CheckItem text="Revoke permission anytime" />
                             <CheckItem text="App works fully with manual entry" />
                         </ul>
@@ -54,7 +54,7 @@ export default function SMSTransparency() {
                         <div className="mt-6 flex items-start gap-3 p-4 bg-blue-50/50 rounded-xl border border-blue-100">
                             <Info size={18} className="text-blue-600 mt-0.5" />
                             <p className="text-xs text-blue-800 leading-relaxed">
-                                <strong>Why we ask?</strong> If allowed, our AI simply reads transaction alerts from your bank (e.g., "Spent Rs 500") to automate your expense tracking.
+                                <strong>Why we ask?</strong> If allowed, Fiinny reads transaction alerts from your bank (e.g., "Spent Rs 500") to automate your expense tracking. The transaction and the alert text are saved to your Fiinny account.
                             </p>
                         </div>
                     </div>

@@ -75,7 +75,7 @@ export default function ProblemSection() {
             <ul className="space-y-5 relative z-10">
               {[
                 "Auto-capture transactions in real-time",
-                "Zero-knowledge privacy architecture",
+                "Your data is never sold",
                 "Insights that predict your future cash",
                 "Unlimited freedom to track and split",
                 "Private by design"

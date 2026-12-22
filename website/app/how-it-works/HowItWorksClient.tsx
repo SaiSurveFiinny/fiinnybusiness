@@ -6,12 +6,14 @@ import { motion } from "framer-motion";
 import { Zap, Users, PieChart, FileText, ChevronDown, CheckCircle2, ArrowRight } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import LandingFooter from "@/components/landing/LandingFooter";
+import AdSenseScript from "@/components/ads/AdSenseScript";
+import BlogAd from "@/components/blog/BlogAd";
 
 const steps = [
   {
     step: "01",
     title: "Connect & Auto-Capture",
-    desc: "Give Fiinny permission to read bank SMS messages. Our on-device ML engine instantly parses every transaction — amounts, merchants, categories — without ever sending your data to a server.",
+    desc: "Give Fiinny permission to read bank SMS messages. Fiinny parses each transaction on your phone — amounts, merchants, categories — and saves it to your Fiinny account, encrypted in transit and at rest.",
     icon: <Zap className="w-6 h-6 text-white" />,
     color: "from-amber-400 to-orange-500",
     shadow: "shadow-orange-200",
@@ -19,8 +21,8 @@ const steps = [
     image: "/assets/images/3d-analytics.png",
     checks: [
       "Auto-categorises UPI, NEFT, debit card & credit card",
-      "Works offline — fully on-device processing",
-      "No manual entry ever again",
+      "Bank SMS parsed on your phone",
+      "Far less manual entry",
     ],
   },
   {
@@ -55,17 +57,17 @@ const steps = [
   },
   {
     step: "04",
-    title: "File Tax — Autopilot",
-    desc: "Enter your PAN. Fiinny fetches your Form 26AS via official Income Tax APIs, calculates your best regime, and generates a ready-to-file ITR JSON — in minutes.",
+    title: "Check Your Loan — Free",
+    desc: "Run a free Loan Audit. Answer a few questions about your loan and Fiinny estimates whether renegotiating with your bank or refinancing could lower your EMI or the total interest you pay.",
     icon: <FileText className="w-6 h-6 text-white" />,
     color: "from-violet-400 to-purple-600",
     shadow: "shadow-violet-200",
     align: "right",
     image: "/assets/images/3d-goals.png",
     checks: [
-      "Official Income Tax Dept API integration",
-      "Old regime vs New regime comparison",
-      "One-click ITR-1 JSON download",
+      "No document upload needed",
+      "Estimated savings range",
+      "A clear next step",
     ],
   },
 ];
@@ -208,6 +210,13 @@ export default function HowItWorksClient() {
           </motion.div>
         </section>
       </main>
+
+      {/* Ad slot: signed-out visitors only, renders nothing until a real
+          AdSense slot id is set (NEXT_PUBLIC_ADSENSE_SLOT_PAGE). */}
+      <AdSenseScript />
+      <div className="max-w-5xl mx-auto px-6">
+        <BlogAd slot={process.env.NEXT_PUBLIC_ADSENSE_SLOT_PAGE} format="horizontal" />
+      </div>
 
       <LandingFooter />
     </div>

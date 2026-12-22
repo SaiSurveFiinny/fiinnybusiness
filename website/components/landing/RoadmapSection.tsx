@@ -17,14 +17,14 @@ const comingSoonFeatures = [
     title: "Predictive Nudges",
     desc: "Avoid overspending before it happens.",
     color: "from-violet-500 to-indigo-600",
-    tag: "Coming Q3",
+    tag: "Coming soon",
   },
   {
     icon: Brain,
     title: "Context-aware Guidance",
     desc: "Financial advice that understands you.",
     color: "from-amber-500 to-orange-600",
-    tag: "Coming Q4",
+    tag: "Coming soon",
   },
 ];
 

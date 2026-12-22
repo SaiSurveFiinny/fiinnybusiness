@@ -131,6 +131,11 @@ class PartnerChatTabState extends State<PartnerChatTab> {
       'from': widget.currentUserId,
       'to': widget.partnerUserId,
       'message': msg,
+      // The deployed onChatMessageCreated function reads senderUid + text;
+      // without them it treated every participant (incl. the sender) as a
+      // recipient with an empty body, so friends never got a chat push.
+      'senderUid': widget.currentUserId,
+      'text': type == 'text' ? msg : '[$type]',
       'timestamp': now,
       'type': type, // 'text' | 'sticker' | 'image' | 'file' | 'discussion'
       'edited': false,

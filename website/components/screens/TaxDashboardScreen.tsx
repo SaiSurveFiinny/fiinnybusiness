@@ -104,9 +104,12 @@ export default function TaxDashboardScreen({ expenses, incomes, userProfile }: T
         <div className="space-y-6 max-w-full overflow-x-hidden">
             {/* Header */}
             <div>
-                <h2 className="text-2xl font-bold text-slate-900">Tax Autopilot</h2>
+                <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-3 flex-wrap">
+                    Tax Autopilot
+                    <span className="bg-yellow-400 text-teal-900 text-xs font-black px-2 py-0.5 rounded-full uppercase tracking-wider">Coming soon</span>
+                </h2>
                 <p className="text-slate-500">
-                    Live calculation for FY {currentFYStart.getFullYear()}-{currentFYStart.getFullYear() + 1}
+                    Early preview: a rough estimate for FY {currentFYStart.getFullYear()}-{currentFYStart.getFullYear() + 1} from the transactions you track in Fiinny
                 </p>
             </div>
 
@@ -298,7 +301,7 @@ export default function TaxDashboardScreen({ expenses, incomes, userProfile }: T
             <div className="bg-blue-50 text-blue-800 p-4 rounded-xl text-sm flex gap-3 items-start">
                 <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                 <p>
-                    <strong>Disclaimer:</strong> This is a simulation based on your parsed transactions in Fiinny. It is not an official ITR calculation. Final eligibility for deductions depends on official receipts and declarations. For accurate filing, we recommend utilizing the fully integrated ERI service when filling.
+                    <strong>Disclaimer:</strong> This is a simulation based on your parsed transactions in Fiinny. It is not an official ITR calculation, and Fiinny does not file tax returns. Final eligibility for deductions depends on official receipts and declarations. For filing, use the Income Tax e-filing portal or consult your CA.
                 </p>
             </div>
 
