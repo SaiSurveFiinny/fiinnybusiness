@@ -122,7 +122,33 @@ Follow this sequence for every change:
 
 ---
 
-## 8. Current Refactor Context (as of May 2026)
+## 8. Navbar ↔ Super Admin Module Access Sync Rule
+
+**Whenever a new navbar module or sub-section is introduced, or an existing one is renamed, moved, added, or removed, the Super Admin → Plans → Module Access configuration must also be reviewed and updated.**
+
+The authoritative files are:
+
+| What changed | Files to update |
+|---|---|
+| New top-level module (e.g. a new feature section) | `src/utils/subscriptionCatalog.ts` — add a `SubscriptionModule` entry; `src/utils/subscriptionPlans.ts` — add screen to relevant plan seed arrays (`RETAILER_SCREENS`, `DISTRIBUTOR_SCREENS`, `MANUFACTURER_SCREENS`) |
+| New nav item that is a **sub-item of an existing module** (e.g. a new page inside POS or Worklist) | Add its `AppScreen` to the appropriate entry in `MODULE_COROLLARY_SCREENS` in `src/utils/subscriptionPlans.ts` — do NOT add it as a standalone `SubscriptionModule` |
+| New nav item sub-section needing fine-grained plan control | `src/utils/featurePermissions.ts` — add a `PermissionSection` under the right module; `src/utils/subscriptionCatalog.ts` — add `sec('module.newSection')` to the module's `sections[]` |
+| Nav item removed | Remove its `SubscriptionModule` entry or corollary reference; remove its screen from seed arrays if it no longer applies |
+| Nav path that shares a screen | Add to `NAV_FEATURE_GROUP` in `subscriptionCatalog.ts` |
+
+**Checklist before marking a navbar change complete:**
+1. The screen is represented in `SUBSCRIPTION_MODULES` in `subscriptionCatalog.ts`.
+2. The permission identifier and hierarchy are correct (screen key matches `AppScreen`, feature id matches `PERMISSION_MODULES`).
+3. The plan seed arrays in `subscriptionPlans.ts` include/exclude the screen correctly for each plan tier.
+4. Nav visibility respects the subscription gate (`hasPlanScreen`) — verify by checking `screenKey` on the nav item matches the `screen` field on its `SubscriptionModule`.
+5. Direct route access is gated by the same screen via `ProtectedRoute` (see `src/utils/routePermissions.ts`).
+6. Existing role-based permissions and backward compatibility are preserved.
+
+**A navbar change is NOT complete until its Super Admin module-access implications have been verified.**
+
+---
+
+## 9. Current Refactor Context (as of May 2026)
 
 **Branch:** `refactor/navbar`
 

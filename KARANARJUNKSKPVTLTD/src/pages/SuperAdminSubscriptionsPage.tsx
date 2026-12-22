@@ -373,9 +373,19 @@ export default function SuperAdminSubscriptionsPage() {
     }, [isSuperAdmin, currentUser?.uid, currentUser?.email, userRole]);
 
     // Open a tenant's normal ERP dashboard with full Super Admin access.
+    // Navigate to the most suitable dashboard for the business's plan:
+    //   • B2B Dashboard (/dashboard)       — distributor / manufacturer plans
+    //   • B2C Dashboard (/b2c-dashboard)   — retailer plans (no B2B screen)
+    //   • Settings (/settings)             — no plan assigned (always accessible)
     const openTenantDashboard = (row: TenantRow) => {
         enterTenantView(row.tenantId, row.businessName);
-        navigate('/dashboard');
+        const planScreens = new Set(plans[row.subscription?.planId ?? '']?.screens ?? []);
+        const dest = planScreens.has('dashboard')
+            ? '/dashboard'
+            : planScreens.has('b2c_dashboard')
+            ? '/b2c-dashboard'
+            : '/settings';
+        navigate(dest);
     };
 
     // Active section is driven by the URL hash so refresh/back/forward all work and

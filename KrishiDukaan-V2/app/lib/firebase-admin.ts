@@ -41,3 +41,16 @@ export function getAdminStorage() {
   if (!_adminStorage) { const app = initAdminApp(); _adminStorage = getStorage(app); }
   return _adminStorage;
 }
+
+// Eagerly resolve ADC credentials on Cloud Run so the first real request on a
+// cold-start instance doesn't fail while the GCP metadata server warms up.
+// A lightweight Firestore read forces the credential fetch and caches the token;
+// all subsequent reads in the same instance reuse it. K_SERVICE is only set in
+// Cloud Run, so this is a no-op in local dev.
+if (typeof process !== "undefined" && process.env.K_SERVICE) {
+  void getAdminDb()
+    .collection("_warmup")
+    .doc("_")
+    .get()
+    .catch(() => {});
+}
