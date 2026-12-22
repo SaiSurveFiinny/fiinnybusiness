@@ -1,7 +1,7 @@
 import { NAV_PERM } from './utils/navPermissions';
 import { useState, useEffect, lazy, Suspense, startTransition } from 'react';
 import { BrowserRouter, Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
-import { Home, Users, UserPlus, LogOut, ReceiptText, ShieldAlert, Calculator, Settings, Package, ChevronDown, Layers, Truck, ShoppingCart, BarChart3, Activity, Bell, ClipboardList, Star, Link2, Bot, Loader2, Menu, X, Target, Sun, Moon, Receipt, HelpCircle, LifeBuoy, ArrowLeft } from 'lucide-react';
+import { Home, Users, UserPlus, LogOut, ReceiptText, ShieldAlert, Calculator, Settings, Package, ChevronDown, Layers, Truck, ShoppingCart, BarChart3, Activity, Bell, ClipboardList, Star, Link2, Bot, Loader2, Menu, X, Target, Sun, Moon, Receipt, HelpCircle, LifeBuoy, ArrowLeft, MapPin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import LanguageSwitcher from './components/LanguageSwitcher';
 import GlobalNavSearch from './components/GlobalNavSearch';
@@ -98,6 +98,8 @@ const SupplierLedgerDetailPage = lazy(() => import('./pages/SupplierLedgerDetail
 const CareOffReconcilePage    = lazy(() => import('./pages/CareOffReconcilePage'));
 const SupplierInvoicePage     = lazy(() => import('./pages/SupplierInvoicePage'));
 const SalesTargetsPage        = lazy(() => import('./pages/SalesTargetsPage'));
+const FieldSalesPage          = lazy(() => import('./pages/FieldSalesPage'));
+const SalesTeamPage           = lazy(() => import('./pages/SalesTeamPage'));
 const ExpensePage             = lazy(() => import('./pages/ExpensePage'));
 const NotFoundPage            = lazy(() => import('./pages/NotFoundPage'));
 const HelpCenterPage          = lazy(() => import('./pages/HelpCenterPage'));
@@ -261,6 +263,10 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
   // Paths sales role is allowed to see in the sidebar nav
   const salesWorkspace = isSalesUser && permissions.sales?.worklist && hasPlanScreen('worklist');
   const salesWorklist = salesWorkspace && can('navbar.worklist.view') && isFeatureGroupAllowed('worklist', planEntitlements);
+  // Field Sales is a paid add-on: visible only when the tenant's plan includes it.
+  const fieldSalesOn = isFeatureGroupAllowed('fieldSales', planEntitlements);
+  const salesField = isSalesUser && fieldSalesOn;
+  const isSalesManager = userRole === 'admin' || userRole === 'analyst';
 
   const mainNavItems = [
     { path: '/reports', icon: <BarChart3 size={19} />, label: 'Reports', screenKey: 'analytics' },
@@ -305,6 +311,8 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
     // Sales Returns now lives as a sub-tab inside POS Billing (/pos#sales-returns);
     // the standalone nav entry was removed. The /sales-returns route still redirects there.
     { path: '/online-orders', icon: <ShoppingCart size={19} />, label: 'Online Orders', screenKey: 'online_orders' },
+    // Field Sales add-on (manager view). Plan-gated by the fieldSales feature group.
+    { path: '/sales-team', icon: <MapPin size={19} />, label: t('fieldSales.nav.salesTeam'), screenKey: 'worklist' },
   ];
 
   // 'worklist' and 'analytics' each cover several screens, so the basic plan cannot be
@@ -316,6 +324,8 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
   const navItems = mainNavItems.filter(item => {
     if (!isOwner && !isShopkeeper) return false;
     if (isShopkeeper && BASIC_PLAN_HIDDEN_PATHS.includes(item.path)) return false;
+    // The Sales Team page is for the business's admins/analysts only.
+    if (item.path === '/sales-team' && !isSalesManager) return false;
     // Subscription plan gate — hide screens the tenant's plan excludes (rule 1),
     // plus the feature group for screen-sharing modules (e.g. Supplier Ledger).
     if (!hasPlanScreen(item.screenKey as AppScreen)) return false;
@@ -357,6 +367,7 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
   const searchPages = [
     ...((isOwner || isShopkeeper) ? navItems : []),
     ...((userRole === 'admin' || isShopkeeper) ? adminItems : []),
+    ...(salesField ? [{ path: '/field-sales', label: t('fieldSales.nav.fieldSales') }] : []),
     ...(salesWorkspace ? [{ path: '/sales-targets', label: 'Sales Targets' }] : []),
     ...(salesWorklist ? [{ path: '/worklist', label: 'Worklist' }] : []),
     ...(userRole === 'retailer' ? [{ path: '/worklist', label: 'My Orders' }, { path: '/settings', label: 'Settings' }] : []),
@@ -526,10 +537,11 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
         )}
 
         {/* Sales quick nav */}
-        {salesWorkspace && (
+        {(salesWorkspace || salesField) && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
             <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.08em', padding: '0.25rem 1rem', marginBottom: '0.2rem' }}>My Workspace</div>
-            <Link to="/sales-targets" style={navLinkStyle('/sales-targets')} onClick={() => setDrawerOpen(false)}><Target size={19} /> Sales Targets</Link>
+            {salesField && <Link to="/field-sales" style={navLinkStyle('/field-sales')} onClick={() => setDrawerOpen(false)}><MapPin size={19} /> {t('fieldSales.nav.fieldSales')}</Link>}
+            {salesWorkspace && <Link to="/sales-targets" style={navLinkStyle('/sales-targets')} onClick={() => setDrawerOpen(false)}><Target size={19} /> Sales Targets</Link>}
             {salesWorklist && <Link to="/worklist" style={navLinkStyle('/worklist')} onClick={() => setDrawerOpen(false)}><ReceiptText size={19} /> Worklist</Link>}
           </div>
         )}
@@ -646,7 +658,7 @@ function AppRoutes() {
   // profile. linkedId is the retailer record this portal user is tied to.
   const retailerHome = linkedId ? `/worklist/${linkedId}` : '/worklist';
   const RETAILER_ALLOWED_PATHS = [retailerHome, '/settings', '/help', '/support'];
-  const SALES_ALLOWED_PATHS = ['/sales-targets', '/worklist', '/help', '/support'];
+  const SALES_ALLOWED_PATHS = ['/sales-targets', '/field-sales', '/worklist', '/help', '/support'];
   const DEFAULT_LANDING: Record<string, string> = {
     admin: '/dashboard', analyst: '/dashboard', shopkeeper: '/pos',
     sales: '/sales-targets', retailer: '/worklist', manufacturer: '/manufacturer-portal',
@@ -746,6 +758,11 @@ function AppRoutes() {
           same worklist.partners.create feature that shows the button — not the
           distributor-only `retailers` screen, which locked Retailer-plan tenants out. */}
       <Route path="/onboarding" element={<ProtectedRoute requireRole={['admin', 'analyst']} appScreen="worklist" requireFeature="worklist.partners.create"><OnboardingPage /></ProtectedRoute>} />
+      {/* Field Sales add-on: rep workspace and the manager's Sales Team view. Both are
+          plan-gated by the fieldSales feature group (NAV_FEATURE_GROUP), and the data
+          is tenant- and owner-scoped by firestore.rules. */}
+      <Route path="/field-sales" element={<ProtectedRoute requireRole={['sales']}><FieldSalesPage /></ProtectedRoute>} />
+      <Route path="/sales-team" element={<ProtectedRoute requireRole={['admin', 'analyst']}><SalesTeamPage /></ProtectedRoute>} />
       <Route path="/sales-targets" element={<ProtectedRoute requireRole={['admin', 'sales']} appScreen="worklist"><SalesTargetsPage /></ProtectedRoute>} />
       <Route path="/worklist" element={<ProtectedRoute requireRole={['admin', 'analyst', 'sales', 'retailer', 'shopkeeper']} appScreen="worklist"><WorklistPage /></ProtectedRoute>} />
       <Route path="/worklist/:id" element={<ProtectedRoute requireRole={['admin', 'analyst', 'sales', 'retailer', 'shopkeeper']} appScreen="worklist" requireFeature="worklist.retailerProfile.view"><WorklistDetailsPage /></ProtectedRoute>} />

@@ -131,6 +131,61 @@ service cloud.firestore {
         && get(tenantPath).data.ownerId == request.auth.uid;
     }
 
+    // ── Field sales (day sessions, visits, leads, attendance, expenses) ──────
+    // Every field-sales doc carries salesExecutiveId (the rep's uid). A rep reads
+    // and writes only their own docs, inside their own tenant; the tenant's
+    // admins/analysts see their whole team. isSales() alone has no tenant check,
+    // so it is always paired with isTenantMember() here.
+    function isSalesRepOf(tid) {
+      return isTenantMember(tid) && isSales();
+    }
+    function isSalesManagerOf(tid) {
+      return isTenantMember(tid) && isAdminOrAnalyst();
+    }
+    // `uid` is a sales user of tenant `tid` (target of a manager assignment).
+    function isSalesRepIn(uid, tid) {
+      let p = /databases/$(database)/documents/users/$(uid);
+      return uid is string && exists(p)
+        && get(p).data.get('tenantId', null) == tid
+        && get(p).data.get('role', null) == 'sales';
+    }
+    function canReadSalesDoc(tid) {
+      return isSalesManagerOf(tid)
+        || (isSalesRepOf(tid) && resource.data.salesExecutiveId == request.auth.uid);
+    }
+    function repCreatesOwnSalesDoc(tid) {
+      return isSalesRepOf(tid) && request.resource.data.salesExecutiveId == request.auth.uid;
+    }
+    function repUpdatesOwnSalesDoc(tid) {
+      return isSalesRepOf(tid)
+        && resource.data.salesExecutiveId == request.auth.uid
+        && request.resource.data.salesExecutiveId == request.auth.uid;
+    }
+    function managerCreatesSalesDoc(tid) {
+      return isSalesManagerOf(tid) && isSalesRepIn(request.resource.data.salesExecutiveId, tid);
+    }
+    // A manager may edit a doc in place, or reassign it to another rep of the tenant.
+    function managerUpdatesSalesDoc(tid) {
+      return isSalesManagerOf(tid) && (
+        request.resource.data.salesExecutiveId == resource.data.salesExecutiveId
+        || isSalesRepIn(request.resource.data.salesExecutiveId, tid));
+    }
+    function validSalesExpense(d) {
+      return d.amount is number && d.amount > 0 && d.amount <= 1000000
+        && d.status in ['pending', 'approved', 'rejected'];
+    }
+    function repEditsPendingExpense(tid) {
+      return repUpdatesOwnSalesDoc(tid)
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'pending'
+        && !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['reviewedBy', 'reviewedAt', 'reviewNote'])
+        && validSalesExpense(request.resource.data);
+    }
+    function validAttendanceStatus(d) {
+      return d.status in ['present', 'half_day', 'leave', 'week_off', 'holiday'];
+    }
+
     // ── Global: User identity ─────────────────────────────────────────────────
     // /users/{uid} is root-level (global identity, never tenant-scoped).
     match /users/{userId} {
@@ -610,6 +665,57 @@ service cloud.firestore {
       allow write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst();
     }
 
+    // ── Field sales (master tenant, root) ──
+    match /salesDaySessions/{sessionId} {
+      allow read:   if request.auth != null && canReadSalesDoc('master');
+      allow create: if request.auth != null && repCreatesOwnSalesDoc('master')
+                    && request.resource.data.status == 'open';
+      // A rep edits their day only while it is open; a manager may close or fix it.
+      allow update: if request.auth != null && (
+                      (repUpdatesOwnSalesDoc('master') && resource.data.status == 'open')
+                      || managerUpdatesSalesDoc('master'));
+      allow delete: if request.auth != null && isSalesManagerOf('master');
+    }
+    match /salesVisits/{visitId} {
+      allow read:   if request.auth != null && canReadSalesDoc('master');
+      allow create: if request.auth != null && repCreatesOwnSalesDoc('master');
+      allow update: if request.auth != null && (repUpdatesOwnSalesDoc('master') || managerUpdatesSalesDoc('master'));
+      allow delete: if request.auth != null && isSalesManagerOf('master');
+    }
+    // Leads: prospects a rep is working. Reps never delete (set active: false).
+    match /salesLeads/{leadId} {
+      allow read:   if request.auth != null && canReadSalesDoc('master');
+      allow create: if request.auth != null && (repCreatesOwnSalesDoc('master') || managerCreatesSalesDoc('master'));
+      allow update: if request.auth != null && (repUpdatesOwnSalesDoc('master') || managerUpdatesSalesDoc('master'));
+      allow delete: if request.auth != null && isSalesManagerOf('master');
+    }
+    // One doc per rep per IST day: {uid}_{yyyy-mm-dd}.
+    match /salesAttendance/{attendanceId} {
+      allow read:   if request.auth != null && canReadSalesDoc('master');
+      allow create: if request.auth != null && validAttendanceStatus(request.resource.data)
+                    && attendanceId == request.resource.data.salesExecutiveId + '_' + request.resource.data.dateKey
+                    && (repCreatesOwnSalesDoc('master') || managerCreatesSalesDoc('master'));
+      allow update: if request.auth != null && validAttendanceStatus(request.resource.data)
+                    && request.resource.data.dateKey == resource.data.dateKey
+                    && request.resource.data.salesExecutiveId == resource.data.salesExecutiveId
+                    && (repUpdatesOwnSalesDoc('master') || isSalesManagerOf('master'));
+      allow delete: if request.auth != null && isSalesManagerOf('master');
+    }
+    // Expense claims: a rep files and edits while pending; only a manager approves.
+    match /salesExpenses/{expenseId} {
+      allow read:   if request.auth != null && canReadSalesDoc('master');
+      allow create: if request.auth != null && repCreatesOwnSalesDoc('master')
+                    && request.resource.data.status == 'pending'
+                    && validSalesExpense(request.resource.data);
+      allow update: if request.auth != null && (
+                      repEditsPendingExpense('master')
+                      || (managerUpdatesSalesDoc('master') && validSalesExpense(request.resource.data)));
+      allow delete: if request.auth != null && (
+                      isSalesManagerOf('master')
+                      || (isSalesRepOf('master') && resource.data.salesExecutiveId == request.auth.uid
+                          && resource.data.status == 'pending'));
+    }
+
     // ── Tenant-scoped collections ─────────────────────────────────────────────
     match /tenants/{tenantId} {
 
@@ -983,6 +1089,57 @@ service cloud.firestore {
       match /promotions/{pId}           { allow read, write: if request.auth != null && isTenantMember(tenantId) && isAdminOrAnalyst(); }
       match /promotionClaims/{pcId}     { allow read, write: if request.auth != null && isTenantMember(tenantId) && isAdminOrAnalyst(); }
       match /contracts/{cId}            { allow read, write: if request.auth != null && isTenantMember(tenantId) && isAdminOrAnalyst(); }
+
+      // ── Field sales (tenant-scoped) ──
+      match /salesDaySessions/{sessionId} {
+        allow read:   if request.auth != null && canReadSalesDoc(tenantId);
+        allow create: if request.auth != null && repCreatesOwnSalesDoc(tenantId)
+                      && request.resource.data.status == 'open';
+        // A rep edits their day only while it is open; a manager may close or fix it.
+        allow update: if request.auth != null && (
+                        (repUpdatesOwnSalesDoc(tenantId) && resource.data.status == 'open')
+                        || managerUpdatesSalesDoc(tenantId));
+        allow delete: if request.auth != null && isSalesManagerOf(tenantId);
+      }
+      match /salesVisits/{visitId} {
+        allow read:   if request.auth != null && canReadSalesDoc(tenantId);
+        allow create: if request.auth != null && repCreatesOwnSalesDoc(tenantId);
+        allow update: if request.auth != null && (repUpdatesOwnSalesDoc(tenantId) || managerUpdatesSalesDoc(tenantId));
+        allow delete: if request.auth != null && isSalesManagerOf(tenantId);
+      }
+      // Leads: prospects a rep is working. Reps never delete (set active: false).
+      match /salesLeads/{leadId} {
+        allow read:   if request.auth != null && canReadSalesDoc(tenantId);
+        allow create: if request.auth != null && (repCreatesOwnSalesDoc(tenantId) || managerCreatesSalesDoc(tenantId));
+        allow update: if request.auth != null && (repUpdatesOwnSalesDoc(tenantId) || managerUpdatesSalesDoc(tenantId));
+        allow delete: if request.auth != null && isSalesManagerOf(tenantId);
+      }
+      // One doc per rep per IST day: {uid}_{yyyy-mm-dd}.
+      match /salesAttendance/{attendanceId} {
+        allow read:   if request.auth != null && canReadSalesDoc(tenantId);
+        allow create: if request.auth != null && validAttendanceStatus(request.resource.data)
+                      && attendanceId == request.resource.data.salesExecutiveId + '_' + request.resource.data.dateKey
+                      && (repCreatesOwnSalesDoc(tenantId) || managerCreatesSalesDoc(tenantId));
+        allow update: if request.auth != null && validAttendanceStatus(request.resource.data)
+                      && request.resource.data.dateKey == resource.data.dateKey
+                      && request.resource.data.salesExecutiveId == resource.data.salesExecutiveId
+                      && (repUpdatesOwnSalesDoc(tenantId) || isSalesManagerOf(tenantId));
+        allow delete: if request.auth != null && isSalesManagerOf(tenantId);
+      }
+      // Expense claims: a rep files and edits while pending; only a manager approves.
+      match /salesExpenses/{expenseId} {
+        allow read:   if request.auth != null && canReadSalesDoc(tenantId);
+        allow create: if request.auth != null && repCreatesOwnSalesDoc(tenantId)
+                      && request.resource.data.status == 'pending'
+                      && validSalesExpense(request.resource.data);
+        allow update: if request.auth != null && (
+                        repEditsPendingExpense(tenantId)
+                        || (managerUpdatesSalesDoc(tenantId) && validSalesExpense(request.resource.data)));
+        allow delete: if request.auth != null && (
+                        isSalesManagerOf(tenantId)
+                        || (isSalesRepOf(tenantId) && resource.data.salesExecutiveId == request.auth.uid
+                            && resource.data.status == 'pending'));
+      }
 
       // ── Platform Super Admin: cross-tenant access (support / "view business") 
       match /{document=**} {

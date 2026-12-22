@@ -1150,5 +1150,191 @@
       "reports": "Reports",
       "search": "Advanced Search"
     }
+  },
+  "fieldSales": {
+    "title": "Field Sales",
+    "subtitle": "Start your day, log visits and track your leads.",
+    "tabs": {
+      "today": "Today",
+      "leads": "Leads",
+      "attendance": "Attendance",
+      "expenses": "Expenses",
+      "history": "History"
+    },
+    "today": {
+      "start": "Start day",
+      "end": "End day",
+      "started": "Day started. Location recorded.",
+      "startedNoGps": "Day started, but location was not available. Allow location for route tracking.",
+      "confirmEnd": "End your working day now?",
+      "ended": "Day ended · {{km}} km travelled",
+      "inProgress": "Day in progress since {{time}}",
+      "closed": "Day closed · {{start}} – {{end}} · {{km}} km",
+      "notStarted": "Day not started yet",
+      "visits": "Today's visits",
+      "noVisits": "No visits logged today."
+    },
+    "kpi": {
+      "visitsToday": "Visits today",
+      "ordersToday": "Orders today",
+      "collectedToday": "Collected today",
+      "activeLeads": "Active leads"
+    },
+    "visit": {
+      "log": "Log visit",
+      "whom": "Who did you visit?",
+      "search": "Search",
+      "searchPlaceholder": "Name or area",
+      "noCustomers": "No customers found.",
+      "noLeads": "No leads yet. Add one in the Leads tab.",
+      "purpose": "Purpose",
+      "orderValue": "Order value (₹)",
+      "collectedAmount": "Amount collected (₹)",
+      "followUp": "Follow-up date",
+      "notes": "Notes",
+      "save": "Save visit",
+      "saved": "Visit saved with location.",
+      "savedNoGps": "Visit saved without location.",
+      "noDayHint": "Your day is not started, so this visit will not be part of a day route.",
+      "order": "Order",
+      "collected": "Collected",
+      "noGps": "No GPS",
+      "followUpOn": "Follow up on {{date}}"
+    },
+    "partyType": {
+      "customer": "Customer",
+      "lead": "Lead"
+    },
+    "purpose": {
+      "new_pitch": "New pitch",
+      "follow_up": "Follow-up",
+      "order": "Order booking",
+      "collection": "Payment collection",
+      "complaint": "Complaint / service",
+      "other": "Other"
+    },
+    "leadStatus": {
+      "new": "New",
+      "interested": "Interested",
+      "negotiating": "Negotiating",
+      "won": "Won",
+      "lost": "Lost",
+      "not_interested": "Not interested"
+    },
+    "leads": {
+      "title": "My leads",
+      "add": "Add lead",
+      "empty": "No leads yet.",
+      "status": "Status",
+      "archive": "Archive lead",
+      "confirmArchive": "Archive this lead? Your manager can still see it.",
+      "saved": "Lead added.",
+      "name": "Shop / business name",
+      "contact": "Contact person",
+      "phone": "Phone",
+      "area": "Area / village",
+      "save": "Save lead"
+    },
+    "attendance": {
+      "title": "This month",
+      "hint": "Starting your day marks you present. Use this to record leave or a half day.",
+      "unmarked": "Not marked",
+      "present": "Present",
+      "half_day": "Half day",
+      "leave": "Leave",
+      "week_off": "Week off",
+      "holiday": "Holiday"
+    },
+    "expenses": {
+      "add": "New expense claim",
+      "date": "Date",
+      "category": "Category",
+      "amount": "Amount (₹)",
+      "note": "Note",
+      "submit": "Submit claim",
+      "saved": "Expense claim submitted.",
+      "empty": "No expense claims yet.",
+      "confirmDelete": "Delete this pending claim?",
+      "pending": "Pending",
+      "approved": "Approved",
+      "rejected": "Rejected"
+    },
+    "expenseCategory": {
+      "travel": "Travel",
+      "fuel": "Fuel",
+      "food": "Food",
+      "lodging": "Lodging",
+      "toll": "Toll / parking",
+      "mobile": "Mobile / internet",
+      "other": "Other"
+    },
+    "history": {
+      "title": "Last 30 days",
+      "empty": "No working days yet.",
+      "open": "In progress",
+      "visits": "{{count}} visits",
+      "route": "Route"
+    },
+    "period": {
+      "today": "Today",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days",
+      "month": "This month",
+      "custom": "Custom range"
+    },
+    "team": {
+      "title": "Sales Team",
+      "subtitle": "Your field team's days, routes, visits, leads and expenses.",
+      "exportCsv": "Export CSV",
+      "period": "Period",
+      "from": "From",
+      "to": "To",
+      "rep": "Sales rep",
+      "allReps": "All reps",
+      "noReps": "No sales users yet. Add a user with the Sales role from Admin → Users.",
+      "noData": "Nothing recorded for this period.",
+      "onField": "On field",
+      "pendingAmt": "{{amount}} pending",
+      "distanceHint": "Distance is a straight-line estimate along the recorded points; road distance is usually higher.",
+      "archived": "Archived",
+      "reassign": "Assign to rep",
+      "approve": "Approve",
+      "reject": "Reject",
+      "rejectReason": "Reason for rejecting (optional)",
+      "tabs": {
+        "overview": "Overview",
+        "days": "Day routes",
+        "visits": "Visits",
+        "leads": "Leads",
+        "expenses": "Expenses",
+        "attendance": "Attendance"
+      },
+      "col": {
+        "days": "Days worked",
+        "visits": "Visits",
+        "customers": "Customers",
+        "km": "Km",
+        "orders": "Orders",
+        "collected": "Collected",
+        "leads": "Active leads",
+        "expenses": "Expenses",
+        "date": "Date",
+        "time": "Time",
+        "route": "Route",
+        "status": "Status"
+      }
+    },
+    "nav": {
+      "fieldSales": "Field Sales",
+      "salesTeam": "Sales Team"
+    },
+    "common": {
+      "close": "Close",
+      "delete": "Delete"
+    },
+    "errors": {
+      "saveFailed": "Could not save. Check your connection and try again.",
+      "loadFailed": "Could not load sales data. You may not have access, or you are offline."
+    }
   }
 }

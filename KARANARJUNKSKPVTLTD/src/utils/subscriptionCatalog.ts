@@ -121,6 +121,11 @@ export const SUBSCRIPTION_MODULES: SubscriptionModule[] = [
         note: 'No screen-level gate (route is role-gated); recorded as subscription intent.',
     },
     { key: 'expenses', label: 'Expenses', screen: 'expenses', sections: [] },
+    {
+        key: 'fieldSales', label: 'Field Sales (add-on)', featureModuleId: 'fieldSales',
+        sections: [],
+        note: 'Paid add-on: rep day tracking, visits, leads, attendance, expenses, and the Sales Team page. Off unless ticked.',
+    },
 ];
 
 /** Sentinel appended to plan.features to keep a module restricted with 0 sections. */
@@ -139,6 +144,8 @@ export const NAV_FEATURE_GROUP: Record<string, string> = {
     '/supplier-ledger':  'supplierLedger',
     '/reports':          'reports',
     '/team-performance': 'teamPerformance',
+    '/field-sales':      'fieldSales',
+    '/sales-team':       'fieldSales',
 };
 
 /** Resolve the feature group gating a route path (exact match or nested child). */
@@ -149,14 +156,20 @@ export function navFeatureGroupForPath(path: string): string | null {
     return null;
 }
 
+// Screenless modules (Team Performance, Field Sales) are opt-in add-ons: OFF
+// unless the plan or the tenant's subscription override carries their `__on__` marker.
+const SCREENLESS_GROUPS = new Set(
+    SUBSCRIPTION_MODULES.filter(m => !m.screen && m.featureModuleId).map(m => m.featureModuleId as string),
+);
+
 /**
  * True if the tenant's plan includes a module's feature GROUP. Screenful groups
  * are ON unless their `__excluded__` marker is present; the screenless
- * Team Performance group is ON only when its `__on__` marker is present.
+ * groups (Team Performance, Field Sales) are ON only when their `__on__` marker is present.
  * `features === null` means no sub-section restriction is stored at all.
  */
 export function isFeatureGroupAllowed(featureModuleId: string, ent: PlanEntitlements): boolean {
-    const screenless = featureModuleId === 'teamPerformance';
+    const screenless = SCREENLESS_GROUPS.has(featureModuleId);
     if (ent.features === null) return !screenless;
     if (screenless) return ent.features.has(`${featureModuleId}.${FEATURE_ON}`);
     return !ent.features.has(`${featureModuleId}.${FEATURE_EXCLUDED}`);
