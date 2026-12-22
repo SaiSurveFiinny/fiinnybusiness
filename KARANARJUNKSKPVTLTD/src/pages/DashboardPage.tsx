@@ -12,6 +12,7 @@ import SalesChart from '../components/SalesChart';
 import { useAnalyticsCollection } from '../hooks/useAnalyticsCollection';
 import { erpDateKey, parseReportDate, shiftCalendarDay } from '../utils/dateRanges';
 import { resolveSalesBill } from '../utils/salesReport';
+import { AI_ADVISOR_ENABLED } from '../config/featureFlags';
 
 interface Retailer {
     id: string;
@@ -24,21 +25,21 @@ interface Retailer {
 
 // All available quick actions matching every page in the nav sidebar
 const ALL_QUICK_ACTIONS = [
-    { id: 'pos',              label: 'POS Billing',        path: '/pos',                color: 'var(--primary-light)', icon: 'Calculator',    roles: ['admin', 'analyst'] },
-    { id: 'worklist',         label: 'Digital Khata',      path: '/digital-khata',       color: 'var(--secondary)',     icon: 'ReceiptText',   roles: ['admin', 'analyst'] },
-    { id: 'inventory',        label: 'Inventory',          path: '/inventory-batches',   color: '#8b5cf6',              icon: 'Package',       roles: ['admin', 'analyst'] },
+    { id: 'pos',              label: 'POS Billing',        path: '/pos#billing',                color: 'var(--primary-light)', icon: 'Calculator',    roles: ['admin', 'analyst'] },
+    { id: 'worklist',         label: 'Digital Khata',      path: '/pos#khata',       color: 'var(--secondary)',     icon: 'ReceiptText',   roles: ['admin', 'analyst'] },
+    { id: 'inventory',        label: 'Inventory',          path: '/inventory#products',   color: '#8b5cf6',              icon: 'Package',       roles: ['admin', 'analyst'] },
     { id: 'analytics',        label: 'Analytics',          path: '/analytics',           color: '#06b6d4',              icon: 'BarChart3',     roles: ['admin', 'analyst'] },
-    { id: 'dispatch',         label: 'Dispatch Board',     path: '/dispatch',            color: '#f97316',              icon: 'Truck',         roles: ['admin', 'analyst'] },
-    { id: 'b2b',              label: 'B2B Invoice',        path: '/b2b-invoice',         color: '#f59e0b',              icon: 'FileText',      roles: ['admin', 'analyst'] },
+    { id: 'dispatch',         label: 'Dispatch Board',     path: '/worklist#tracking',            color: '#f97316',              icon: 'Truck',         roles: ['admin', 'analyst'] },
+    { id: 'b2b',              label: 'B2B Invoice',        path: '/worklist#invoices',         color: '#f59e0b',              icon: 'FileText',      roles: ['admin', 'analyst'] },
     { id: 'quotations',       label: 'Quotations',         path: '/quotations',          color: '#0ea5e9',              icon: 'ClipboardList', roles: ['admin', 'analyst'] },
-    { id: 'payment-remind',   label: 'Payment Reminders',  path: '/payment-reminders',   color: '#ef4444',              icon: 'Bell',          roles: ['admin', 'analyst'] },
+    { id: 'payment-remind',   label: 'Payment Reminders',  path: '/worklist#reminders',   color: '#ef4444',              icon: 'Bell',          roles: ['admin', 'analyst'] },
     { id: 'purchase-orders',  label: 'Purchase Orders',    path: '/purchase-orders',     color: '#84cc16',              icon: 'ShoppingCart',  roles: ['admin', 'analyst'] },
     { id: 'delivery-challans',label: 'Delivery Challans',  path: '/delivery-challans',   color: '#14b8a6',              icon: 'Layers',        roles: ['admin', 'analyst'] },
-    { id: 'gst-reports',      label: 'GST Reports',        path: '/gst-reports',         color: '#a855f7',              icon: 'FileText2',     roles: ['admin', 'analyst'] },
-    { id: 'financial-reports',label: 'Financial Reports',  path: '/financial-reports',   color: '#ec4899',              icon: 'TrendingUp',    roles: ['admin', 'analyst'] },
+    { id: 'gst-reports',      label: 'GST Reports',        path: '/reports#gst',         color: '#a855f7',              icon: 'FileText2',     roles: ['admin', 'analyst'] },
+    { id: 'financial-reports',label: 'Financial Reports',  path: '/reports#financial',   color: '#ec4899',              icon: 'TrendingUp',    roles: ['admin', 'analyst'] },
     { id: 'warehouses',       label: 'Warehouses',         path: '/warehouses',          color: '#78716c',              icon: 'Store',         roles: ['admin', 'analyst'] },
     { id: 'barcode',          label: 'Barcode Labels',     path: '/barcode',             color: '#64748b',              icon: 'Scan',          roles: ['admin', 'analyst'] },
-    { id: 'order-history',    label: 'Order History',      path: '/order-history',       color: '#6366f1',              icon: 'History',       roles: ['admin', 'analyst'] },
+    { id: 'order-history',    label: 'Order History',      path: '/pos#order-history',       color: '#6366f1',              icon: 'History',       roles: ['admin', 'analyst'] },
     { id: 'online-orders',    label: 'Online Orders',      path: '/online-orders',       color: '#10b981',              icon: 'ShoppingCart',  roles: ['admin', 'analyst'] },
     { id: 'b2c-dashboard',    label: 'B2C Dashboard',      path: '/b2c-dashboard',       color: '#f43f5e',              icon: 'BarChart3',     roles: ['admin', 'analyst'] },
     { id: 'online-dashboard', label: 'Online Dashboard',   path: '/online-dashboard',    color: '#22d3ee',              icon: 'Activity',      roles: ['admin', 'analyst'] },
@@ -531,8 +532,8 @@ export default function DashboardPage() {
                 </div>
             )}
 
-            {/* AI Advisor promo — admin only */}
-            {userRole === 'admin' && (
+            {/* AI Advisor promo — admin only; hidden while AI_ADVISOR_ENABLED is false (config/featureFlags.ts) */}
+            {AI_ADVISOR_ENABLED && userRole === 'admin' && (
                 <div style={{ marginBottom: '3rem' }}>
                     <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'linear-gradient(135deg, hsla(250, 60%, 20%, 0.8), hsla(250, 60%, 15%, 0.9))', border: '1px solid hsla(250, 60%, 40%, 0.5)' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>

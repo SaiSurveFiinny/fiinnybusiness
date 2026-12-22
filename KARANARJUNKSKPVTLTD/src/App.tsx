@@ -14,6 +14,7 @@ import ModuleGate from './components/ModuleGate';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import type { AppScreen } from './contexts/AuthContext';
 import { navFeatureGroupForPath, isFeatureGroupAllowed } from './utils/subscriptionCatalog';
+import { AI_ADVISOR_ENABLED } from './config/featureFlags';
 import { SchemaProvider } from './contexts/SchemaContext';
 import { ToastProvider } from './contexts/ToastContext';
 import ToastContainer from './components/ToastContainer';
@@ -325,6 +326,7 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
   const BASIC_PLAN_HIDDEN_PATHS = ['/ai-advisor', '/quotations', '/delivery-challans', '/warehouses', '/manage-transport'];
 
   const navItems = mainNavItems.filter(item => {
+    if (!AI_ADVISOR_ENABLED && item.path === '/ai-advisor') return false; // see config/featureFlags.ts
     if (isSalesUser) return SALES_NAV_PATHS.includes(item.path);
     if (!isOwner && !isShopkeeper) return false;
     if (isShopkeeper && BASIC_PLAN_HIDDEN_PATHS.includes(item.path)) return false;
