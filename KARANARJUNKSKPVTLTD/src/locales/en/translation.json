@@ -1185,7 +1185,7 @@
       "whom": "Who did you visit?",
       "search": "Search",
       "searchPlaceholder": "Name or area",
-      "noCustomers": "No customers found.",
+      "noCustomers": "No customers assigned to you. Ask your admin to assign retailers or districts.",
       "noLeads": "No leads yet. Add one in the Leads tab.",
       "purpose": "Purpose",
       "orderValue": "Order value (₹)",

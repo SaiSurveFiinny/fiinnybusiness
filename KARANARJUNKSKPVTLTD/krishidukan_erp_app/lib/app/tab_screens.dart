@@ -8,6 +8,8 @@ import '../features/analytics/receivables_screen.dart';
 import '../features/billing/sell_screen.dart';
 import '../features/catalog/products_screen.dart';
 import '../features/customers/customers_screen.dart';
+import '../features/field_sales/field_sales_screen.dart';
+import '../features/field_sales/sales_team_screen.dart';
 import '../features/home/home_screen.dart';
 import '../features/profile/profile_screen.dart';
 import 'navigation.dart';
@@ -23,6 +25,8 @@ Widget screenForTab(AppTab tab) => switch (tab) {
       AppTab.sell => const SellScreen(),
       AppTab.customers => const CustomersScreen(),
       AppTab.stock => const ProductsScreen(),
+      AppTab.field => const FieldSalesScreen(),
+      AppTab.team => const SalesTeamScreen(),
     };
 
 /// A tab screen opened as a normal page (owners reach Sell / Customers / Stock

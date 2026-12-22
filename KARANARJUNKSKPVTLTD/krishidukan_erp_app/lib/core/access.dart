@@ -33,6 +33,15 @@ class Access {
       (sub?.allowsFeature(id) ?? false) && permissions.feature(role, id);
   bool group(String id) => sub?.allowsFeatureGroup(id) ?? false;
 
+  /// Field Sales is a paid add-on (web: subscriptionCatalog.ts 'fieldSales').
+  bool get _fieldSalesPlan => sub?.allowsAddon('fieldSales') ?? false;
+
+  /// Rep workspace (web /field-sales): the sales role only.
+  bool get fieldSales => role == 'sales' && _fieldSalesPlan;
+
+  /// Manager view (web /sales-team): the business's admins and analysts.
+  bool get salesTeam => (role == 'admin' || role == 'analyst') && _fieldSalesPlan;
+
   bool get worklist =>
       screen('worklist') &&
       group('worklist') &&

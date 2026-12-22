@@ -15,7 +15,7 @@ String? _uid(Ref ref) =>
 /// because the app can now bill and manage stock — for owners they open from
 /// the drawer. Which ones a person actually sees depends on role AND plan
 /// (core/access.dart) — see [stackTabsFor].
-enum AppTab { home, bills, dues, business, account, sell, customers, stock }
+enum AppTab { home, bills, dues, business, account, sell, customers, stock, field, team }
 
 class TabMeta {
   const TabMeta(this.icon, this.selectedIcon, this.barLabel, this.drawerLabel);
@@ -41,10 +41,16 @@ const tabMeta = <AppTab, TabMeta>{
       'Customers', 'Customers'),
   AppTab.stock: TabMeta(
       Icons.inventory_2_outlined, Icons.inventory_2_rounded, 'Stock', 'Stock'),
+  // Field Sales add-on: the rep's workspace and the manager's team view.
+  AppTab.field: TabMeta(Icons.location_on_outlined, Icons.location_on_rounded,
+      'Field', 'Field Sales'),
+  AppTab.team: TabMeta(Icons.groups_2_outlined, Icons.groups_2_rounded,
+      'Sales team', 'Sales Team'),
 };
 
 /// Every screen this role + plan may open, in drawer order.
 List<AppTab> tabsFor(Access a) => [
+      if (a.fieldSales) AppTab.field,
       if (a.analytics) AppTab.home,
       if (a.anyBilling || a.bills) AppTab.sell,
       if (a.bills) AppTab.bills,
@@ -52,6 +58,7 @@ List<AppTab> tabsFor(Access a) => [
       if (a.products) AppTab.stock,
       if (a.analytics) AppTab.dues,
       if (a.analytics) AppTab.business,
+      if (a.salesTeam) AppTab.team,
       AppTab.account,
     ];
 
@@ -65,6 +72,7 @@ const _ownerBar = [
   AppTab.account
 ];
 const _staffPriority = [
+  AppTab.field,
   AppTab.sell,
   AppTab.bills,
   AppTab.customers,

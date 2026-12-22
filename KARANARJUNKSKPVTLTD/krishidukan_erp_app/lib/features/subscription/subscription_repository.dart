@@ -55,6 +55,20 @@ class TenantSubscription {
   bool allowsFeatureGroup(String group) =>
       !(features?.contains('$group.__excluded__') ?? false);
 
+  /// Mirrors isFeatureGroupAllowed() for screenless, opt-in add-ons
+  /// (teamPerformance, fieldSales): OFF unless the plan or the tenant's
+  /// override carries `<group>.__on__`, and only while the subscription
+  /// grants access at all.
+  bool allowsAddon(String group) {
+    if (planId == null) return false;
+    if (status != SubStatus.active &&
+        status != SubStatus.trial &&
+        status != SubStatus.pastDue) {
+      return false;
+    }
+    return features?.contains('$group.__on__') ?? false;
+  }
+
   /// Mirrors isScreenAllowedByPlan() in src/utils/subscriptionPlans.ts:
   /// no plan → restricted; suspended/cancelled → restricted; past_due is a
   /// grace period and still grants access.

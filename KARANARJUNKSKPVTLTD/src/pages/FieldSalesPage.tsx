@@ -64,21 +64,23 @@ export default function FieldSalesPage() {
         ? subscribeOwn(db, tenantId, FS_COLLECTIONS.expenses, uid, istDaysAgo(60), today, ok, fail) : null),
     [tenantId, uid, today]);
 
-    // Customers this rep may visit: their assigned retailers/districts, or all.
+    // Customers this rep may visit: their assigned retailers ∪ retailers in their
+    // assigned districts. Neither configured → none, exactly as useSalesFilter.ts
+    // (and the mobile app) scope a sales user; leads still work without them.
     const [customers, setCustomers] = useState<Customer[]>([]);
     useEffect(() => {
         if (!tenantId) return;
         let cancelled = false;
         getDocs(getTenantCollection(db, tenantId, 'retailers')).then(snap => {
             const districts = (assignedDistricts ?? []).map(d => d.toLowerCase());
-            const scoped = districts.length > 0 || (assignedRetailers ?? []).length > 0;
+            const ids = assignedRetailers ?? [];
             const rows = snap.docs
                 .map(d => {
-                    const r = d.data() as { name?: string; district?: string; isDeleted?: boolean };
-                    return { id: d.id, name: r.name || '—', district: r.district || '', deleted: r.isDeleted === true };
+                    const r = d.data() as { name?: string; district?: string; isDeleted?: boolean; deleted?: boolean };
+                    return { id: d.id, name: r.name || '—', district: r.district || '', deleted: r.isDeleted === true || r.deleted === true };
                 })
                 .filter(r => !r.deleted)
-                .filter(r => !scoped || assignedRetailers.includes(r.id) || districts.includes(r.district.toLowerCase()))
+                .filter(r => ids.includes(r.id) || districts.includes(r.district.toLowerCase()))
                 .map(({ id, name, district }) => ({ id, name, district }))
                 .sort((a, b) => a.name.localeCompare(b.name));
             if (!cancelled) setCustomers(rows);
