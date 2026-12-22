@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/app_actions.dart';
 import '../../app/navigation.dart';
 import '../../app/theme.dart';
-import '../../core/erp_links.dart';
+import '../../core/access.dart';
 import '../../core/format.dart';
+import '../../core/time_range.dart';
 import '../../widgets/bill_tile.dart';
 import '../../widgets/range_selector.dart';
 import '../../widgets/ui.dart';
@@ -21,6 +23,7 @@ class BillsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final search = ref.watch(_searchProvider).trim().toLowerCase();
+    final access = ref.watch(accessProvider);
     final status = ref.watch(billStatusFilterProvider);
     final channel = ref.watch(billChannelFilterProvider);
     final inRange = ref.watch(filteredBillsProvider);
@@ -50,19 +53,15 @@ class BillsScreen extends ConsumerWidget {
         PageHeader(
           title: 'Bills',
           actions: [
-            IconButton(
-              tooltip: 'New bill in web ERP',
-              // Manufacturers have no POS counter — their "new bill" is a
-              // GST invoice.
-              onPressed: () => openErp(
-                context,
-                ref.read(businessTypeProvider) ==
-                        TenantBusinessType.manufacturer
-                    ? '/b2b-invoice'
-                    : '/pos',
+            // Manufacturers have no POS counter — their "new bill" is a GST
+            // invoice.
+            if (access?.anyBilling == true)
+              IconButton(
+                tooltip: 'New bill',
+                onPressed: () => openFeature(
+                    context, ref, access!.pos ? '/pos' : '/b2b-invoice'),
+                icon: Icon(Icons.add_rounded, color: AppColors.primary),
               ),
-              icon: Icon(Icons.add_rounded, color: AppColors.primary),
-            ),
           ],
         ),
         Container(
@@ -330,10 +329,8 @@ class _GroupedBillList extends StatelessWidget {
   final List<Bill> bills;
 
   String _dayLabel(DateTime d) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(d.year, d.month, d.day);
-    final diff = today.difference(day).inDays;
+    // Bill dates are India business days, so "today" has to be one too.
+    final diff = erpDay(DateTime.now()).difference(d).inDays;
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
     return fmtFullDate(d);

@@ -54,7 +54,12 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
 
   void _shiftMonth(int delta) {
     final d = DateTime.parse('$_month-01');
-    setState(() => _month = isoDay(DateTime(d.year, d.month + delta, 1)).substring(0, 7));
+    setState(() {
+      _month = isoDay(DateTime(d.year, d.month + delta, 1)).substring(0, 7);
+      // Chips list only this month's categories, so a filter carried over
+      // could hide everything with no chip left to switch it off.
+      _category = 'All';
+    });
   }
 
   @override

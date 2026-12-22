@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/app_actions.dart';
 import '../../app/navigation.dart';
 import '../../app/theme.dart';
-import '../../core/erp_links.dart';
 import '../../core/format.dart';
 import '../../widgets/range_selector.dart';
 import '../../widgets/ui.dart';
@@ -75,7 +75,7 @@ class PositionScreen extends ConsumerWidget {
                             sub: 'To suppliers',
                             icon: Icons.north_east_rounded,
                             color: AppColors.critical,
-                            onTap: () => openErp(context, '/supplier-ledger'),
+                            onTap: () => openFeature(context, ref, '/supplier-ledger'),
                           ),
                         ),
                       ],
@@ -87,7 +87,7 @@ class PositionScreen extends ConsumerWidget {
                       sub: 'Loose pieces × selling price · tap to view stock',
                       icon: Icons.inventory_2_outlined,
                       color: AppColors.b2b,
-                      onTap: () => openErp(context, '/rates'),
+                      onTap: () => openFeature(context, ref, '/rates'),
                     ),
                     const SectionHeader('Supplier purchases'),
                     const RangeSelector(),
@@ -122,8 +122,8 @@ class PositionScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 12),
                     OutlinedButton.icon(
-                      onPressed: () => openErp(context, '/supplier-ledger'),
-                      icon: Icon(Icons.open_in_new_rounded,
+                      onPressed: () => openFeature(context, ref, '/supplier-ledger'),
+                      icon: Icon(Icons.local_shipping_outlined,
                           size: 18, color: AppColors.primary),
                       label: const Text('Open supplier ledger'),
                     ),

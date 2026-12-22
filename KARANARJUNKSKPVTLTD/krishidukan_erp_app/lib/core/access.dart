@@ -70,9 +70,21 @@ class Access {
   bool get onlineOrders => can.canViewAnalytics && screen('online_orders');
   bool get bills => can.canViewBills && webPage('/order-history');
 
+  /// Routes App.tsx opens to admins and analysts only, whatever the matrix says.
+  static const _managerPages = {
+    '/onboarding',
+    '/quotations',
+    '/delivery-challans',
+    '/dispatch',
+    '/warehouses',
+    '/returns',
+    '/expenses',
+  };
+
   // Browser-only shortcuts follow the same screen and section grants as the ERP.
   bool webPage(String path) {
     if (role == 'sales' && path != '/worklist') return false;
+    if (_managerPages.contains(path) && !can.canViewAnalytics) return false;
     return switch (path) {
       '/worklist' => worklist,
       '/onboarding' => partners && feature('worklist.partners.create'),

@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/app_actions.dart';
 import '../../app/navigation.dart';
 import '../../core/access.dart';
 import '../../app/theme.dart';
-import '../../core/erp_links.dart';
 import '../../core/format.dart';
 import '../../core/time_range.dart';
 import '../../widgets/all_features_sheet.dart';
@@ -20,6 +20,8 @@ import '../analytics/business_type.dart';
 import '../analytics/metrics.dart';
 import '../analytics/models.dart';
 import '../auth/auth_repository.dart';
+import '../quick_actions/edit_quick_actions_screen.dart';
+import '../quick_actions/quick_actions_provider.dart';
 
 /// Everything an owner checks daily on one scroll, in the order they'd ask:
 /// how much did I sell → who owes me → what do I want to do next.
@@ -165,6 +167,8 @@ class _SummaryCard extends ConsumerWidget {
     final loading = ref.watch(billsProvider).isLoading;
     final m = ref.watch(metricsProvider);
     final range = ref.watch(timeRangeProvider);
+    // No bill list in this plan or role: show figures, not dead buttons.
+    final canBills = ref.watch(accessProvider)?.bills == true;
     final unpaidCount = m.pendingCount + m.partialCount;
 
     return Container(
@@ -231,8 +235,9 @@ class _SummaryCard extends ConsumerWidget {
                       : fmtInrExact(m.collected),
                   color: AppColors.good,
                   icon: Icons.south_west_rounded,
-                  onTap: () =>
-                      openBills(ref, status: BillStatusFilter.received),
+                  onTap: canBills
+                      ? () => openBills(ref, status: BillStatusFilter.received)
+                      : null,
                 ),
                 VerticalDivider(width: 1, color: AppColors.border),
                 _MiniStat(
@@ -244,7 +249,9 @@ class _SummaryCard extends ConsumerWidget {
                       : fmtInrExact(m.outstanding),
                   color: AppColors.critical,
                   icon: Icons.schedule_rounded,
-                  onTap: () => openBills(ref, status: BillStatusFilter.unpaid),
+                  onTap: canBills
+                      ? () => openBills(ref, status: BillStatusFilter.unpaid)
+                      : null,
                 ),
                 VerticalDivider(width: 1, color: AppColors.border),
                 _MiniStat(
@@ -254,7 +261,7 @@ class _SummaryCard extends ConsumerWidget {
                       : fmtInrExact(m.average),
                   color: AppColors.primary,
                   icon: Icons.receipt_outlined,
-                  onTap: () => openBills(ref),
+                  onTap: canBills ? () => openBills(ref) : null,
                 ),
               ],
             ),
@@ -278,7 +285,7 @@ class _MiniStat extends StatelessWidget {
   final String value;
   final Color color;
   final IconData icon;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -355,54 +362,55 @@ class _TileCard extends StatelessWidget {
   }
 }
 
-/// In-app destinations, pre-filtered.
+/// The person's own shortcuts (see EditQuickActionsScreen).
 class _QuickAccess extends ConsumerWidget {
   const _QuickAccess();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final actions = ref.watch(quickActionsProvider);
     final m = ref.watch(metricsProvider);
     final dues = ref.watch(positionProvider).valueOrNull?.customerDues.length;
-    final unpaid = m.pendingCount + m.partialCount;
 
-    String? badge(int? n) =>
-        n == null || n == 0 ? null : (n > 99 ? '99+' : '$n');
+    String? badge(String id) {
+      final n = switch (id) {
+        'unpaid_bills' => m.pendingCount + m.partialCount,
+        'dues' => dues ?? 0,
+        _ => 0,
+      };
+      return n == 0 ? null : (n > 99 ? '99+' : '$n');
+    }
 
     return _TileCard(
-      title: 'Quick access',
+      title: 'Quick actions',
+      trailing: TextButton.icon(
+        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+        onPressed: () => openQuickActionsEditor(context),
+        icon: const Icon(Icons.edit_outlined, size: 16),
+        label: const Text('Edit'),
+      ),
       tiles: [
-        if (ref.watch(accessProvider)?.bills == true) ...[
-        FeatureTile(
-          icon: Icons.receipt_long_outlined,
-          label: 'All Bills',
-          onTap: () => openBills(ref),
-        ),
-        FeatureTile(
-          icon: Icons.pending_actions_outlined,
-          label: 'Unpaid Bills',
-          badge: badge(unpaid),
-          onTap: () => openBills(ref, status: BillStatusFilter.unpaid),
-        ),
-        ],
-        FeatureTile(
-          icon: Icons.account_balance_wallet_outlined,
-          label: 'Customer Dues',
-          badge: badge(dues),
-          onTap: () =>
-              ref.read(currentTabProvider.notifier).state = AppTab.dues,
-        ),
-        FeatureTile(
-          icon: Icons.store_mall_directory_outlined,
-          label: 'Business Position',
-          onTap: () =>
-              ref.read(currentTabProvider.notifier).state = AppTab.business,
-        ),
+        for (final a in actions)
+          FeatureTile(
+            icon: a.icon,
+            label: a.label,
+            badge: badge(a.id),
+            external: a.external,
+            onTap: () => a.open(context, ref),
+          ),
+        if (actions.isEmpty)
+          FeatureTile(
+            icon: Icons.add_rounded,
+            label: 'Add',
+            onTap: () => openQuickActionsEditor(context),
+          ),
       ],
     );
   }
 }
 
-/// The most-used web-ERP actions, plus "All features" for everything else.
+/// More of the most-used features — whatever isn't already a quick action —
+/// plus "All features" for everything else.
 class _CreateInErp extends ConsumerWidget {
   const _CreateInErp();
 
@@ -410,43 +418,35 @@ class _CreateInErp extends ConsumerWidget {
     '/worklist',
     '/pos',
     '/b2b-invoice',
+    '/order-history',
     '/quotations',
     '/digital-khata',
     '/payment-links',
     '/expenses',
     '/rates',
     '/supplier-ledger',
+    '/customers',
   ];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final type = ref.watch(businessTypeProvider);
-    final access = ref.watch(accessProvider);
-    final all = {
-      for (final g in erpFeatureGroups)
-        for (final f in g.features) f.path: f,
+    final quick = {for (final a in ref.watch(quickActionsProvider)) a.id};
+    final byPath = {
+      for (final a in ref.watch(appActionsProvider))
+        if (a.webPath != null && !quick.contains(a.id)) a.webPath: a,
     };
-    final shown = [
-      for (final p in _pinned)
-        if ((access?.webPage(p) ?? false) && all[p] != null && erpFeatureVisible(all[p]!, type)) all[p]!,
-    ].take(7);
+    final shown =
+        [for (final p in _pinned) if (byPath[p] != null) byPath[p]!].take(7);
 
     return _TileCard(
       title: 'Create & manage',
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('in web ERP', style: AppText.small),
-          const SizedBox(width: 3),
-          Icon(Icons.north_east_rounded, size: 12, color: AppColors.inkMute),
-        ],
-      ),
       tiles: [
-        for (final f in shown)
+        for (final a in shown)
           FeatureTile(
-            icon: f.icon,
-            label: f.label,
-            onTap: () => openErp(context, f.path),
+            icon: a.icon,
+            label: a.label,
+            external: a.external,
+            onTap: () => a.open(context, ref),
           ),
         FeatureTile(
           icon: Icons.apps_rounded,
@@ -631,6 +631,7 @@ class _ByChannel extends ConsumerWidget {
     final visible = ref.watch(visibleChannelsProvider);
     if (visible.length < 2) return const SizedBox.shrink();
     final m = ref.watch(metricsProvider);
+    final canBills = ref.watch(accessProvider)?.bills == true;
     final channels = [
       for (final c in Channel.values)
         if (visible.contains(c)) c
@@ -653,7 +654,9 @@ class _ByChannel extends ConsumerWidget {
                   share: m.total == 0
                       ? 0
                       : (m.byChannel[channels[i]] ?? 0) / m.total,
-                  onTap: () => openBills(ref, channel: channels[i]),
+                  onTap: canBills
+                      ? () => openBills(ref, channel: channels[i])
+                      : null,
                 ),
               ],
             ],
@@ -677,7 +680,7 @@ class _ChannelRow extends StatelessWidget {
   final double amount;
   final int count;
   final double share;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -731,8 +734,9 @@ class _ChannelRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            Icon(Icons.chevron_right_rounded,
-                size: 20, color: AppColors.inkMute),
+            if (onTap != null)
+              Icon(Icons.chevron_right_rounded,
+                  size: 20, color: AppColors.inkMute),
           ],
         ),
       ),
@@ -749,13 +753,14 @@ class _RecentBills extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final loading = ref.watch(billsProvider).isLoading;
     final bills = ref.watch(filteredBillsProvider).take(5).toList();
+    final canBills = ref.watch(accessProvider)?.bills == true;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SectionHeader(
           'Recent bills',
-          actionLabel: 'See all',
+          actionLabel: canBills ? 'See all' : null,
           onAction: () => openBills(ref),
         ),
         if (loading)

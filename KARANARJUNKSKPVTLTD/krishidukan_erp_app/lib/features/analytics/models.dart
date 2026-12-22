@@ -39,6 +39,7 @@ class Bill {
     this.paymentAmountMissing = false,
     this.retailerId,
     this.phone = '',
+    this.createdAt,
   });
 
   final String id;
@@ -58,6 +59,17 @@ class Bill {
   /// Customer Profile "Notes" tab reads, so it stays in sync both ways.
   final String? retailerId;
   final String phone;
+
+  /// When it was entered. [date] is only a day, so this orders one day's bills.
+  final DateTime? createdAt;
+
+  /// Newest bill date first, then the latest entered.
+  static int newestFirst(Bill a, Bill b) {
+    final byDay = b.date.compareTo(a.date);
+    if (byDay != 0) return byDay;
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    return (b.createdAt ?? epoch).compareTo(a.createdAt ?? epoch);
+  }
 
   // Keep the invoice and the original payment intact for receipts.
   double get netSales =>
@@ -95,6 +107,7 @@ class Bill {
       retailerId: retailerId.isNotEmpty ? retailerId : null,
       // POS bills carry phoneNumber; B2B invoices carry buyerContact.
       phone: str(d['phoneNumber'] ?? d['buyerContact']).trim(),
+      createdAt: tsToDate(d['createdAt']),
     );
   }
 
@@ -123,6 +136,7 @@ class Bill {
       paymentMode: str(d['paymentMethod']),
       retailerId: retailerId.isNotEmpty ? retailerId : null,
       phone: str(d['phoneNumber'] ?? d['customerPhone']).trim(),
+      createdAt: tsToDate(d['createdAt']),
     );
   }
 }

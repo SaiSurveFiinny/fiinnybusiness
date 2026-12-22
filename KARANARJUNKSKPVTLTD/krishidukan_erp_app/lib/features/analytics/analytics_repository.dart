@@ -37,7 +37,7 @@ class AnalyticsRepository {
                 recordBusinessDay(doc.data()['createdAt']) != null)
               Bill.fromOnlineOrder(doc.id, doc.data()),
         ];
-        return bills..sort((a, b) => b.date.compareTo(a.date));
+        return bills..sort(Bill.newestFirst);
       });
 
   Stream<PositionSnapshot> watchPosition() => _watchCollections([

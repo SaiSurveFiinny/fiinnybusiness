@@ -90,7 +90,6 @@ const _defaultScreens = <String, Map<String, bool>>{
     'khata': true,
     'customers': true,
     'order_history': true,
-    'expenses': true,
     'settings': true,
     'online_orders': true,
     'b2c_dashboard': true,

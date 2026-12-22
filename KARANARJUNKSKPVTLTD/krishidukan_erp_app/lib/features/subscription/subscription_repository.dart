@@ -15,6 +15,22 @@ SubStatus _parseStatus(String? s) => switch (s) {
       _ => SubStatus.none,
     };
 
+/// Screens the web adds to a plan automatically when it has the parent one
+/// (MODULE_COROLLARY_SCREENS in src/utils/subscriptionPlans.ts). Plans saved
+/// before that rule don't list them, so skipping this step hid Bills, Order
+/// History, Khata and Customers from businesses that pay for POS.
+const _corollaryScreens = {
+  'b2c_dashboard': ['online_dashboard', 'krishidukan'],
+  'pos': ['khata', 'customers', 'order_history', 'online_orders', 'loyalty'],
+  'dashboard': ['retailers', 'dispatch'],
+};
+
+Set<String> withCorollaryScreens(Set<String> screens) => {
+      ...screens,
+      for (final e in _corollaryScreens.entries)
+        if (screens.contains(e.key)) ...e.value,
+    };
+
 class TenantSubscription {
   const TenantSubscription({
     required this.status,
@@ -129,7 +145,7 @@ final subscriptionProvider = StreamProvider<TenantSubscription?>((ref) {
       planId: planId,
       planName: planName,
       expiresAt: expiresRaw is Timestamp ? expiresRaw.toDate() : null,
-      screens: screens,
+      screens: withCorollaryScreens(screens),
       features: features.isEmpty ? null : features,
     );
   });

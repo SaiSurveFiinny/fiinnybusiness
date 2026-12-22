@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/navigation.dart';
 import '../../app/theme.dart';
+import '../../core/access.dart';
 import '../../core/erp_links.dart';
 import '../../core/format.dart';
 import '../../widgets/due_tile.dart';
@@ -26,6 +27,7 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
   @override
   Widget build(BuildContext context) {
     final m = ref.watch(metricsProvider);
+    final canBills = ref.watch(accessProvider)?.bills == true;
     final billAmountsAvailable =
         ref.watch(billsProvider).hasValue && !m.paymentAmountsMissing;
     final position = ref.watch(positionProvider);
@@ -86,8 +88,10 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
                         sub: '${m.paidCount} bills fully paid',
                         icon: Icons.south_west_rounded,
                         color: AppColors.good,
-                        onTap: () =>
-                            openBills(ref, status: BillStatusFilter.received),
+                        onTap: canBills
+                            ? () => openBills(ref,
+                                status: BillStatusFilter.received)
+                            : null,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -100,8 +104,10 @@ class _ReceivablesScreenState extends ConsumerState<ReceivablesScreen> {
                         sub: '${m.pendingCount + m.partialCount} bills open',
                         icon: Icons.schedule_rounded,
                         color: AppColors.critical,
-                        onTap: () =>
-                            openBills(ref, status: BillStatusFilter.unpaid),
+                        onTap: canBills
+                            ? () => openBills(ref,
+                                status: BillStatusFilter.unpaid)
+                            : null,
                       ),
                     ),
                   ],
