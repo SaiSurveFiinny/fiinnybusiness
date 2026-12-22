@@ -5,6 +5,7 @@ import 'package:lifemap/models/subscription_model.dart';
 import 'package:lifemap/models/subscription_item.dart';
 import 'package:lifemap/models/expense_item.dart';
 import 'package:lifemap/brain/cadence_detector.dart';
+import 'package:lifemap/brain/suggestion_document_id.dart';
 
 class SubscriptionService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -218,7 +219,7 @@ class SubscriptionService extends ChangeNotifier {
       for (final r in detected) {
         final key =
             '${r.name.toLowerCase()}|${(r.monthlyAmount / 10).round() * 10}';
-        final doc = suggCol.doc(key);
+        final doc = suggCol.doc(suggestionDocumentId(key));
         final data = {
           'merchant': r.name,
           'amount': r.monthlyAmount,

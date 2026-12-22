@@ -965,7 +965,7 @@ class SmsIngestor {
             .collection('users')
             .doc(userPhone)
             .collection('loan_suggestions')
-            .doc(key);
+            .doc(suggestion.key);
 
         // Merge so we don't overwrite if it exists (maybe update lastSeen/occurrences if we were smarter,
         // but for now simple additive is safe)

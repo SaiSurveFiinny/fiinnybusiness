@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/expense_item.dart';
 import '../services/notification_service.dart';
+import 'suggestion_document_id.dart';
 
 class LoanSuggestion {
   final String key;          // stable: merchant|last4
@@ -15,7 +16,7 @@ class LoanSuggestion {
   final double confidence;   // 0..1
 
   LoanSuggestion({
-    required this.key,
+    required String key,
     required this.lender,
     required this.emi,
     required this.firstSeen,
@@ -24,7 +25,7 @@ class LoanSuggestion {
     required this.autopay,
     required this.paymentDay,
     required this.confidence,
-  });
+  }) : key = suggestionDocumentId(key);
 
   Map<String,dynamic> toJson() => {
     'key': key,
@@ -237,7 +238,7 @@ class LoanDetectionService {
 
     // Write if not dismissed/accepted
     final ref = _fs.collection('users').doc(userId)
-        .collection('loan_suggestions').doc(key);
+        .collection('loan_suggestions').doc(sug.key);
     final existing = await ref.get();
     if (!existing.exists || (existing.data()?['status'] ?? 'new') == 'new') {
         await ref.set(sug.toJson(), SetOptions(merge: true));
