@@ -17,21 +17,21 @@ export default function LiveSecurityStatus() {
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-teal-500"></span>
                 </span>
-                <span className="tracking-wider font-semibold">SYSTEM OPERATIONAL</span>
+                <span className="tracking-wider font-semibold">PRIVATE BY DESIGN</span>
             </div>
 
             <div className="h-4 w-px bg-slate-200" />
 
             <div className="flex items-center gap-2">
                 <ShieldCheck className="w-3 h-3 text-teal-600" />
-                <span className="font-medium">AES-256 ENCRYPTION ACTIVE</span>
+                <span className="font-medium">AES-256 AT REST</span>
             </div>
 
             <div className="h-4 w-px bg-slate-200" />
 
             <div className="flex items-center gap-2">
                 <Activity className="w-3 h-3 text-teal-600" />
-                <span className="font-medium">THREAT MONITORING: LIVE</span>
+                <span className="font-medium">TLS IN TRANSIT</span>
             </div>
         </motion.div>
     );

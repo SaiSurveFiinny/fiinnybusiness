@@ -1,6 +1,7 @@
 "use client";
 
 import { ExpenseItem, IncomeItem } from "@/lib/firestore";
+import { getAmountView, getInstrumentLabel, getTxTitle } from "@/lib/txDisplay";
 import { format } from "date-fns";
 import { ArrowDownRight, ArrowUpRight, Receipt } from "lucide-react";
 import { useState } from "react";
@@ -98,6 +99,9 @@ export default function AnalyticsTransactionList({ expenses, incomes }: Analytic
                     filteredTransactions.map((tx, index) => {
                         const isIncome = tx.type === 'income';
                         const subcategory = getSubcategory(tx);
+                        const title = getTxTitle({ ...tx, kind: tx.type });
+                        const amountView = getAmountView(tx, isIncome ? '+' : '-');
+                        const instrumentLabel = getInstrumentLabel(tx);
 
                         return (
                             <div
@@ -120,8 +124,8 @@ export default function AnalyticsTransactionList({ expenses, incomes }: Analytic
                                     {/* Details */}
                                     <div className="flex-1 min-w-0">
                                         <div className="flex items-center gap-2 mb-1">
-                                            <h3 className="font-semibold text-slate-900 truncate">
-                                                {tx.title || tx.counterparty || 'Transaction'}
+                                            <h3 className="font-semibold text-slate-900 truncate" title={title}>
+                                                {title}
                                             </h3>
                                         </div>
 
@@ -154,14 +158,16 @@ export default function AnalyticsTransactionList({ expenses, incomes }: Analytic
                                             font-bold text-lg
                                             ${isIncome ? 'text-green-600' : 'text-red-600'}
                                         `}>
-                                            {isIncome ? '+' : '-'}₹{tx.amount.toLocaleString('en-IN', {
-                                                minimumFractionDigits: 2,
-                                                maximumFractionDigits: 2
-                                            })}
+                                            {amountView.text}
                                         </p>
-                                        {tx.issuerBank && (
+                                        {(amountView.original || amountView.foreignUnconverted) && (
+                                            <p className="text-xs text-amber-700 mt-0.5">
+                                                {amountView.original || 'Foreign currency txn'}
+                                            </p>
+                                        )}
+                                        {instrumentLabel && (
                                             <p className="text-xs text-slate-500 mt-0.5">
-                                                {tx.issuerBank}
+                                                {instrumentLabel}
                                             </p>
                                         )}
                                     </div>

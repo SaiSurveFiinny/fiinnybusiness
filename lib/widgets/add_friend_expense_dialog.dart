@@ -414,7 +414,12 @@ class _AddFriendExpenseScreenState extends State<AddFriendExpenseScreen> {
           note: noteOut,
           date: _date,
           label: _label.trim(),
-          friendIds: [widget.friend.phone],
+          // friendIds = everyone on the split except the payer. When the
+          // FRIEND paid, this used to be [friend] too, which left me out of
+          // the expense entirely — it vanished from both balances.
+          friendIds: _selectedPayerPhone == widget.friend.phone
+              ? [widget.userPhone]
+              : [widget.friend.phone],
           payerId: _selectedPayerPhone!,
           customSplits: _customSplit ? _normalizedSplits() : null,
           counterparty:

@@ -61,11 +61,11 @@ export default function HeroSection() {
               className="flex flex-col sm:flex-row gap-4 justify-center lg:justify-start mb-12"
             >
               <Link
-                href="/tax"
+                href="/loan-audit"
                 className="inline-flex items-center justify-center px-8 py-4 text-lg font-bold text-white transition-all duration-200 bg-teal-600 rounded-full hover:bg-teal-700 hover:shadow-xl hover:shadow-teal-200 hover:-translate-y-1 active:scale-95 group"
               >
                 <FileText className="w-5 h-5 mr-2" />
-                Try Tax Autopilot
+                Free Loan Audit
                 <span className="ml-2 bg-yellow-400 text-teal-900 text-xs font-black px-2 py-0.5 rounded-full uppercase tracking-wider group-hover:scale-105 transition-transform">New</span>
               </Link>
               <Link

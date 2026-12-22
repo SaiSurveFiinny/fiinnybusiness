@@ -1,14 +1,16 @@
 import { ExpenseItem, IncomeItem } from "@/lib/firestore";
+import { getAmountView, getInstrumentLabel, getTxTitle, isValidCounterparty } from "@/lib/txDisplay";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Calendar, Tag, MessageSquare, CreditCard, User, Users, Edit2, Trash2, ArrowDownLeft, ArrowUpRight, AlertTriangle } from "lucide-react";
+import { X, Calendar, Tag, MessageSquare, CreditCard, User, Users, Edit2, Trash2, ArrowDownLeft, ArrowUpRight, AlertTriangle, Globe } from "lucide-react";
 import { useState } from "react";
 
 interface TransactionDetailsModalProps {
     isOpen: boolean;
     onClose: () => void;
     transaction: ExpenseItem | IncomeItem | null;
-    onEdit: (tx: ExpenseItem | IncomeItem) => void;
+    /** Omit to hide the Edit button (e.g. on views that cannot save edits). */
+    onEdit?: (tx: ExpenseItem | IncomeItem) => void;
     onDelete: (id: string, type: "expense" | "income") => void;
 }
 
@@ -32,9 +34,14 @@ export default function TransactionDetailsModal({
     };
 
     const handleEdit = () => {
-        onEdit(transaction);
+        onEdit?.(transaction);
         onClose();
     };
+
+    const displayTitle = getTxTitle({ ...transaction, kind: isIncome ? "income" : "expense" });
+    const amountView = getAmountView(transaction, isIncome ? "+" : "-");
+    const instrumentLabel = getInstrumentLabel(transaction);
+    const rawNote = (transaction.note || "").trim();
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
@@ -60,10 +67,13 @@ export default function TransactionDetailsModal({
                             {isIncome ? <ArrowDownLeft className="w-8 h-8" /> : <ArrowUpRight className="w-8 h-8" />}
                         </div>
                         <h2 className={`text-3xl font-bold mb-1 ${isIncome ? "text-green-600" : "text-slate-900"}`}>
-                            {isIncome ? "+" : "-"}₹{transaction.amount.toLocaleString('en-IN')}
+                            {amountView.text}
                         </h2>
-                        <p className="text-slate-600 font-medium text-lg">
-                            {transaction.title || transaction.note || (isIncome ? "Income" : "Expense")}
+                        {amountView.approx && (
+                            <p className="text-xs text-slate-500 mb-1">Approximate rupee value</p>
+                        )}
+                        <p className="text-slate-600 font-medium text-lg break-words">
+                            {displayTitle}
                         </p>
                     </div>
 
@@ -87,8 +97,23 @@ export default function TransactionDetailsModal({
                             </div>
                         </div>
 
-                        {/* Counterparty / Merchant */}
-                        {transaction.counterparty && (
+                        {/* Foreign currency */}
+                        {(amountView.original || amountView.foreignUnconverted) && (
+                            <div className="flex items-start gap-3 p-3 bg-amber-50 rounded-xl">
+                                <Globe className="w-5 h-5 text-amber-500 mt-0.5" />
+                                <div>
+                                    <p className="text-xs font-medium text-amber-700 uppercase tracking-wider">Foreign currency</p>
+                                    <p className="text-slate-900 font-medium">
+                                        {amountView.foreignUnconverted
+                                            ? "Original foreign amount. It has not been converted to rupees."
+                                            : `Original amount ${amountView.original}${amountView.approx ? ", rupee value is an estimate" : ""}`}
+                                    </p>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Counterparty / Merchant (hidden when the parser picked up email boilerplate) */}
+                        {isValidCounterparty(transaction.counterparty) && (
                             <div className="flex items-start gap-3 p-3 bg-slate-50 rounded-xl">
                                 <User className="w-5 h-5 text-slate-400 mt-0.5" />
                                 <div>
@@ -99,25 +124,25 @@ export default function TransactionDetailsModal({
                         )}
 
                         {/* Payment Method */}
-                        {(transaction.instrument || transaction.issuerBank) && (
+                        {instrumentLabel && (
                             <div className="flex items-start gap-3 p-3 bg-slate-50 rounded-xl">
                                 <CreditCard className="w-5 h-5 text-slate-400 mt-0.5" />
                                 <div>
                                     <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Payment Method</p>
-                                    <p className="text-slate-900 font-medium">
-                                        {[transaction.issuerBank, transaction.instrument].filter(Boolean).join(" - ")}
-                                    </p>
+                                    <p className="text-slate-900 font-medium">{instrumentLabel}</p>
                                 </div>
                             </div>
                         )}
 
-                        {/* Note */}
-                        {transaction.note && transaction.note !== transaction.title && (
+                        {/* Note: the original text, kept as stored */}
+                        {rawNote && rawNote !== displayTitle && (
                             <div className="flex items-start gap-3 p-3 bg-slate-50 rounded-xl">
                                 <MessageSquare className="w-5 h-5 text-slate-400 mt-0.5" />
-                                <div>
-                                    <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Note</p>
-                                    <p className="text-slate-900 font-medium">{transaction.note}</p>
+                                <div className="min-w-0">
+                                    <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                                        {rawNote.length > 80 ? "Original message" : "Note"}
+                                    </p>
+                                    <p className="text-slate-900 text-sm whitespace-pre-wrap break-words">{rawNote}</p>
                                 </div>
                             </div>
                         )}
@@ -183,13 +208,15 @@ export default function TransactionDetailsModal({
                                     <Trash2 className="w-4 h-4" />
                                     Delete
                                 </button>
-                                <button
-                                    onClick={handleEdit}
-                                    className="flex-1 px-4 py-3 bg-teal-600 text-white font-semibold rounded-xl hover:bg-teal-700 transition-colors flex items-center justify-center gap-2 text-sm"
-                                >
-                                    <Edit2 className="w-4 h-4" />
-                                    Edit
-                                </button>
+                                {onEdit && (
+                                    <button
+                                        onClick={handleEdit}
+                                        className="flex-1 px-4 py-3 bg-teal-600 text-white font-semibold rounded-xl hover:bg-teal-700 transition-colors flex items-center justify-center gap-2 text-sm"
+                                    >
+                                        <Edit2 className="w-4 h-4" />
+                                        Edit
+                                    </button>
+                                )}
                             </motion.div>
                         )}
                     </AnimatePresence>

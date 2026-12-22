@@ -3,9 +3,11 @@
 import { motion } from "framer-motion";
 import Link from "next/link";
 import Image from "next/image";
-import { Shield, Clock, Zap, Globe, ArrowLeft, ArrowUpRight, Linkedin, Twitter, MapPin, Calendar, Users } from "lucide-react";
+import { Shield, Clock, Zap, Globe, ArrowLeft, ArrowUpRight, Linkedin, Twitter, MapPin, Calendar } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import LandingFooter from "@/components/landing/LandingFooter";
+import AdSenseScript from "@/components/ads/AdSenseScript";
+import BlogAd from "@/components/blog/BlogAd";
 
 export default function AboutPageClient() {
   return (
@@ -31,7 +33,7 @@ export default function AboutPageClient() {
             </h1>
             <p className="text-xl text-slate-500 leading-relaxed font-medium max-w-2xl mx-auto">
               Fiinny is an institution-grade financial operating system. We combine bank-level security with consumer-grade design to give you absolute control over your net worth.
-              <span className="block mt-4 font-bold text-slate-900">No ads. No data selling. Just pure utility.</span>
+              <span className="block mt-4 font-bold text-slate-900">No data selling. Just pure utility.</span>
             </p>
           </motion.div>
 
@@ -85,7 +87,6 @@ export default function AboutPageClient() {
                   <div className="flex flex-wrap gap-4 mb-6 text-xs font-bold text-slate-500">
                     <span className="flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 text-teal-500" /> Hyderabad, India</span>
                     <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5 text-teal-500" /> Founded 2024</span>
-                    <span className="flex items-center gap-1.5"><Users className="w-3.5 h-3.5 text-teal-500" /> 2,400+ Users</span>
                   </div>
 
                   <p className="text-slate-600 leading-relaxed font-medium mb-5">
@@ -96,11 +97,10 @@ export default function AboutPageClient() {
                   </p>
 
                   {/* Timeline milestones */}
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4 pt-6 border-t border-slate-100">
+                  <div className="grid grid-cols-2 gap-4 pt-6 border-t border-slate-100">
                     {[
                       { year: "2024", label: "Fiinny founded in Hyderabad" },
                       { year: "2025 Q1", label: "iOS & Android launch" },
-                      { year: "2025 Q3", label: "Tax Autopilot launched" },
                     ].map((m, i) => (
                       <div key={i} className="text-center">
                         <div className="text-teal-600 font-black text-sm mb-1">{m.year}</div>
@@ -179,6 +179,13 @@ export default function AboutPageClient() {
           </section>
         </div>
       </main>
+
+      {/* Ad slot: signed-out visitors only, renders nothing until a real
+          AdSense slot id is set (NEXT_PUBLIC_ADSENSE_SLOT_PAGE). */}
+      <AdSenseScript />
+      <div className="max-w-5xl mx-auto px-6">
+        <BlogAd slot={process.env.NEXT_PUBLIC_ADSENSE_SLOT_PAGE} format="horizontal" />
+      </div>
 
       <LandingFooter />
     </div>

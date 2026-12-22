@@ -46,8 +46,8 @@ export default function ConsentLifecycle() {
                 <Step
                     icon={Lock}
                     stepNum={2}
-                    title="Local Processing"
-                    description="Data runs through our ML engine on your phone. It doesn't leave your device."
+                    title="Encrypted Sync"
+                    description="Bank alerts are read on your phone, then your transactions are synced to your Fiinny account, encrypted in transit and at rest."
                 />
 
                 <div className="hidden md:flex text-slate-300">

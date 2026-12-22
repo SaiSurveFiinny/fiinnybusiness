@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:firebase_storage/firebase_storage.dart' as fb_storage;
 import 'package:intl/intl.dart';
@@ -31,7 +32,6 @@ import '../services/loan_service.dart';
 import '../core/ads/ads_shell.dart';
 import '../screens/edit_expense_screen.dart';
 import '../services/notification_service.dart';
-import '../services/push/push_service.dart';
 
 import '../widgets/add_friend_expense_dialog.dart';
 import '../widgets/settleup_dialog.dart';
@@ -1563,23 +1563,31 @@ class _FriendDetailScreenState extends State<FriendDetailScreen>
     }
   }
 
+  /// Sends a real reminder: opens the share sheet (WhatsApp / SMS / …) with
+  /// the actual amount. It used to copy a "₹…" placeholder to the clipboard
+  /// and show a "Nudge sent" notification on MY phone — nothing reached the
+  /// friend.
   void _remind() async {
-    _tabController.animateTo(_tabChat);
-    final msg =
-        "Hi ${_displayName.split(' ').first}, quick nudge — current balance says we should settle soon. Can we do ₹… today? 😊";
-    await Clipboard.setData(ClipboardData(text: msg));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Reminder copied — paste in chat')),
-    );
     final firstName = _displayName.split(' ').first;
-    await PushService.showLocalSmart(
-      title: '🧠 Nudge sent',
-      body: 'Reminder ready for $firstName. Tap to open chat and paste.',
-      deeplink:
-          'app://friend/${widget.friend.phone}?name=${Uri.encodeComponent(_displayName)}',
-      channelId: 'fiinny_nudges',
-    );
+    double net = 0.0;
+    try {
+      final all = await ExpenseService().getExpenses(widget.userPhone);
+      net = ledger.netBetween(widget.userPhone, widget.friend.phone, all);
+    } catch (_) {}
+    if (!mounted) return;
+    if (net <= 0.0) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(net < 0
+            ? 'You owe $firstName ₹${(-net).toStringAsFixed(0)} — nothing to remind.'
+            : '$firstName doesn\'t owe you anything right now.'),
+      ));
+      return;
+    }
+    final amount = net.toStringAsFixed(net.truncateToDouble() == net ? 0 : 2);
+    final msg = "Hi $firstName, a gentle reminder: as per our splits on Fiinny, "
+        "₹$amount is pending from you. Please settle when you can. Thanks! 😊\n"
+        "Settle up in Fiinny: https://fiinny.com/download";
+    await Share.share(msg, subject: 'Fiinny reminder');
 
     final follow = DateTime.now().add(const Duration(hours: 3));
     await NotificationService().scheduleAt(

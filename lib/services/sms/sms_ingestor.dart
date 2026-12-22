@@ -2070,7 +2070,11 @@ class SmsIngestor {
       'DMART'
     ];
     for (final k in known) {
-      final idx = t.indexOf(k);
+      // Whole-word match only: a bare indexOf made "VI" match SERVICE/VIEW/
+      // PROVIDED and "OLA" match COLA, mislabelling unrelated messages.
+      final hit = RegExp('(?<![A-Z0-9])${RegExp.escape(k)}(?![A-Z0-9])')
+          .firstMatch(t);
+      final idx = hit?.start ?? -1;
       if (idx >= 0) {
         final windowStart = idx - 60 < 0 ? 0 : idx - 60;
         final windowEnd = idx + 60 > t.length ? t.length : idx + 60;

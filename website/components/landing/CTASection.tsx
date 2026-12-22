@@ -10,7 +10,7 @@ export default function CTASection() {
         Ready to master <br /> <span className="text-teal-400">your money?</span>
       </h2>
       <p className="text-xl text-slate-400 mb-12 max-w-2xl mx-auto leading-relaxed">
-        Join thousands of users who have taken control of their financial life with Fiinny. Free forever for individuals.
+        Take control of your financial life with Fiinny. Free forever for individuals.
       </p>
       <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
         <Link

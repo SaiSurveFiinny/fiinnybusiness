@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@/components/AuthProvider";
-import Navbar from "@/components/Navbar";
+import { extractPayeeFromNote, isValidCounterparty } from "@/lib/txDisplay";
 import BankCardStats from "@/components/dashboard/analytics/BankCardStats";
 import CategoryPieChart from "@/components/dashboard/analytics/CategoryPieChart";
 import SpendTrendChart from "@/components/dashboard/analytics/SpendTrendChart";
@@ -32,6 +32,7 @@ import SubcategoryModal from "@/components/dashboard/analytics/SubcategoryModal"
 import AnalyticsTransactionList from "@/components/dashboard/analytics/AnalyticsTransactionList";
 import MonthlyTrend from "@/components/dashboard/analytics/MonthlyTrend";
 import SpendsByCategory from "@/components/dashboard/analytics/SpendsByCategory";
+import { myShareOf, withMyShare } from "@/lib/splitMath";
 
 export default function AnalyticsPage() {
     const { user, loading } = useAuth();
@@ -39,6 +40,7 @@ export default function AnalyticsPage() {
 
     // Data
     const [transactions, setTransactions] = useState<(ExpenseItem | IncomeItem)[]>([]);
+    const [expenseRefs, setExpenseRefs] = useState<Set<ExpenseItem | IncomeItem>>(new Set());
     const [friends, setFriends] = useState<{ id: string; name: string }[]>([]);
     const [groups, setGroups] = useState<{ id: string; name: string }[]>([]);
     const [isLoadingData, setIsLoadingData] = useState(true);
@@ -97,6 +99,7 @@ export default function AnalyticsPage() {
             );
 
             setTransactions(all);
+            setExpenseRefs(new Set(expenses));
             setFriends(friendsList.map(f => ({ id: f.phone, name: f.name })));
             setGroups(groupsList.map(g => ({ id: g.id, name: g.name })));
         } catch (error) {
@@ -114,7 +117,7 @@ export default function AnalyticsPage() {
 
         transactions.forEach(tx => {
             if (tx.category) categories.add(tx.category);
-            if (tx.counterparty) merchants.add(tx.counterparty);
+            if (isValidCounterparty(tx.counterparty)) merchants.add(tx.counterparty as string);
             if (tx.issuerBank) banks.add(tx.issuerBank);
         });
 
@@ -209,6 +212,15 @@ export default function AnalyticsPage() {
         return result;
     }, [transactions, filters, searchQuery]);
 
+    // Expenses count only my share (friends' split copies, settlements = 0);
+    // incomes count in full. See lib/splitMath.ts.
+    const me = user?.phoneNumber || "";
+    const valueOf = useMemo(
+        () => (tx: ExpenseItem | IncomeItem) =>
+            me && expenseRefs.has(tx) ? myShareOf(tx as ExpenseItem, me) : tx.amount,
+        [expenseRefs, me],
+    );
+
     // Aggregations
     const aggregations = useMemo(() => {
         // 1. Spend Trend
@@ -223,7 +235,7 @@ export default function AnalyticsPage() {
             trendData.push(...interval.map(date => {
                 const amount = filteredData
                     .filter(tx => isSameDay(tx.date, date))
-                    .reduce((sum, tx) => sum + tx.amount, 0);
+                    .reduce((sum, tx) => sum + valueOf(tx), 0);
                 return {
                     date: format(date, "MMM d"),
                     amount
@@ -234,8 +246,10 @@ export default function AnalyticsPage() {
         // 2. Category Breakdown
         const categoryMap = new Map<string, number>();
         filteredData.forEach(tx => {
+            const value = valueOf(tx);
+            if (!value) return; // settlements and splits I'm not on
             const cat = tx.category || "Uncategorized";
-            categoryMap.set(cat, (categoryMap.get(cat) || 0) + tx.amount);
+            categoryMap.set(cat, (categoryMap.get(cat) || 0) + value);
         });
 
         const categoryColors = [
@@ -254,10 +268,15 @@ export default function AnalyticsPage() {
         // 3. Top Merchants
         const merchantMap = new Map<string, { amount: number; count: number }>();
         filteredData.forEach(tx => {
-            const merchant = tx.counterparty || "Unknown";
+            const value = valueOf(tx);
+            if (!value) return;
+            // Skip email-footer junk ("BLOCK UPI", "CALL US") picked up as a counterparty.
+            const merchant = isValidCounterparty(tx.counterparty)
+                ? (tx.counterparty as string)
+                : (extractPayeeFromNote(tx.note) || "Unknown");
             const current = merchantMap.get(merchant) || { amount: 0, count: 0 };
             merchantMap.set(merchant, {
-                amount: current.amount + tx.amount,
+                amount: current.amount + value,
                 count: current.count + 1
             });
         });
@@ -287,7 +306,7 @@ export default function AnalyticsPage() {
                     const isExpense = !('type' in tx && (tx as IncomeItem).type === 'Income');
                     return isExpense && tx.date >= monthStart && tx.date <= monthEnd;
                 })
-                .reduce((sum, tx) => sum + tx.amount, 0);
+                .reduce((sum, tx) => sum + valueOf(tx), 0);
 
             monthlyTrendData.push({
                 month: format(monthDate, 'MMM'),
@@ -303,7 +322,7 @@ export default function AnalyticsPage() {
             uniqueCards,
             monthlyTrendData
         };
-    }, [filteredData, transactions]);
+    }, [filteredData, transactions, valueOf]);
 
     // Sankey Data (Respects Period, ignores Type filter to show full flow)
     const sankeyData = useMemo(() => {
@@ -352,9 +371,11 @@ export default function AnalyticsPage() {
     const expenses = filteredData.filter(tx => !('type' in tx && (tx as IncomeItem).type === 'Income')) as ExpenseItem[];
     const incomes = filteredData.filter(tx => 'type' in tx && (tx as IncomeItem).type === 'Income') as IncomeItem[];
 
+    const spendRows = me ? withMyShare(expenses, me) : expenses;
+
     // Handle category click to open subcategory modal
     const handleCategoryClick = (category: string, amount: number) => {
-        const categoryExpenses = expenses.filter(e => e.category === category);
+        const categoryExpenses = spendRows.filter(e => (e.category || "Uncategorized") === category);
         const now = new Date();
         const dateRange = `${format(startOfMonth(now), 'MMM d')} - ${format(endOfMonth(now), 'MMM d, yyyy')}`;
 
@@ -367,15 +388,14 @@ export default function AnalyticsPage() {
         });
     };
 
+    // Header + sidebar come from app/dashboard/layout.tsx (DashboardShell).
     return (
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
-            <Navbar />
-
-            <div className="container mx-auto px-0 md:px-4 py-8 pt-20 md:pt-24">
-                <div className="max-w-5xl mx-auto space-y-6">
+        <div>
+            <div>
+                <div className="max-w-5xl space-y-6">
 
                     {/* Header */}
-                    <div className="px-4 md:px-0">
+                    <div>
                         <h1 className="text-3xl font-bold text-slate-900 mb-2">Analytics</h1>
                         <p className="text-slate-600">
                             Visualize your spending habits and trends.
@@ -394,7 +414,7 @@ export default function AnalyticsPage() {
                     </div>
 
                     {/* Scope Filters */}
-                    <div className="px-4 md:px-0">
+                    <div>
                         <ScopeFilters
                             selectedScope={filters.scope || "all"}
                             onScopeChange={(scope) => setFilters(prev => ({ ...prev, scope }))}
@@ -403,7 +423,7 @@ export default function AnalyticsPage() {
 
                     {/* Bank Filter Pills */}
                     {uniqueBanks.length > 0 && (
-                        <div className="px-4 md:px-0">
+                        <div>
                             <BankFilterPills
                                 banks={uniqueBanks}
                                 selectedBank={filters.bankPill || null}
@@ -413,7 +433,7 @@ export default function AnalyticsPage() {
                     )}
 
                     {/* Instrument Filters */}
-                    <div className="px-4 md:px-0">
+                    <div>
                         <InstrumentFilters
                             selectedInstrument={filters.instrument || "all"}
                             onInstrumentChange={(instrument) => setFilters(prev => ({ ...prev, instrument }))}
@@ -427,13 +447,13 @@ export default function AnalyticsPage() {
                             <p className="text-slate-500">Loading analytics...</p>
                         </div>
                     ) : (
-                        <div className="px-4 md:px-0 space-y-6 pb-24">
+                        <div className="space-y-6 pb-24">
 
                             {/* Row 1: Monthly Trend + Spends by Category */}
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                                 <MonthlyTrend data={aggregations.monthlyTrendData} />
                                 <SpendsByCategory
-                                    expenses={expenses}
+                                    expenses={spendRows}
                                     onCategoryClick={handleCategoryClick}
                                 />
                             </div>

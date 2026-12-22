@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../core/flags/fx_flags.dart';
+import '../group/ledger_math.dart' show copyTargets;
 import '../models/expense_item.dart';
 
 /// Top-level query spec for hybrid search (server coarse + client refine).
@@ -84,90 +85,69 @@ class ExpenseService {
   /// Add an expense (handles custom splits & mirrors to friends)
   Future<String> addExpenseWithDialog(
       ExpenseItem expense, String userPhone) async {
-    final col = getExpensesCollection(userPhone);
-    final docRef = col.doc(); // id generated here; used to mirror to friends
+    final docRef = getExpensesCollection(userPhone).doc();
     final expenseWithId = expense.copyWith(id: docRef.id);
-    await docRef.set(expenseWithId.toJson());
-
-    // --- Handle custom splits for all participants (by phone) ---
-    if (expense.customSplits != null && expense.customSplits!.isNotEmpty) {
-      for (final entry in expense.customSplits!.entries) {
-        final friendPhone = entry.key;
-        if (friendPhone != userPhone) {
-          final mirrorDoc =
-              getExpensesCollection(friendPhone).doc(expenseWithId.id);
-          await mirrorDoc.set(expenseWithId
-              .copyWith(
-                payerId: expense.payerId,
-                amount: entry.value,
-                friendIds: [userPhone],
-                groupId: expense.groupId,
-              )
-              .toJson());
-        }
-      }
-    } else {
-      // Fallback: classic friends mirroring
-      for (String friendPhone in expense.friendIds) {
-        if (friendPhone != userPhone) {
-          final mirrorDoc =
-              getExpensesCollection(friendPhone).doc(expenseWithId.id);
-          await mirrorDoc.set(expenseWithId.toJson());
-        }
-      }
-    }
-
-    // Write to global group collection (separate)
-    if (expense.groupId != null) {
-      await _groupExpenses.doc(expenseWithId.id).set(expenseWithId.toJson());
-      await _mirrorToGroupCollections(expenseWithId);
-    }
-
+    await _writeWithCopies(userPhone, expenseWithId);
     _notify();
     return docRef.id;
   }
 
+  /// The copy of [e] that participant [target] keeps. Equal splits are the
+  /// same record for everyone (friendIds = everyone except the payer, so it
+  /// reads the same from any side). Custom splits keep each person's share as
+  /// `amount` with friendIds = [creator], as before.
+  ExpenseItem _copyFor(ExpenseItem e, String target, String creator) {
+    final splits = e.customSplits;
+    if (splits != null && splits.isNotEmpty) {
+      return e.copyWith(amount: splits[target] ?? 0.0, friendIds: [creator]);
+    }
+    return e;
+  }
+
+  /// Saves my record, then one copy per other participant — payer included
+  /// (copying only to friendIds left the payer out, so "they paid" splits and
+  /// "they paid me" settlements never reached them). Copies go in one batch so
+  /// friends see all-or-nothing; a failed copy batch doesn't lose my record.
+  Future<void> _writeWithCopies(String userPhone, ExpenseItem e) async {
+    await getExpensesCollection(userPhone).doc(e.id).set(e.toJson());
+
+    final targets = copyTargets(e, userPhone);
+    if (targets.isNotEmpty) {
+      final batch = _firestore.batch();
+      for (final p in targets) {
+        batch.set(getExpensesCollection(p).doc(e.id),
+            _asMirror(_copyFor(e, p, userPhone), userPhone));
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        if (kDebugMode) {
+          debugPrint('[ExpenseService] friend copies failed for ${e.id}: $err');
+        }
+      }
+    }
+
+    final groupId = e.groupId;
+    if (groupId != null && groupId.trim().isNotEmpty) {
+      await _groupExpenses.doc(e.id).set(e.toJson());
+      await _mirrorToGroupCollections(e);
+    }
+  }
+
   void _notify() => globalUpdate.value++;
+
+  /// JSON for a friend's copy of a shared expense. `mirroredFrom` tells the
+  /// onFriendExpenseMirrored Cloud Function to notify that friend; without it
+  /// splits added from the dialogs never produced a notification.
+  Map<String, dynamic> _asMirror(ExpenseItem e, String fromPhone) =>
+      e.toJson()..['mirroredFrom'] = fromPhone;
 
   /// Add with sync (same as dialog variant, kept for compatibility)
   Future<String> addExpenseWithSync(
       String userPhone, ExpenseItem expense) async {
-    final col = getExpensesCollection(userPhone);
-    final docRef = col.doc();
+    final docRef = getExpensesCollection(userPhone).doc();
     final expenseWithId = expense.copyWith(id: docRef.id);
-    await docRef.set(expenseWithId.toJson());
-
-    if (expense.customSplits != null && expense.customSplits!.isNotEmpty) {
-      for (final entry in expense.customSplits!.entries) {
-        final friendPhone = entry.key;
-        if (friendPhone != userPhone) {
-          final mirrorDoc =
-              getExpensesCollection(friendPhone).doc(expenseWithId.id);
-          await mirrorDoc.set(expenseWithId
-              .copyWith(
-                payerId: expense.payerId,
-                amount: entry.value,
-                friendIds: [userPhone],
-                groupId: expense.groupId,
-              )
-              .toJson());
-        }
-      }
-    } else {
-      for (String friendPhone in expense.friendIds) {
-        if (friendPhone != userPhone) {
-          final mirrorDoc =
-              getExpensesCollection(friendPhone).doc(expenseWithId.id);
-          await mirrorDoc.set(expenseWithId.toJson());
-        }
-      }
-    }
-
-    if (expense.groupId != null) {
-      await _groupExpenses.doc(expenseWithId.id).set(expenseWithId.toJson());
-      await _mirrorToGroupCollections(expenseWithId);
-    }
-
+    await _writeWithCopies(userPhone, expenseWithId);
     _notify();
     return docRef.id;
   }
@@ -182,10 +162,10 @@ class ExpenseService {
     if (expense.groupId != null && expense.groupId!.isNotEmpty) {
       await _groupExpenses.doc(expenseWithId.id).set(expenseWithId.toJson());
       await _mirrorToGroupCollections(expenseWithId);
-    } else if (expense.friendIds.isNotEmpty) {
-      // Mirror to individual friends (Social Notification Trigger)
+    } else if (copyTargets(expenseWithId, userPhone).isNotEmpty) {
+      // Mirror to every other participant, payer included (Social Notification Trigger)
       final batch = _firestore.batch();
-      for (final friendPhone in expense.friendIds) {
+      for (final friendPhone in copyTargets(expenseWithId, userPhone)) {
         if (friendPhone == userPhone || friendPhone.isEmpty) {
           continue;
         }
@@ -211,7 +191,32 @@ class ExpenseService {
     try {
       final snapshot = await userDoc.get();
       final data = snapshot.data();
+      // A copy of someone ELSE's split: I may change my own note/category/
+      // labels, but not the shared fields. Propagating my copy used to
+      // overwrite the creator's original (custom splits: friendIds=[me],
+      // amount=my share), zeroing both balances.
+      final mirroredFrom = data?['mirroredFrom'];
+      if (data != null &&
+          mirroredFrom is String &&
+          mirroredFrom.isNotEmpty &&
+          mirroredFrom != userPhone) {
+        final stored = ExpenseItem.fromJson(data);
+        final personal = expense.copyWith(
+          amount: stored.amount,
+          payerId: stored.payerId,
+          friendIds: stored.friendIds,
+          customSplits: stored.customSplits,
+          groupId: stored.groupId,
+        );
+        await userDoc.set(personal.toJson()..['mirroredFrom'] = mirroredFrom);
+        _notify();
+        return;
+      }
       if (data != null) {
+        final rawPayer = data['payerId'];
+        if (rawPayer is String && rawPayer.isNotEmpty) {
+          previousParticipants.add(rawPayer);
+        }
         final rawFriends = data['friendIds'];
         if (rawFriends is Iterable) {
           previousParticipants.addAll(
@@ -232,12 +237,8 @@ class ExpenseService {
 
     previousParticipants.remove(userPhone);
 
-    final currentParticipants = <String>{}
-      ..addAll(expense.friendIds.where((phone) => phone.isNotEmpty))
-      ..addAll((expense.customSplits?.keys ?? const <String>[])
-          .map((e) => e.toString())
-          .where((phone) => phone.isNotEmpty));
-    currentParticipants.remove(userPhone);
+    // Payer included, so a friend who paid keeps receiving the update.
+    final currentParticipants = copyTargets(expense, userPhone);
 
     final batch = _firestore.batch();
     batch.set(userDoc, expense.toJson());
@@ -252,7 +253,7 @@ class ExpenseService {
           amount: amount,
           friendIds: [userPhone],
         );
-        batch.set(mirrorDoc, mirror.toJson());
+        batch.set(mirrorDoc, _asMirror(mirror, userPhone));
       });
     } else {
       for (final phone in currentParticipants) {
@@ -260,16 +261,17 @@ class ExpenseService {
           continue;
         }
         final mirrorDoc = getExpensesCollection(phone).doc(expense.id);
-        batch.set(mirrorDoc, expense.toJson());
+        batch.set(mirrorDoc, _asMirror(expense, userPhone));
       }
     }
 
-    for (final phone in previousParticipants.difference(currentParticipants)) {
-      if (phone.isEmpty) {
-        continue;
-      }
-      batch.delete(getExpensesCollection(phone).doc(expense.id));
-    }
+    // People removed from the split lose their copy — after the batch and
+    // best-effort, because old records may have no copy for them and a
+    // delete of a missing doc must not abort the whole edit.
+    final removed = previousParticipants
+        .difference(currentParticipants)
+        .where((p) => p.isNotEmpty && p != userPhone)
+        .toList();
 
     final groupId = expense.groupId;
     final groupDoc = _groupExpenses.doc(expense.id);
@@ -280,6 +282,12 @@ class ExpenseService {
     }
 
     await batch.commit();
+
+    for (final phone in removed) {
+      try {
+        await getExpensesCollection(phone).doc(expense.id).delete();
+      } catch (_) {}
+    }
 
     if (groupId != null && groupId.isNotEmpty) {
       await _mirrorToGroupCollections(expense);
@@ -304,26 +312,59 @@ class ExpenseService {
   }
 
   /// Delete expense everywhere
+  ///
+  /// The participants are read from the stored record, so every friend's copy
+  /// goes too (callers almost never passed [friendPhones], leaving the
+  /// friend's copy and balance behind). `group_expenses` is only touched for
+  /// group expenses: deleting the missing doc of a non-group expense was
+  /// denied by the rules, which made EVERY delete in the app report an error
+  /// and stopped bulk delete after the first item.
   Future<void> deleteExpense(String userPhone, String expenseId,
       {List<String>? friendPhones}) async {
-    await getExpensesCollection(userPhone).doc(expenseId).delete();
-    if (friendPhones != null) {
-      for (String friendPhone in friendPhones) {
-        if (friendPhone != userPhone) {
-          await getExpensesCollection(friendPhone).doc(expenseId).delete();
+    final ownDoc = getExpensesCollection(userPhone).doc(expenseId);
+    ExpenseItem? stored;
+    try {
+      final snap = await ownDoc.get();
+      final data = snap.data();
+      if (data != null) {
+        stored = ExpenseItem.fromJson(data);
+      }
+    } catch (_) {}
+
+    await ownDoc.delete();
+
+    final targets = <String>{
+      if (stored != null) ...copyTargets(stored, userPhone),
+      ...?friendPhones,
+    }..removeWhere((p) => p.trim().isEmpty || p == userPhone);
+    for (final friendPhone in targets) {
+      try {
+        await getExpensesCollection(friendPhone).doc(expenseId).delete();
+      } catch (err) {
+        if (kDebugMode) {
+          debugPrint('[ExpenseService] could not delete copy for $friendPhone: $err');
         }
       }
     }
+
+    final storedGroupId = stored?.groupId?.trim() ?? '';
     Map<String, dynamic>? mirrorData;
-    if (FxFlags.groupCanonicalWrites) {
+    if (storedGroupId.isNotEmpty) {
       try {
         final snap = await _groupExpenses.doc(expenseId).get();
         mirrorData = snap.data();
-      } catch (_) {}
+        if (snap.exists) {
+          await _groupExpenses.doc(expenseId).delete();
+        }
+      } catch (err) {
+        if (kDebugMode) {
+          debugPrint('[ExpenseService] group_expenses delete failed: $err');
+        }
+      }
     }
-    await _groupExpenses.doc(expenseId).delete();
     if (FxFlags.groupCanonicalWrites) {
-      final groupId = mirrorData?['groupId'] as String?;
+      final groupId = (mirrorData?['groupId'] as String?) ??
+          (storedGroupId.isNotEmpty ? storedGroupId : null);
       if (groupId != null && groupId.isNotEmpty) {
         try {
           await _firestore
@@ -716,28 +757,29 @@ class ExpenseService {
     required ExpenseItem base,
     required Map<String, dynamic> updateMap,
   }) async {
-    final batch = _firestore.batch();
+    // My doc must update; each friend copy is best-effort and separate, so
+    // one missing copy no longer fails the whole bulk edit (batch.update on a
+    // missing doc aborted everything).
+    await getExpensesCollection(userPhone).doc(base.id).update(updateMap);
 
-    // User doc
-    final userDoc = getExpensesCollection(userPhone).doc(base.id);
-    batch.update(userDoc, updateMap);
-
-    // Friend mirrors
-    for (final friend in base.friendIds) {
-      if (friend == userPhone) {
-        continue;
+    for (final friend in copyTargets(base, userPhone)) {
+      try {
+        await getExpensesCollection(friend).doc(base.id).update(updateMap);
+      } catch (err) {
+        if (kDebugMode) {
+          debugPrint('[ExpenseService] bulk edit copy skipped for $friend: $err');
+        }
       }
-      final friendDoc = getExpensesCollection(friend).doc(base.id);
-      batch.update(friendDoc, updateMap);
     }
 
     // Group aggregate
-    if (base.groupId != null) {
-      final gdoc = _groupExpenses.doc(base.id);
-      batch.set(gdoc, updateMap, SetOptions(merge: true));
+    if ((base.groupId ?? '').trim().isNotEmpty) {
+      try {
+        await _groupExpenses
+            .doc(base.id)
+            .set(updateMap, SetOptions(merge: true));
+      } catch (_) {}
     }
-
-    await batch.commit();
   }
 
   // ===================== ✂️ Bulk Split =====================

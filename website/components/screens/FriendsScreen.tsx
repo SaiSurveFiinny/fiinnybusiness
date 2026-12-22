@@ -195,7 +195,7 @@ export default function FriendsScreen({
                                             <div className="text-xs text-slate-500">{friend.phone}</div>
                                         </div>
                                     </div>
-                                    <Link href={`/dashboard/friends/${encodeURIComponent(friend.phone)}`}>
+                                    <Link href={`/dashboard/friends?f=${encodeURIComponent(friend.phone)}`}>
                                         <button className="px-4 py-2 text-sm font-semibold text-[var(--primary)] border border-[var(--primary)] rounded-full hover:bg-[var(--primary-light)] transition-colors">
                                             View Details
                                         </button>

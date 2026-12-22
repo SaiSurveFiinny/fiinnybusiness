@@ -1,7 +1,10 @@
 "use client";
 
 import { useAuth } from "@/components/AuthProvider";
-import Navbar from "@/components/Navbar";
+import { computeSidebarStats, useDashboardShell } from "@/components/dashboard/DashboardShell";
+import TransactionDetailsModal from "@/components/dashboard/transactions/TransactionDetailsModal";
+import { isValidCounterparty } from "@/lib/txDisplay";
+import { myShareOf } from "@/lib/splitMath";
 import BulkActionsBar from "@/components/dashboard/transactions/BulkActionsBar";
 import { FilterState } from "@/components/dashboard/transactions/FilterModal";
 import TransactionFilterBar from "@/components/dashboard/transactions/TransactionFilterBar";
@@ -43,11 +46,17 @@ export default function TransactionsPage() {
         groups: new Set(),
         sortBy: "date",
         sortDir: "desc",
-        groupBy: "none"
+        groupBy: "day"
     });
 
     // Selection
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    const [viewingTx, setViewingTx] = useState<ExpenseItem | IncomeItem | null>(null);
+    const { setSidebarStats } = useDashboardShell();
+
+    // Rows are tagged with `kind` so income vs expense does not depend on the
+    // free-form `type` field ('Email Debit', 'Income', ...).
+    const isIncomeTx = (tx: ExpenseItem | IncomeItem) => (tx as any).kind === 'income';
 
     useEffect(() => {
         if (!loading && !user) {
@@ -71,9 +80,13 @@ export default function TransactionsPage() {
                 getGroups(phone)
             ]);
 
-            const all = [...expenses, ...incomes].sort(
+            const all = [
+                ...expenses.map(e => ({ ...e, kind: 'expense' as const })),
+                ...incomes.map(i => ({ ...i, kind: 'income' as const })),
+            ].sort(
                 (a, b) => b.date.getTime() - a.date.getTime()
             );
+            setSidebarStats(computeSidebarStats(expenses));
 
             setTransactions(all);
             setFriends(friendsList.map(f => ({ id: f.phone, name: f.name })));
@@ -93,7 +106,7 @@ export default function TransactionsPage() {
 
         transactions.forEach(tx => {
             if (tx.category) categories.add(tx.category);
-            if (tx.counterparty) merchants.add(tx.counterparty);
+            if (isValidCounterparty(tx.counterparty)) merchants.add(tx.counterparty as string);
             if (tx.issuerBank) banks.add(tx.issuerBank);
         });
 
@@ -142,7 +155,7 @@ export default function TransactionsPage() {
         // 2. Type Filter
         if (filters.type !== "all") {
             result = result.filter(tx => {
-                const isIncome = 'type' in tx && (tx as IncomeItem).type === 'Income';
+                const isIncome = isIncomeTx(tx);
                 return filters.type === "income" ? isIncome : !isIncome;
             });
         }
@@ -214,8 +227,13 @@ export default function TransactionsPage() {
 
     // Delete Logic
     const handleDelete = async (id: string, type: "expense" | "income") => {
-        if (!user?.phoneNumber) return;
         if (!confirm("Are you sure you want to delete this transaction?")) return;
+        await performDelete(id, type);
+    };
+
+    // The details modal asks for its own confirmation first.
+    const performDelete = async (id: string, type: "expense" | "income") => {
+        if (!user?.phoneNumber) return;
 
         try {
             if (type === "expense") {
@@ -244,8 +262,7 @@ export default function TransactionsPage() {
             const promises = Array.from(selectedIds).map(id => {
                 const tx = transactions.find(t => t.id === id);
                 if (!tx) return Promise.resolve();
-                const isIncome = 'type' in tx && (tx as IncomeItem).type === 'Income';
-                return isIncome
+                return isIncomeTx(tx)
                     ? deleteIncome(user.phoneNumber!, id)
                     : deleteExpense(user.phoneNumber!, id);
             });
@@ -263,53 +280,90 @@ export default function TransactionsPage() {
 
     if (!user) return null;
 
+    // Header + sidebar come from app/dashboard/layout.tsx (DashboardShell).
     return (
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
-            <Navbar />
+        <div>
+            <div className="max-w-5xl space-y-6">
 
-            <div className="container mx-auto px-0 md:px-4 py-8 pt-20 md:pt-24">
-                <div className="max-w-5xl mx-auto space-y-6">
-
-                    {/* Header */}
-                    <div className="px-4 md:px-0">
-                        <h1 className="text-3xl font-bold text-slate-900 mb-2">Transactions</h1>
-                        <p className="text-slate-600">
-                            Manage all your expenses and incomes in one place.
-                        </p>
-                    </div>
-
-                    {/* Advanced Filter Bar */}
-                    <div className="sticky top-16 z-20 -mx-4 md:mx-0">
-                        <TransactionFilterBar
-                            filters={filters}
-                            onFilterChange={setFilters}
-                            searchQuery={searchQuery}
-                            onSearchChange={setSearchQuery}
-                            options={filterOptions}
-                        />
-                    </div>
-
-                    {/* List */}
-                    <div className="px-4 md:px-0 pb-24">
-                        {isLoadingData ? (
-                            <div className="py-20 text-center">
-                                <Loader2 className="w-10 h-10 animate-spin text-teal-600 mx-auto mb-4" />
-                                <p className="text-slate-500">Loading transactions...</p>
-                            </div>
-                        ) : (
-                            <UnifiedTransactionList
-                                transactions={filteredTransactions}
-                                selectedIds={selectedIds}
-                                onToggleSelect={handleToggleSelect}
-                                onDelete={handleDelete}
-                                onEdit={(tx) => console.log("Edit transaction:", tx)}
-                                groupBy={filters.groupBy}
-                            />
-                        )}
-                    </div>
-
+                {/* Header */}
+                <div>
+                    <h1 className="text-3xl md:text-4xl font-black text-slate-900 tracking-tight">Transactions</h1>
+                    <p className="text-slate-500 mt-1">
+                        Everything Fiinny picked up, plus what you added yourself.
+                    </p>
                 </div>
+
+                {/* Summary strip for whatever the filters show (founder-dashboard style) */}
+                {!isLoadingData && (() => {
+                    // Only my share of each expense counts as spent: friends' split
+                    // copies count my part, settlements count nothing.
+                    const me = user.phoneNumber || user.uid;
+                    const spent = filteredTransactions.filter(t => !isIncomeTx(t)).reduce((s, t) => s + myShareOf(t as ExpenseItem, me), 0);
+                    const cameIn = filteredTransactions.filter(t => isIncomeTx(t)).reduce((s, t) => s + t.amount, 0);
+                    const net = cameIn - spent;
+                    const rupees = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+                    const tiles = [
+                        { label: "Spent", value: rupees(spent), caption: "Your share of payments in this view.", tone: "border-l-orange-400" },
+                        { label: "Came in", value: rupees(cameIn), caption: "Income and refunds in this view.", tone: "border-l-emerald-500" },
+                        { label: net < 0 ? "Net outflow" : "Net saved", value: rupees(Math.abs(net)), caption: net < 0 ? "More went out than came in." : "Came in minus spent.", tone: net < 0 ? "border-l-rose-500" : "border-l-teal-600", danger: net < 0 },
+                        { label: "Transactions", value: filteredTransactions.length.toLocaleString("en-IN"), caption: "Matching your filters.", tone: "border-l-slate-300" },
+                    ];
+                    return (
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            {tiles.map(t => (
+                                <div key={t.label} className={`bg-white rounded-2xl border border-slate-200 border-l-4 ${t.tone} p-4 shadow-sm`}>
+                                    <p className="text-xs font-semibold text-slate-500">{t.label}</p>
+                                    <p className={`text-xl md:text-2xl font-black tracking-tight mt-0.5 ${t.danger ? "text-rose-600" : "text-slate-900"}`}>{t.value}</p>
+                                    <p className="text-[11px] text-slate-400 mt-0.5">{t.caption}</p>
+                                </div>
+                            ))}
+                        </div>
+                    );
+                })()}
+
+                {/* Advanced Filter Bar */}
+                <div className="sticky top-16 z-20 -mx-4 md:mx-0">
+                    <TransactionFilterBar
+                        filters={filters}
+                        onFilterChange={setFilters}
+                        searchQuery={searchQuery}
+                        onSearchChange={setSearchQuery}
+                        options={filterOptions}
+                    />
+                </div>
+
+                {/* List */}
+                <div className="pb-24">
+                    {isLoadingData ? (
+                        <div className="py-20 text-center">
+                            <Loader2 className="w-10 h-10 animate-spin text-teal-600 mx-auto mb-4" />
+                            <p className="text-slate-500">Loading transactions...</p>
+                        </div>
+                    ) : (
+                        <UnifiedTransactionList
+                            transactions={filteredTransactions}
+                            selectedIds={selectedIds}
+                            onToggleSelect={handleToggleSelect}
+                            onDelete={handleDelete}
+                            onEdit={(tx) => setViewingTx(tx)}
+                            onViewDetails={(tx) => setViewingTx(tx)}
+                            groupBy={filters.groupBy}
+                            me={user.phoneNumber || user.uid}
+                        />
+                    )}
+                </div>
+
             </div>
+
+            {/* Details (shows the original message). Editing lives in Overview → Transactions. */}
+            {viewingTx && (
+                <TransactionDetailsModal
+                    isOpen={!!viewingTx}
+                    onClose={() => setViewingTx(null)}
+                    transaction={viewingTx}
+                    onDelete={performDelete}
+                />
+            )}
 
             {/* Bulk Actions */}
             {selectedIds.size > 0 && (

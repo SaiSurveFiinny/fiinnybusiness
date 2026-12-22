@@ -117,28 +117,17 @@ export default function BusinessPageClient() {
                 <div className="bg-slate-900 p-6 flex items-center justify-between">
                   <div>
                     <p className="text-slate-400 text-xs font-bold uppercase tracking-widest">Karan Arjun Power Plus</p>
-                    <p className="text-white text-2xl font-black mt-1">Business Portal</p>
+                    <p className="text-white text-2xl font-black mt-1 flex items-center gap-2 flex-wrap">
+                      Business Portal
+                      <span className="bg-white/10 text-slate-300 text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full border border-white/20">Example view</span>
+                    </p>
                   </div>
                   <div className="w-12 h-12 bg-amber-400 rounded-xl flex items-center justify-center">
                     <Zap className="w-6 h-6 text-slate-900 fill-current" />
                   </div>
                 </div>
 
-                {/* Stats */}
-                <div className="grid grid-cols-3 divide-x divide-slate-100 border-b border-slate-100">
-                  {[
-                    { label: "Active Retailers", value: "2,400+" },
-                    { label: "States Covered", value: "12" },
-                    { label: "Orders / Month", value: "18K" },
-                  ].map((stat) => (
-                    <div key={stat.label} className="p-5 text-center">
-                      <div className="text-2xl font-black text-slate-900">{stat.value}</div>
-                      <div className="text-xs text-slate-500 font-medium mt-1">{stat.label}</div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Product List */}
+                {/* Product List (example data) */}
                 <div className="p-6 space-y-3">
                   {[
                     { name: "Power Plus 2000W Inverter", stock: "In Stock", price: "₹12,400" },
@@ -223,7 +212,7 @@ export default function BusinessPageClient() {
             See Karan Arjun Power Plus in action
           </h2>
           <p className="text-xl text-slate-400 mb-10 max-w-2xl mx-auto leading-relaxed">
-            India&apos;s leading power solutions brand, now with a full digital retail portal.
+            Karan Arjun Power Plus, a power solutions brand, runs its retailer ordering portal on Fiinny Business.
             Browse the catalog, place orders, and get delivery tracking &mdash; all online.
           </p>
           <a

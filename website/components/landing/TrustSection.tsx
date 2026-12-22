@@ -3,8 +3,6 @@
 import React from "react";
 
 export default function TrustSection() {
-  const brands = ["Google", "Microsoft", "Amazon", "Spotify", "Uber"];
-
   return (
     <section className="py-32 relative overflow-hidden bg-slate-50">
       {/* Technical Background Grid */}
@@ -30,24 +28,6 @@ export default function TrustSection() {
           <p className="text-xl text-slate-500 leading-relaxed font-medium max-w-2xl mx-auto">
             Every interaction, every permission, every calculation is designed to respect your time, your money, and your privacy.
           </p>
-        </div>
-
-        {/* Logos in Glass Dock */}
-        <div className="mb-20">
-          <p className="text-center text-xs font-bold text-slate-400 uppercase tracking-widest mb-6 opacity-70">
-            Experience from teams that built systems for
-          </p>
-
-          <div className="inline-flex flex-wrap justify-center items-center gap-10 md:gap-16 bg-white/60 backdrop-blur-sm border border-slate-200/60 shadow-xl shadow-slate-200/50 rounded-[2.5rem] px-12 py-10 max-w-5xl mx-auto">
-            {brands.map((brand) => (
-              <span key={brand} className="text-2xl md:text-3xl font-black text-slate-400 hover:text-slate-900 transition-colors duration-500 cursor-default">{brand}</span>
-            ))}
-          </div>
-
-          <div className="flex items-center justify-center gap-2 mt-8 text-sm font-medium text-slate-400">
-            <div className="w-1 h-1 bg-teal-500 rounded-full" />
-            Experience from companies where reliability isn’t optional.
-          </div>
         </div>
 
         {/* Belief Statement */}

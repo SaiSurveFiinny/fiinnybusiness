@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { motion, useScroll, useVelocity } from "framer-motion";
-import { PieChart, Users, Globe, Trophy } from "lucide-react";
+import { PieChart, Users, Globe, Trophy, Landmark } from "lucide-react";
 import TypewriterText from "@/components/animations/TypewriterText";
 import { useState, useEffect } from "react";
 
@@ -32,29 +32,29 @@ export const features = [
         icon: PieChart
     },
     {
-        id: "tax-autopilot",
-        title: "Tax Autopilot",
-        subtitle: "Maximized savings, zero effort.",
+        id: "loan-audit",
+        title: "Free Loan Audit",
+        subtitle: "Are you overpaying on your loan?",
         description: (
             <>
-                <p className="mb-4">Say goodbye to tax season anxiety. Fiinny securely fetches your Form 26AS directly from official Income Tax APIs, calculates deductions, and finds the best regime for you.</p>
+                <p className="mb-4">Answer a few questions about your loan and Fiinny estimates whether renegotiating with your bank or refinancing could lower your EMI or the total interest you pay.</p>
                 <div className="bg-emerald-50 p-5 rounded-xl border border-emerald-100 mb-6">
                     <p className="font-bold text-emerald-800 mb-2 flex items-center gap-2">
-                        <span className="bg-emerald-200 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider">Automated ITR</span>
+                        <span className="bg-emerald-200 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider">Free</span>
                     </p>
-                    <p className="text-sm text-emerald-900 font-medium mb-2">Simply enter your PAN. Fiinny automatically:</p>
+                    <p className="text-sm text-emerald-900 font-medium mb-2">No document upload needed. The audit shows you:</p>
                     <ul className="list-disc list-inside text-sm text-emerald-700 space-y-1 ml-1">
-                        <li>Fetches your official income and TDS records</li>
-                        <li>Identifies missed deductions automatically</li>
-                        <li>Generates an ITR-1 JSON ready for 1-click upload</li>
+                        <li>An estimated savings range</li>
+                        <li>Whether to talk to your current bank first or look at other lenders</li>
+                        <li>A clear next step worth your time</li>
                     </ul>
                 </div>
-                <p className="italic text-slate-500">Stop paying CA fees for simple returns. Claim every rupee you deserve legally.</p>
+                <p className="italic text-slate-500">An estimate to help you decide, not a loan offer. Try it at fiinny.com/loan-audit.</p>
             </>
         ),
         color: "from-slate-900 to-slate-800",
-        image: "/assets/images/3d-goals.png", // Using a placeholder 3d image since we don't have a tax specific one
-        icon: Trophy
+        image: "/assets/images/3d-goals.png", // Placeholder 3d image
+        icon: Landmark
     },
     {
         id: "shared",

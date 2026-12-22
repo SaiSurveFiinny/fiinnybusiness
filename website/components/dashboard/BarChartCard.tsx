@@ -12,6 +12,12 @@ interface BarChartCardProps {
     loading?: boolean;
     onViewAll?: () => void;
     onFilterTap?: () => void;
+    /** Format bar values as rupees. Defaults to titles containing "Amount". */
+    isCurrency?: boolean;
+    /** Headline figure shown under the title instead of the sum of the bars. */
+    headline?: string;
+    /** Small caption under the headline, e.g. what the bars show. */
+    caption?: string;
 }
 
 export default function BarChartCard({
@@ -22,8 +28,15 @@ export default function BarChartCard({
     color,
     loading = false,
     onViewAll,
-    onFilterTap
+    onFilterTap,
+    isCurrency,
+    headline,
+    caption
 }: BarChartCardProps) {
+    const currency = isCurrency ?? title.includes("Amount");
+    const formatValue = (v: number) =>
+        `${currency ? "₹" : ""}${v.toLocaleString('en-IN', { maximumFractionDigits: currency ? 2 : 0 })}`;
+
     // Transform data for Recharts
     const chartData = data.map((value, index) => ({
         name: labels ? labels[index] : index.toString(),
@@ -38,8 +51,9 @@ export default function BarChartCard({
                 <div>
                     <h3 className="text-slate-500 text-sm font-semibold uppercase tracking-wider">{title}</h3>
                     <div className="text-2xl font-bold text-slate-900 mt-1">
-                        {title.includes("Amount") ? "₹" : ""}{totalValue.toLocaleString('en-IN')}
+                        {headline ?? formatValue(totalValue)}
                     </div>
+                    {caption && <p className="text-xs text-slate-400 mt-0.5">{caption}</p>}
                 </div>
                 <button
                     onClick={onFilterTap}
@@ -75,10 +89,7 @@ export default function BarChartCard({
                                     color: '#fff'
                                 }}
                                 itemStyle={{ color: '#fff' }}
-                                formatter={(value: number) => [
-                                    `${title.includes("Amount") ? "₹" : ""}${value.toLocaleString('en-IN')}`,
-                                    title
-                                ]}
+                                formatter={(value: number) => [formatValue(value), title]}
                                 labelStyle={{ display: 'none' }}
                             />
                             <Bar dataKey="value" radius={[4, 4, 4, 4]}>

@@ -55,7 +55,7 @@ export const translations = {
         },
         cta: {
             title: "Ready to master your money?",
-            subtitle: "Join thousands of users who have taken control of their financial life with Fiinny. Free forever for individuals.",
+            subtitle: "Take control of your financial life with Fiinny. Free forever for individuals.",
             button: "Get Started Now",
         },
         footer: {
@@ -118,7 +118,7 @@ export const translations = {
         },
         cta: {
             title: "¿Listo para dominar tu dinero?",
-            subtitle: "Únete a miles de usuarios que han tomado el control de su vida financiera con Fiinny. Gratis para siempre para individuos.",
+            subtitle: "Toma el control de tu vida financiera con Fiinny. Gratis para siempre para individuos.",
             button: "Empieza Ahora",
         },
         footer: {
@@ -181,7 +181,7 @@ export const translations = {
         },
         cta: {
             title: "अपने पैसे में महारत हासिल करने के लिए तैयार हैं?",
-            subtitle: "उन हजारों उपयोगकर्ताओं से जुड़ें जिन्होंने Fiinny के साथ अपने वित्तीय जीवन पर नियंत्रण कर लिया है। व्यक्तियों के लिए हमेशा मुफ्त।",
+            subtitle: "Fiinny के साथ अपने वित्तीय जीवन पर नियंत्रण पाएं। व्यक्तियों के लिए हमेशा मुफ्त।",
             button: "अभी शुरू करें",
         },
         footer: {

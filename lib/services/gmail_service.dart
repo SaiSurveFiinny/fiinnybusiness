@@ -23,7 +23,6 @@ import './ingest/entity_resolution_service.dart';
 
 // merge
 // alias normalize
-import './ingest_filters.dart' as filt; // ✅ stronger filtering helpers
 import 'parsers/gmail_parser_logic.dart';
 import 'parsers/gmail_dtos.dart';
 
@@ -724,6 +723,74 @@ class GmailService {
     return null;
   }
 
+  /// Finds an existing record (any source: SMS, another email, manual) that is
+  /// the same real payment — same amount within ±20 min, no conflicting card
+  /// digits, overlapping payee. Uses only the single-field `date` index.
+  Future<DocumentReference<Map<String, dynamic>>?> _findCrossSourceDuplicate({
+    required String userId,
+    required String collection,
+    required String selfId,
+    required double amount,
+    required DateTime when,
+    String? last4,
+    String? merchant,
+    required String msgId,
+    required String emailDomain,
+  }) async {
+    try {
+      final col = FirebaseFirestore.instance
+          .collection('users')
+          .doc(userId)
+          .collection(collection);
+      final snap = await col
+          .where('date',
+              isGreaterThanOrEqualTo: Timestamp.fromDate(
+                  when.subtract(const Duration(minutes: 20))))
+          .where('date',
+              isLessThanOrEqualTo:
+                  Timestamp.fromDate(when.add(const Duration(minutes: 20))))
+          .limit(25)
+          .get();
+      for (final d in snap.docs) {
+        if (d.id == selfId) continue;
+        final data = d.data();
+        final amt = (data['amount'] as num?)?.toDouble();
+        final ts = data['date'];
+        final dt = ts is Timestamp ? ts.toDate() : null;
+        if (amt == null || dt == null) continue;
+        String? otherGmailId;
+        String? otherDomain;
+        final sr = data['sourceRecord'];
+        if (sr is Map) {
+          otherGmailId = sr['gmailId'] as String?;
+          otherDomain = sr['emailDomain'] as String?;
+        }
+        // Same mail stored earlier under a different key (older parser).
+        if (otherGmailId != null && otherGmailId == msgId) return d.reference;
+        final sameSenderDifferentMessage = otherGmailId != null &&
+            otherDomain != null &&
+            otherDomain.isNotEmpty &&
+            otherDomain == emailDomain;
+        if (GmailPureParser.likelySameTxn(
+          amountA: amount,
+          timeA: when,
+          last4A: last4,
+          merchantA: merchant,
+          amountB: amt,
+          timeB: dt,
+          last4B: data['cardLast4'] as String?,
+          merchantB: data['counterparty'] as String?,
+          sameSenderDifferentMessage: sameSenderDifferentMessage,
+        )) {
+          return d.reference;
+        }
+      }
+    } catch (e) {
+      _log('duplicate lookup failed: $e');
+    }
+    return null;
+  }
+
   Future<DateTime?> _handleParsedTxn(
       String userId, ParsedGmailTxn parsed) async {
     final msgDate = parsed.msgDate;
@@ -851,9 +918,12 @@ class GmailService {
     final hintParts = <String>[
       'HINTS: dir=$direction',
       if (parsed.isEmiAutopay) 'cues=emi,autopay',
+      if (parsed.isP2P) 'p2p=true (person-to-person UPI transfer)',
       if (parsed.instrument != null)
         'instrument=${parsed.instrument!.toLowerCase().replaceAll(' ', '_')}',
       if (upiVpa != null) 'upi=$upiVpa',
+      if (parsed.fxCurrency != null)
+        'fx=${parsed.fxCurrency} ${parsed.amountFx}',
     ];
 
     final enriched = await EnrichmentService.instance.enrichTransaction(
@@ -867,14 +937,39 @@ class GmailService {
 
     var merchantNorm = enriched.merchantName;
 
-    // ... logic from _handleMessage for merchant fallback ...
-    if (merchantNorm.isEmpty) {
-      if (parsed.guessedMerchant != null) {
-        merchantNorm = parsed.guessedMerchant!;
-      } else if (parsed.merchantName != null) {
-        merchantNorm = parsed.merchantName!;
-      }
+    // Fall back to the parser's merchant when enrichment returned nothing or
+    // footer junk ("BLOCK UPI", "CONNECT WITH US…", "Unknown").
+    bool isJunk(String m) =>
+        m.trim().isEmpty ||
+        m.trim().toLowerCase() == 'unknown' ||
+        GmailPureParser.cleanMerchantName(m) == null;
+    if (isJunk(merchantNorm)) {
+      final candidates = [parsed.guessedMerchant, parsed.merchantName];
+      merchantNorm = candidates.firstWhere(
+            (c) => c != null && !isJunk(c),
+            orElse: () => '',
+          ) ??
+          '';
     }
+
+    final fxMap = parsed.amountFx != null
+        ? <String, dynamic>{
+            'amount': parsed.amountFx,
+            'currency': parsed.fxCurrency ?? 'FX',
+            if (parsed.fxRate != null) 'rate': parsed.fxRate,
+            'inrEstimated': parsed.fxRate != null,
+          }
+        : null;
+    final summary = GmailPureParser.summaryNote(
+      merchant: merchantNorm,
+      direction: direction,
+      isP2P: parsed.isP2P,
+      instrument: parsed.instrument,
+      bank: bank,
+      last4: cardLast4 ?? parsed.accountLast4,
+      fxCurrency: parsed.fxCurrency,
+      fxAmount: parsed.amountFx,
+    );
 
     final finalCategory = enriched.category;
     final finalSubcategory = enriched.subcategory;
@@ -891,6 +986,52 @@ class GmailService {
         .claim(userId, key, source: 'gmail')
         .catchError((_) => false);
     if (claimed != true) return null;
+
+    // Cross-source dedupe: the same payment often arrives as a bank alert, a
+    // merchant/gateway receipt and an SMS, each with a different txKey (the
+    // receipt has no bank/card digits). Merge into the existing record instead
+    // of creating a second/third expense.
+    final targetCol = direction == 'debit' ? 'expenses' : 'incomes';
+    final dupRef = await _findCrossSourceDuplicate(
+      userId: userId,
+      collection: targetCol,
+      selfId: _docIdFromKey(key),
+      amount: amount,
+      when: msgDate,
+      last4: cardLast4,
+      merchant: merchantNorm,
+      msgId: parsed.msgId,
+      emailDomain: parsed.emailDomain,
+    );
+    if (dupRef != null) {
+      try {
+        final snap = await dupRef.get();
+        final data = snap.data() ?? const <String, dynamic>{};
+        final userEdited =
+            (data['updatedBy'] as String?)?.contains('user') ?? false;
+        final existingCp = (data['counterparty'] as String?) ?? '';
+        await dupRef.set({
+          'ingestSources': FieldValue.arrayUnion(['gmail']),
+          'altSources': FieldValue.arrayUnion([
+            {
+              'type': 'gmail',
+              'gmailId': parsed.msgId,
+              'emailDomain': parsed.emailDomain,
+              'txKey': key,
+            }
+          ]),
+          if (!userEdited &&
+              merchantNorm.isNotEmpty &&
+              (existingCp.isEmpty ||
+                  GmailPureParser.cleanMerchantName(existingCp) == null))
+            'counterparty': merchantNorm,
+        }, SetOptions(merge: true));
+        _log('MERGED email into existing ${dupRef.path} (amt=$amount)');
+      } catch (e) {
+        _log('merge into duplicate failed: $e');
+      }
+      return msgDate;
+    }
 
     final sourceMeta = {
       'type': 'gmail',
@@ -921,11 +1062,12 @@ class GmailService {
       final isUserEdited =
           (existingData['updatedBy'] as String?)?.contains('user') ?? false;
 
-      var note = GmailPureParser.cleanNoteSimple(combined);
+      // Short readable note; the full (masked) mail stays in sourceRecord.raw.
+      var note = summary;
       if (emiLocked) {
         final emiDigits = parsed.accountLast4 ?? cardLast4;
         note =
-            'Paid towards your EMI${emiDigits != null ? ' ****$emiDigits' : ''}\n$note';
+            'Paid towards your EMI${emiDigits != null ? ' ****$emiDigits' : ''} · $note';
       }
 
       final e = ExpenseItem(
@@ -942,10 +1084,8 @@ class GmailService {
         instrument: parsed.instrument,
         instrumentNetwork: parsed.network,
         counterparty: merchantNorm,
-        counterpartyType: 'MERCHANT',
-        fx: parsed.amountFx != null
-            ? {'amount': parsed.amountFx, 'currency': 'FX'}
-            : null,
+        counterpartyType: parsed.isP2P ? 'PERSON' : 'MERCHANT',
+        fx: fxMap,
         fees: parsed.fees,
         tags: enriched.tags,
         createdAt: (existingData['createdAt'] as Timestamp?)?.toDate() ??
@@ -1019,12 +1159,13 @@ class GmailService {
         'date': Timestamp.fromDate(msgDate),
         'type': 'Email Credit',
         'source': 'Email', // Matches IncomeItem model
-        'note': GmailPureParser.cleanNoteSimple(combined),
+        'note': summary,
         'category': finalCategory,
         'subcategory': finalSubcategory,
         'categoryConfidence': enriched.confidence,
         'counterparty': merchantNorm,
-        'counterpartyType': 'MERCHANT', // Default for parsed emails usually
+        'counterpartyType': parsed.isP2P ? 'PERSON' : 'MERCHANT',
+        if (fxMap != null) 'fx': fxMap,
         'instrument': parsed.instrument,
         'issuerBank': bank,
         'tags': enriched.tags,
@@ -1078,112 +1219,13 @@ class _RecatCandidate {
 /// Top-level function for compute()
 /// Top-level function for compute()
 List<ParsedGmailTxn?> parseBatchInIsolate(List<RawGmailMessage> messages) {
+  // All classification/extraction lives in the pure, unit-tested
+  // parseGmailMessage (lib/services/parsers/gmail_parser_logic.dart).
   return messages.map((msg) {
     try {
-      final combined =
-          '${msg.plainTextBody}\n${_subjectFromHeaders(msg.headers)}'.trim();
-      if (combined.isEmpty) return null;
-
-      // 1. Detect Bank
-      final bank =
-          GmailPureParser.detectBank(headers: msg.headers, body: combined);
-
-      // 2. Gate Checks
-      final emailDomain = GmailPureParser.fromDomain(msg.headers);
-      final looksTxn = GmailPureParser.passesTxnGate(combined,
-          domain: emailDomain, bank: bank);
-
-      final fromHdr = GmailPureParser.getHeader(msg.headers, 'from') ?? '';
-      final listId = GmailPureParser.getHeader(msg.headers, 'list-id') ?? '';
-
-      // Filter Checks
-      if (filt.isLikelyNewsletter(listId, fromHdr) && !looksTxn) return null;
-      if (filt.isLikelyPromo(combined) && !looksTxn) return null;
-      if (filt.isLikelyBalanceAlert(combined) && !looksTxn) return null;
-
-      final isCardBill = filt.isLikelyCardBillNotice(combined);
-      if (!isCardBill && filt.isStatementOrBillNotice(combined) && !looksTxn) {
-        return null;
-      }
-
-      if (!looksTxn && !isCardBill) return null;
-
-      // 3. Extraction
-      final direction = GmailPureParser.inferDirection(combined);
-      final amountFx = GmailPureParser.extractFx(combined);
-      final amountInr = amountFx == null
-          ? (GmailPureParser.extractTxnAmount(combined, direction: direction) ??
-              GmailPureParser.extractAnyInr(combined))
-          : null;
-      final amount = amountInr ?? (amountFx?['amount'] as double?);
-
-      if ((amount == null || amount <= 0) && !isCardBill) {
-        return null;
-      }
-
-      final postBal = GmailPureParser.extractPostTxnBalance(combined);
-      final detectedBankCode =
-          bank.code ?? GmailPureParser.guessIssuerBankFromBody(combined);
-
-      var instrument = GmailPureParser.inferInstrument(combined);
-      final hasCardContext = GmailPureParser.hasStrongCardCue(combined);
-      var cardLast4 =
-          hasCardContext ? GmailPureParser.extractCardLast4(combined) : null;
-      final accountLast4 = GmailPureParser.extractAccountLast4(combined);
-      final network = GmailPureParser.inferCardNetwork(combined);
-
-      final isEmiAutopay = RegExp(
-              r'\b(EMI|AUTOPAY|AUTO[- ]?DEBIT|NACH|E-?MANDATE|MANDATE)\b',
-              caseSensitive: false)
-          .hasMatch(combined);
-
-      if (accountLast4 != null && (!hasCardContext || isEmiAutopay)) {
-        instrument = 'Bank Account';
-        cardLast4 = null;
-      }
-
-      final paidTo = GmailPureParser.extractPaidToName(combined);
-      final guessedMerchant = GmailPureParser.guessMerchantSmart(combined);
-      final ccMeta = GmailPureParser.extractCreditCardMetadata(combined);
-      final upiVpa = GmailPureParser.extractUpiVpa(combined);
-      final fees = GmailPureParser.extractFees(combined);
-      final billInfo = GmailPureParser.extractCardBillInfo(combined);
-
-      return ParsedGmailTxn(
-        msgId: msg.id,
-        threadId: msg.threadId,
-        internalDate: msg.internalDate,
-        msgDate: DateTime.fromMillisecondsSinceEpoch(
-            int.tryParse(msg.internalDate) ?? 0),
-        combinedBody: combined,
-        emailDomain: emailDomain ?? '',
-        direction: direction,
-        amount: amount,
-        amountFx: amountFx == null ? null : (amountFx['amount'] as double?),
-        accountLast4: accountLast4,
-        cardLast4: cardLast4,
-        bankName: detectedBankCode,
-        instrument: instrument,
-        network: network,
-        postBalance: postBal,
-        merchantName: paidTo,
-        guessedMerchant: guessedMerchant,
-        creditCardMetadata: ccMeta,
-        upiVpa: upiVpa,
-        fees: fees,
-        isEmiAutopay: isEmiAutopay,
-        passesIncomeGate: true,
-        billInfo: billInfo,
-      );
+      return parseGmailMessage(msg);
     } catch (e) {
       return null;
     }
   }).toList();
-}
-
-String _subjectFromHeaders(List<MessageHeaderDto> headers) {
-  return headers
-      .firstWhere((h) => h.name.toLowerCase() == 'subject',
-          orElse: () => MessageHeaderDto('', ''))
-      .value;
 }

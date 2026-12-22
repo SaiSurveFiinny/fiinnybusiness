@@ -1,158 +1,391 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
-    Loader2, Users, ArrowLeft, TrendingUp, Share2, Plus,
-    Plane, Home
+    ArrowDownLeft,
+    ArrowUpRight,
+    ChevronRight,
+    HandCoins,
+    Minus,
+    Plus,
+    Users,
 } from "lucide-react";
+import { useSocialData } from "@/hooks/useSocialData";
+import {
+    buildGroupSummaries,
+    buildNameLookup,
+    groupHistory,
+    groupMemberBalances,
+    phoneKey,
+    type GroupHistoryRow,
+    type GroupLike,
+    type GroupSummary,
+} from "@/lib/friendsLedger";
+import { round2 } from "@/lib/splitMath";
+import type { ExpenseItem } from "@/lib/models/ExpenseItem";
+import {
+    AppCta,
+    AppOnlyDialog,
+    BackLink,
+    BalanceSummaryCard,
+    ErrorBlock,
+    LoadingBlock,
+    MiniStat,
+    Notice,
+    PersonAvatar,
+    SocialHeader,
+    balanceLabel,
+    friendHref,
+    groupHref,
+    rupees,
+    shortDay,
+    splitTitle,
+} from "@/components/social/SocialUi";
 
-// --- Mock Data for Groups ---
-const groupsList = [
-    { id: "1", name: "Goa Trip 🌴", members: "You, Arjun, Karan", oweText: "You owe ₹500", type: "Trip", color: "bg-orange-500", icon: <Plane className="w-6 h-6 text-white" /> },
-    { id: "2", name: "Flat 402 Rent", members: "You, Aana, Sid", oweText: "Owes you ₹12,000", type: "Home", color: "bg-blue-500", icon: <Home className="w-6 h-6 text-white" /> },
-    { id: "3", name: "Office Lunch", members: "You, Team", oweText: "Settled", type: "Food", color: "bg-green-500", icon: <Users className="w-6 h-6 text-white" /> },
-];
-
+// The detail view lives on this route as ?g=<groupId>: a static export cannot
+// serve arbitrary /dashboard/group/<id> paths.
 export default function GroupsPage() {
-    const [isLoading, setIsLoading] = useState(true);
+    return (
+        <Suspense fallback={<LoadingBlock label="Loading your groups..." />}>
+            <GroupsContent />
+        </Suspense>
+    );
+}
 
-    useEffect(() => {
-        const timer = setTimeout(() => setIsLoading(false), 500);
-        return () => clearTimeout(timer);
-    }, []);
+/** "you're owed ₹X" / "you owe ₹X" / "settled up" for a whole group. */
+function groupBalanceLabel(net: number): { text: string; tone: string } {
+    if (net >= 0.005) return { text: `you're owed ${rupees(net)}`, tone: "text-emerald-600" };
+    if (net <= -0.005) return { text: `you owe ${rupees(net)}`, tone: "text-rose-600" };
+    return { text: "settled up", tone: "text-slate-400" };
+}
 
-    if (isLoading) {
+function GroupsContent() {
+    const params = useSearchParams();
+    const selected = (params.get("g") ?? "").trim();
+    const data = useSocialData();
+    const [dialogOpen, setDialogOpen] = useState(false);
+
+    const ready = data.status === "ready";
+    const staleNames = useMemo(() => {
+        const m: Record<string, string> = {};
+        for (const g of data.groupMirror) if ((g.name || "").trim()) m[g.id] = `${g.name.trim()} (deleted)`;
+        return m;
+    }, [data.groupMirror]);
+    const summaries = useMemo(
+        () => (ready ? buildGroupSummaries(data.me, data.groups, data.expenses, staleNames) : []),
+        [ready, data.me, data.groups, data.expenses, staleNames],
+    );
+
+    if (data.status === "loading") {
         return (
-            <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-                <Loader2 className="w-8 h-8 text-teal-600 animate-spin" />
+            <div className="space-y-6">
+                <SocialHeader active="groups" />
+                <LoadingBlock label="Working out your group balances..." />
             </div>
         );
     }
 
+    if (data.status === "error") {
+        return (
+            <div className="space-y-6">
+                <SocialHeader active="groups" />
+                <ErrorBlock message={data.error || "Something went wrong."} onRetry={data.reload} />
+            </div>
+        );
+    }
+
+    if (selected) {
+        const summary = summaries.find((s) => s.id === selected) ?? null;
+        const group: GroupLike | null =
+            data.groups.find((g) => g.id === selected) ??
+            (summary ? { id: summary.id, name: summary.name, memberPhones: [] } : null);
+        return (
+            <GroupDetail
+                key={selected}
+                me={data.me}
+                group={group}
+                summary={summary}
+                expenses={data.expenses}
+                friends={data.friends}
+                groups={data.groups}
+            />
+        );
+    }
+
+    let owedToYou = 0;
+    let youOwe = 0;
+    for (const s of summaries) {
+        owedToYou += s.totals.owedToYou;
+        youOwe += s.totals.youOwe;
+    }
+    const totals = { owedToYou: round2(owedToYou), youOwe: round2(youOwe), net: round2(owedToYou - youOwe) };
+    const openGroups = summaries.filter((s) => s.totals.owedToYou >= 0.01 || s.totals.youOwe >= 0.01).length;
+
     return (
-        <div className="min-h-screen bg-[#F8F9FA] font-sans text-slate-900">
-            {/* Navbar Placeholder */}
-            <div className="h-16 bg-white border-b border-slate-200 sticky top-0 z-20 flex items-center px-8">
-                <span className="font-bold text-teal-600 text-lg">Fiinny</span>
+        <div className="space-y-6">
+            <SocialHeader
+                active="groups"
+                action={
+                    <button
+                        onClick={() => setDialogOpen(true)}
+                        className="flex items-center gap-2 px-4 py-2.5 bg-[#00796b] text-white rounded-xl font-bold text-sm hover:bg-[#00695c] transition-colors shadow-lg shadow-teal-900/10"
+                    >
+                        <Plus className="w-4 h-4" />
+                        <span className="hidden sm:inline">Create group</span>
+                    </button>
+                }
+            />
+
+            {data.partial.includes("groups") && (
+                <Notice text="Your groups didn't load. Groups with an open balance are still listed from your expenses." />
+            )}
+
+            <BalanceSummaryCard
+                totals={totals}
+                context={openGroups ? `across ${openGroups} group${openGroups === 1 ? "" : "s"}` : "in any group"}
+                owedCaption="What group members still have to pay you back."
+                oweCaption="What you still have to pay group members back."
+            />
+
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+                <div className="p-5 md:p-6 border-b border-slate-100">
+                    <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                        Your groups
+                        <span className="bg-slate-100 text-slate-600 text-xs px-2.5 py-0.5 rounded-full font-extrabold">{summaries.filter((s) => !s.missing).length}</span>
+                    </h2>
+                </div>
+
+                {summaries.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-20 px-6 text-center">
+                        <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mb-4">
+                            <Users className="w-8 h-8 text-slate-300" />
+                        </div>
+                        <h3 className="text-lg font-bold text-slate-900">No groups yet</h3>
+                        <p className="text-slate-500 max-w-sm mx-auto mt-2 text-sm">
+                            Create groups for trips, flats and teams in the Fiinny app. They show up here with everyone&apos;s balance.
+                        </p>
+                        <Link href="/download" className="mt-4 px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold">
+                            Get the app
+                        </Link>
+                    </div>
+                ) : (
+                    <ul className="divide-y divide-slate-100">
+                        {summaries.map((s) => (
+                            <GroupRow key={s.id} s={s} />
+                        ))}
+                    </ul>
+                )}
             </div>
 
-            <div className="container mx-auto px-4 py-8">
-                <div className="flex flex-col md:flex-row gap-8">
+            <AppOnlyDialog
+                open={dialogOpen}
+                onClose={() => setDialogOpen(false)}
+                title="Create groups in the Fiinny app"
+                body="Groups are created in the app, where you pick members from your contacts. Every member sees the same group and the same expenses, and the group shows up here automatically."
+            />
+        </div>
+    );
+}
 
-                    {/* --- SIDEBAR --- */}
-                    <div className="hidden md:block w-64 flex-shrink-0">
-                        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 sticky top-24">
-                            <div className="space-y-2">
-                                <Link href="/dashboard">
-                                    <button className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors">
-                                        <TrendingUp className="w-5 h-5" />
-                                        <span className="font-medium">Overview</span>
-                                    </button>
-                                </Link>
+function GroupIcon({ name, seed, size = "md" }: { name: string; seed: string; size?: "md" | "lg" }) {
+    return <PersonAvatar name={name} seed={`group:${seed}`} size={size} />;
+}
 
-                                {/* Active State for Groups Context */}
-                                <button className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl bg-teal-50 text-teal-700 font-bold transition-colors">
-                                    <Users className="w-5 h-5" />
-                                    <span>Social</span>
-                                </button>
-
-                                <Link href="/dashboard/sharing">
-                                    <button className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors">
-                                        <Share2 className="w-5 h-5" />
-                                        <span className="font-medium">Partner Sharing</span>
-                                    </button>
-                                </Link>
-                            </div>
-                        </div>
+function GroupRow({ s }: { s: GroupSummary }) {
+    const bal = groupBalanceLabel(s.totals.net);
+    return (
+        <li>
+            <Link href={groupHref(s.id)} className="group flex items-center gap-3 md:gap-4 px-4 md:px-6 py-4 hover:bg-slate-50 transition-colors">
+                <GroupIcon name={s.name} seed={s.id} />
+                <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <p className="font-bold text-slate-900 truncate group-hover:text-[#00796b] transition-colors">{s.name}</p>
+                        {s.missing && (
+                            <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">
+                                No longer in your groups
+                            </span>
+                        )}
                     </div>
+                    <p className="text-sm text-slate-500 truncate">
+                        {s.memberCount} member{s.memberCount === 1 ? "" : "s"}
+                        {s.lastActivity && <span className="text-slate-400"> · last expense {shortDay(s.lastActivity)}</span>}
+                    </p>
+                </div>
+                <div className="text-right shrink-0">
+                    <p className={`text-sm md:text-base font-bold ${bal.tone}`}>{bal.text}</p>
+                    <p className="text-xs text-slate-400">{s.txCount ? `${s.txCount} expense${s.txCount === 1 ? "" : "s"}` : "no expenses yet"}</p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-teal-600 shrink-0 hidden sm:block" />
+            </Link>
+        </li>
+    );
+}
 
-                    {/* --- MAIN CONTENT --- */}
-                    <div className="flex-1">
-                        <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden min-h-[600px]">
+// ---------------------------------------------------------------------------
+// Detail (?g=<groupId>)
+// ---------------------------------------------------------------------------
 
-                            {/* Header */}
-                            <div className="p-6 md:p-8 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                                <div className="flex items-center gap-4">
-                                    <Link href="/dashboard" className="md:hidden p-2 -ml-2 hover:bg-slate-50 rounded-full">
-                                        <ArrowLeft className="w-6 h-6 text-slate-600" />
-                                    </Link>
-                                    <div>
-                                        <h2 className="text-2xl font-bold text-slate-900">Social</h2>
-                                        <p className="text-sm text-slate-500">Manage your groups and expenses</p>
-                                    </div>
-                                </div>
+function GroupDetail({
+    me,
+    group,
+    summary,
+    expenses,
+    friends,
+    groups,
+}: {
+    me: string;
+    group: GroupLike | null;
+    summary: GroupSummary | null;
+    expenses: ExpenseItem[];
+    friends: { phone: string; name: string; avatar?: string; docId?: string }[];
+    groups: GroupLike[];
+}) {
+    const names = useMemo(() => buildNameLookup(friends, groups), [friends, groups]);
+    const members = useMemo(
+        () => (group && summary ? groupMemberBalances(me, group, summary, expenses, names) : []),
+        [me, group, summary, expenses, names],
+    );
+    const rows = useMemo(() => (group ? groupHistory(me, group.id, expenses) : []), [me, group, expenses]);
 
-                                {/* Tabs */}
-                                <div className="flex bg-slate-100 p-1.5 rounded-xl self-start md:self-auto">
-                                    <Link href="/dashboard/friends">
-                                        <button className="px-6 py-2 text-slate-500 hover:text-slate-900 rounded-lg font-medium text-sm transition-colors">
-                                            Friends
-                                        </button>
-                                    </Link>
-                                    <button className="px-6 py-2 bg-white text-slate-900 shadow-sm rounded-lg font-bold text-sm transition-all">
-                                        Groups
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* List Section */}
-                            <div className="p-6 md:p-8">
-                                <div className="flex justify-between items-center mb-6">
-                                    <h3 className="text-lg font-bold text-slate-900">Your Groups ({groupsList.length})</h3>
-                                    <button className="flex items-center gap-2 px-5 py-2.5 bg-[#00796b] text-white rounded-xl font-bold hover:bg-[#00695c] transition-all shadow-lg shadow-teal-900/10 active:scale-95">
-                                        <Plus className="w-5 h-5" />
-                                        <span className="hidden sm:inline">Create Group</span>
-                                    </button>
-                                </div>
-
-                                {/* GROUPS LIST */}
-                                <div className="grid gap-3">
-                                    {groupsList.map((group) => (
-                                        <Link
-                                            key={group.id}
-                                            // 👇 IMPORTANT: Link ab 'group' (singular) folder par point kar raha hai
-                                            href={`/dashboard/group/${group.id}`}
-                                            className="group block bg-white border border-slate-100 rounded-2xl p-4 hover:border-teal-500/30 hover:shadow-md hover:shadow-teal-900/5 transition-all duration-300 cursor-pointer"
-                                        >
-                                            <div className="flex items-center justify-between">
-                                                <div className="flex items-center gap-4">
-                                                    {/* Group Icon */}
-                                                    <div className={`w-14 h-14 ${group.color} rounded-2xl flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform duration-300`}>
-                                                        {group.icon}
-                                                    </div>
-
-                                                    {/* Details */}
-                                                    <div>
-                                                        <h4 className="text-base font-bold text-slate-900 group-hover:text-[#00796b] transition-colors">
-                                                            {group.name}
-                                                        </h4>
-                                                        <div className="flex items-center gap-2 text-sm text-slate-400 font-medium mt-0.5">
-                                                            <Users className="w-3 h-3" />
-                                                            <span>{group.members}</span>
-                                                        </div>
-                                                    </div>
-                                                </div>
-
-                                                {/* Balance Info */}
-                                                <div className="text-right">
-                                                    <p className={`text-sm font-bold ${group.oweText.includes("owes you") ? "text-teal-600" : group.oweText.includes("Settled") ? "text-slate-400" : "text-orange-500"}`}>
-                                                        {group.oweText}
-                                                    </p>
-                                                    <div className="flex justify-end mt-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                        <ArrowLeft className="w-4 h-4 text-slate-400 rotate-180" />
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </Link>
-                                    ))}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
+    if (!group || !summary) {
+        return (
+            <div className="space-y-6">
+                <BackLink href="/dashboard/group" label="All groups" />
+                <div className="bg-white rounded-3xl border border-dashed border-slate-200 py-20 px-6 text-center">
+                    <h1 className="text-lg font-bold text-slate-900">We couldn&apos;t find this group</h1>
+                    <p className="text-slate-500 text-sm mt-2">It isn&apos;t one of your groups, or it was deleted in the app.</p>
                 </div>
             </div>
+        );
+    }
+
+    const spent = round2(rows.filter((r) => !r.settlement).reduce((s, r) => s + (Number(r.tx.amount) || 0), 0));
+    const myShare = round2(rows.reduce((s, r) => s + r.myShare, 0));
+    const payerName = (id: string) => (id === me ? "You" : names.name(id, group.memberDisplayNames?.[id]));
+
+    return (
+        <div className="space-y-6">
+            <BackLink href="/dashboard/group" label="All groups" />
+
+            <div className="flex items-center gap-4">
+                <GroupIcon name={summary.name} seed={summary.id} size="lg" />
+                <div className="min-w-0">
+                    <h1 className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight truncate">{summary.name}</h1>
+                    <p className="text-slate-500 text-sm">
+                        {summary.memberCount} member{summary.memberCount === 1 ? "" : "s"} · {summary.txCount} expense{summary.txCount === 1 ? "" : "s"}
+                        {summary.missing && " · no longer in your groups"}
+                    </p>
+                </div>
+            </div>
+
+            <BalanceSummaryCard
+                totals={summary.totals}
+                context="in this group"
+                owedCaption="What members still have to pay you back here."
+                oweCaption="What you still have to pay members back here."
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-6 items-start">
+                {/* Members */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-100">
+                        <h2 className="text-lg font-bold text-slate-900">Members</h2>
+                        <p className="text-xs text-slate-400 mt-0.5">Your balance with each member, from this group&apos;s expenses only.</p>
+                    </div>
+                    <div className="px-5 py-4 grid grid-cols-2 gap-4 border-b border-slate-100">
+                        <MiniStat label="Group spending" value={rupees(spent)} caption="All expenses, settlements left out." />
+                        <MiniStat label="Your share" value={rupees(myShare)} caption="What you spent in this group." />
+                    </div>
+                    <ul className="divide-y divide-slate-100">
+                        {members.map((m) => {
+                            const bal = balanceLabel(m.net);
+                            const inner = (
+                                <>
+                                    <PersonAvatar name={m.name} avatar={m.avatar} seed={m.id} size="sm" />
+                                    <p className="flex-1 min-w-0 font-semibold text-slate-900 truncate">{m.name}</p>
+                                    <p className={`text-sm font-bold shrink-0 ${m.isMe ? "text-slate-400" : bal.tone}`}>
+                                        {m.isMe ? `share ${rupees(myShare)}` : bal.text}
+                                    </p>
+                                </>
+                            );
+                            return (
+                                <li key={m.id}>
+                                    {m.isMe ? (
+                                        <div className="flex items-center gap-3 px-5 py-3">{inner}</div>
+                                    ) : (
+                                        <Link href={friendHref(m.id)} className="flex items-center gap-3 px-5 py-3 hover:bg-slate-50 transition-colors">
+                                            {inner}
+                                        </Link>
+                                    )}
+                                </li>
+                            );
+                        })}
+                    </ul>
+                </div>
+
+                {/* History */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+                    <div className="px-5 md:px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+                        <h2 className="text-lg font-bold text-slate-900">Expenses</h2>
+                        <p className="text-xs text-slate-400">newest first</p>
+                    </div>
+                    {rows.length === 0 ? (
+                        <p className="py-16 text-center text-sm text-slate-500">No expenses in this group yet.</p>
+                    ) : (
+                        <ul className="divide-y divide-slate-100">
+                            {rows.map((r) => (
+                                <GroupHistoryItem key={r.tx.id} r={r} payer={payerName(r.payerId)} />
+                            ))}
+                        </ul>
+                    )}
+                </div>
+            </div>
+
+            <AppCta text="Add a group expense or settle up in the Fiinny app" />
         </div>
+    );
+}
+
+function GroupHistoryItem({ r, payer }: { r: GroupHistoryRow; payer: string }) {
+    const tx = r.tx as ExpenseItem;
+    let icon = <Minus className="w-4 h-4 text-slate-400" />;
+    let iconBg = "bg-slate-100";
+    let effect = "doesn't involve you";
+    let tone = "text-slate-400";
+
+    if (r.settlement) {
+        icon = <HandCoins className="w-4 h-4 text-teal-700" />;
+        iconBg = "bg-teal-50";
+        tone = "text-teal-700";
+        effect = r.effect > 0 ? `settlement: you paid ${rupees(r.effect)}` : r.effect < 0 ? `settlement: you got ${rupees(r.effect)}` : `settlement ${rupees(tx.amount)}`;
+    } else if (r.effect > 0) {
+        icon = <ArrowUpRight className="w-4 h-4 text-emerald-600" />;
+        iconBg = "bg-emerald-50";
+        tone = "text-emerald-600";
+        effect = `you lent ${rupees(r.effect)}`;
+    } else if (r.effect < 0) {
+        icon = <ArrowDownLeft className="w-4 h-4 text-rose-600" />;
+        iconBg = "bg-rose-50";
+        tone = "text-rose-600";
+        effect = `you borrowed ${rupees(r.effect)}`;
+    }
+
+    const payerKey = phoneKey(r.payerId);
+    return (
+        <li className="flex items-center gap-3 md:gap-4 px-4 md:px-6 py-3.5">
+            <div className={`w-9 h-9 rounded-full ${iconBg} flex items-center justify-center shrink-0`}>{icon}</div>
+            <div className="flex-1 min-w-0">
+                <p className="font-semibold text-slate-900 truncate">{splitTitle(tx, r.settlement)}</p>
+                <p className="text-xs text-slate-500 truncate">
+                    {shortDay(tx.date)} · {payerKey ? `${payer} paid ` : ""}{rupees(Number(tx.amount) || 0)}
+                </p>
+            </div>
+            <div className="text-right shrink-0 max-w-[50%]">
+                <p className={`text-sm font-bold ${tone}`}>{effect}</p>
+                {!r.settlement && r.myShare > 0 && <p className="text-[11px] text-slate-400">your share {rupees(r.myShare)}</p>}
+            </div>
+        </li>
     );
 }

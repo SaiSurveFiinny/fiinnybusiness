@@ -31,7 +31,12 @@ class ParsedGmailTxn {
   final String emailDomain;
   final String? direction;
   final double? amount;
-  final double? amountFx; // needed?
+  final double? amountFx; // foreign amount as stated in the mail
+  final String? fxCurrency; // ISO code of amountFx (USD, EUR, …)
+  /// Approx INR per unit used to estimate [amount] when the mail had no INR
+  /// figure; null when [amount] is a real INR amount.
+  final double? fxRate;
+  final bool isP2P; // UPI/P2A person-to-person transfer
   final String? accountLast4;
   final String? cardLast4;
   final String? bankName;
@@ -54,6 +59,9 @@ class ParsedGmailTxn {
     this.direction,
     this.amount,
     this.amountFx,
+    this.fxCurrency,
+    this.fxRate,
+    this.isP2P = false,
     this.accountLast4,
     this.cardLast4,
     this.bankName,
