@@ -1,17 +1,52 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { usePartnerPayments } from '../hooks/usePartnerPayments';
 import { useAuth } from '../contexts/AuthContext';
-import { Users, Search, Phone, MapPin, ArrowUpDown, UserPlus, Store, ShoppingBag } from 'lucide-react';
+import { useToast } from '../contexts/ToastContext';
+import { Users, Search, Phone, MapPin, ArrowUpDown, UserPlus, Store, ShoppingBag, X, CalendarDays, ArrowUp, ArrowDown,
+    Download, ChevronDown, Loader2, FileText, FileSpreadsheet, FileType } from 'lucide-react';
 
 import { useCustomerBooks } from '../hooks/useCustomerBooks';
+import {
+    selectCustomers, districtOptions, resolveCustomerDateRange, defaultSortDir, formatDayKey,
+    type CustomerSortKey, type CustomerTypeFilter, type CustomerDatePreset, type SortDir,
+} from '../utils/customerProfilesFilter';
+import { downloadCustomers, type CustomerExportFormat, type CustomerExportRow } from '../utils/customerProfilesExport';
+
+const EXPORT_OPTIONS: { format: CustomerExportFormat; labelKey: string; Icon: typeof FileText }[] = [
+    { format: 'pdf', labelKey: 'customerProfiles.export_pdf', Icon: FileText },
+    { format: 'excel', labelKey: 'customerProfiles.export_excel', Icon: FileSpreadsheet },
+    { format: 'csv', labelKey: 'customerProfiles.export_csv', Icon: FileType },
+];
+
+const DATE_PRESETS: { key: CustomerDatePreset; labelKey: string; en: string }[] = [
+    { key: 'all', labelKey: 'customerProfiles.period_all', en: 'All Time' },
+    { key: 'today', labelKey: 'customerProfiles.period_today', en: 'Today' },
+    { key: 'yesterday', labelKey: 'customerProfiles.period_yesterday', en: 'Yesterday' },
+    { key: 'last7', labelKey: 'customerProfiles.period_last7', en: 'Last 7 Days' },
+    { key: 'last30', labelKey: 'customerProfiles.period_last30', en: 'Last 30 Days' },
+    { key: 'custom', labelKey: 'customerProfiles.period_custom', en: 'Custom Range' },
+];
+
+const SORT_OPTIONS: { key: CustomerSortKey; labelKey: string; en: string }[] = [
+    { key: 'lastOrder', labelKey: 'customerProfiles.sort_last_purchase', en: 'Last Purchase' },
+    { key: 'name', labelKey: 'customerProfiles.sort_name', en: 'Name' },
+    { key: 'totalSales', labelKey: 'customerProfiles.sort_total_sales', en: 'Total Sales' },
+    { key: 'outstanding', labelKey: 'customerProfiles.sort_outstanding', en: 'Outstanding' },
+    { key: 'district', labelKey: 'customerProfiles.sort_district', en: 'District' },
+];
 
 function customerType(channel?: string): { label: string; color: string; bg: string } {
     if (channel === 'pos') return { label: 'B2C', color: '#0ea5e9', bg: 'rgba(14,165,233,0.1)' };
     return { label: 'B2B Retailer', color: '#8b5cf6', bg: 'rgba(139,92,246,0.1)' };
 }
 
-type SortKey = 'name' | 'totalSales' | 'outstanding' | 'lastOrder' | 'district';
+type SortKey = CustomerSortKey;
+
+// A filter that is narrowing the list keeps the green highlight it had before.
+const ACTIVE_FIELD: React.CSSProperties = { borderColor: 'var(--primary-light)', color: 'var(--primary-light)' };
+const ACTIVE_TEXT: React.CSSProperties = { color: 'var(--primary-light)', fontWeight: 700 };
 
 const fmtINR = (n: number) => {
     if (!n) return '₹0';
@@ -20,13 +55,6 @@ const fmtINR = (n: number) => {
     return `₹${Math.round(n).toLocaleString('en-IN')}`;
 };
 
-function fmtDate(ts: any): string {
-    if (!ts) return '—';
-    const d = ts.toDate ? ts.toDate() : new Date(ts);
-    if (isNaN(d.getTime())) return '—';
-    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-}
-
 // `fullWidth` is set when this page is embedded as a POS sub-tab, where it
 // should span the full-width POS layout instead of the standalone /customers
 // route's centered 1300px column. Defaults false so the standalone route is
@@ -34,14 +62,25 @@ function fmtDate(ts: any): string {
 export default function CustomersPage({ fullWidth = false }: { fullWidth?: boolean } = {}) {
     const { tenantId, userRole } = useAuth();
     const navigate = useNavigate();
+    const { t } = useTranslation();
+    const { showToast } = useToast();
 
     const { customers: all, books, unassignedDue, unassigned, loading: booksLoading, error } = useCustomerBooks(tenantId);
     const customers = useMemo(() => userRole === 'shopkeeper' ? all.filter(c => c.channel === 'pos') : all, [all, userRole]);
     const [search, setSearch]       = useState('');
     const [districtFilter, setDistrictFilter] = useState('');
-    const [typeFilter, setTypeFilter] = useState<'all' | 'pos' | 'b2b'>('all');
+    const [typeFilter, setTypeFilter] = useState<CustomerTypeFilter>('all');
+    const [datePreset, setDatePreset] = useState<CustomerDatePreset>('all');
+    const [customFrom, setCustomFrom] = useState('');
+    const [customTo, setCustomTo]     = useState('');
     const [sortKey, setSortKey]     = useState<SortKey>('lastOrder');
-    const [sortDir, setSortDir]     = useState<'asc' | 'desc'>('desc');
+    const [sortDir, setSortDir]     = useState<SortDir>('desc');
+
+    // Export menu — always exports `filtered`: the rows shown, in table order.
+    const [exportMenuOpen, setExportMenuOpen] = useState(false);
+    const [exporting, setExporting] = useState(false);
+    const exportingRef = useRef(false); // blocks a second click before React re-renders
+    const exportMenuRef = useRef<HTMLDivElement>(null);
 
     const { payments, paymentError, paymentsLoading } = usePartnerPayments(tenantId,
         customers.filter(c => c.channel !== 'pos').map(c => c.id));
@@ -55,15 +94,12 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
         return result;
     }, [books, payments]);
 
-    const districts = useMemo(() => {
-        const s = new Set(customers.map(c => c.district).filter(Boolean) as string[]);
-        return [...s].sort();
-    }, [customers]);
+    const districts = useMemo(() => districtOptions(customers), [customers]);
 
     const handleSort = (col: SortKey) => {
         setSortKey(prev => {
             if (prev === col) { setSortDir(d => d === 'asc' ? 'desc' : 'asc'); return col; }
-            setSortDir(col === 'name' || col === 'district' ? 'asc' : 'desc');
+            setSortDir(defaultSortDir(col));
             return col;
         });
     };
@@ -77,36 +113,88 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
         transition: 'color 0.15s',
     });
 
-    const filtered = useMemo(() => {
-        const ls = search.toLowerCase();
-        let res = customers.filter(c => {
-            if (districtFilter && c.district !== districtFilter) return false;
-            if (typeFilter === 'pos' && c.channel !== 'pos') return false;
-            if (typeFilter === 'b2b' && c.channel === 'pos') return false;
-            if (!ls) return true;
-            return (
-                c.name?.toLowerCase().includes(ls) ||
-                c.number?.includes(search) ||
-                c.atPost?.toLowerCase().includes(ls) ||
-                c.taluka?.toLowerCase().includes(ls) ||
-                c.district?.toLowerCase().includes(ls)
-            );
-        });
-        const asc = sortDir === 'asc' ? 1 : -1;
-        res.sort((a, b) => {
-            switch (sortKey) {
-                case 'name':        return asc * (a.name || '').localeCompare(b.name || '');
-                case 'district':    return asc * (a.district || '').localeCompare(b.district || '');
-                case 'totalSales':  return asc * ((liveFinancials.get(a.id)?.totalSales ?? 0) - (liveFinancials.get(b.id)?.totalSales ?? 0));
-                case 'outstanding': return asc * ((liveFinancials.get(a.id)?.outstanding ?? 0) - (liveFinancials.get(b.id)?.outstanding ?? 0));
-                case 'lastOrder':
-                default: {
-                    return asc * (books.get(a.id)?.lastOrder ?? '').localeCompare(books.get(b.id)?.lastOrder ?? '');
-                }
-            }
-        });
-        return res;
-    }, [customers, search, districtFilter, typeFilter, sortKey, sortDir, liveFinancials, books]);
+    // Date range = "bought in period": customers with a bill dated in the range; figures stay all-time.
+    const dateRange = useMemo(
+        () => resolveCustomerDateRange(datePreset, customFrom, customTo),
+        [datePreset, customFrom, customTo],
+    );
+
+    // The table's rows — and exactly what every export writes, in this order.
+    const filtered = useMemo(() => selectCustomers(customers, liveFinancials, {
+        search, type: typeFilter, district: districtFilter, range: dateRange, sortKey, sortDir,
+    }), [customers, liveFinancials, search, typeFilter, districtFilter, dateRange, sortKey, sortDir]);
+
+    const filtersActive = search.trim() !== '' || typeFilter !== 'all' || districtFilter !== '' || datePreset !== 'all';
+    const resetFilters = () => {
+        setSearch('');
+        setTypeFilter('all');
+        setDistrictFilter('');
+        setDatePreset('all');
+        setCustomFrom('');
+        setCustomTo('');
+    };
+
+    useEffect(() => {
+        if (!exportMenuOpen) return;
+        const onPointerDown = (e: MouseEvent) => {
+            if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false);
+        };
+        const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setExportMenuOpen(false); };
+        document.addEventListener('mousedown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [exportMenuOpen]);
+
+    /** Active filters in English, for the PDF heading (the PDF itself is English). */
+    const filterSummary = () => {
+        const parts: string[] = [];
+        if (dateRange) {
+            const preset = DATE_PRESETS.find(p => p.key === datePreset)?.en ?? '';
+            const from = dateRange.from === '0000-01-01' ? '…' : formatDayKey(dateRange.from);
+            const to = dateRange.to === '9999-12-31' ? '…' : formatDayKey(dateRange.to);
+            parts.push(`Bought in ${preset} (${from} to ${to})`);
+        }
+        if (typeFilter !== 'all') parts.push(`Type: ${typeFilter === 'pos' ? 'Walk-in (B2C)' : 'B2B Retailers'}`);
+        if (districtFilter) parts.push(`District: ${districtFilter}`);
+        if (search.trim()) parts.push(`Search: "${search.trim()}"`);
+        parts.push(`Sorted by ${SORT_OPTIONS.find(o => o.key === sortKey)?.en ?? sortKey} (${sortDir === 'asc' ? 'ascending' : 'descending'})`);
+        return parts.join(' · ');
+    };
+
+    async function runExport(format: CustomerExportFormat) {
+        setExportMenuOpen(false);
+        if (exportingRef.current) return;
+        if (filtered.length === 0) { showToast(t('customerProfiles.export_none'), 'error'); return; }
+        exportingRef.current = true;
+        setExporting(true);
+        try {
+            await new Promise(resolve => setTimeout(resolve, 0)); // let the spinner paint
+            const rows: CustomerExportRow[] = filtered.map(c => {
+                const fin = liveFinancials.get(c.id);
+                return {
+                    name: c.name || '',
+                    type: customerType(c.channel).label,
+                    phone: c.number || '',
+                    village: c.atPost || '',
+                    taluka: c.taluka || '',
+                    district: c.district || '',
+                    outstanding: fin?.outstanding ?? 0,
+                    lastPurchase: fin?.lastOrder ?? '',
+                    totalSales: fin?.totalSales ?? 0,
+                };
+            });
+            await downloadCustomers(format, rows, { filters: filterSummary() });
+        } catch (e) {
+            console.error('Customer Profiles export failed', e);
+            showToast(t('customerProfiles.export_failed'), 'error');
+        } finally {
+            exportingRef.current = false;
+            setExporting(false);
+        }
+    }
 
     const totals = useMemo(() => ({
         sales:        customers.reduce((s, c) => s + (liveFinancials.get(c.id)?.totalSales ?? 0), 0),
@@ -173,60 +261,134 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
                 </div>
             )}
 
-            {/* Filters */}
-            <div className="glass-panel" style={{ padding: '0.85rem 1.25rem', marginBottom: '1.25rem', display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                <div style={{ flex: '1 1 220px', position: 'relative' }}>
-                    <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)', pointerEvents: 'none' }} />
-                    <input type="text" placeholder="Search name, phone, village, taluka, district…" className="input-field"
-                        style={{ paddingLeft: '2rem', margin: 0, height: '36px', fontSize: '0.85rem' }}
-                        value={search} onChange={e => setSearch(e.target.value)} />
+            {/* Search, filters, count and export — same controls as POS → Sales Returns */}
+            <div className="glass-panel sr-toolbar" style={{ padding: '0.85rem 1.25rem', marginBottom: '1.25rem' }}>
+                <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <div style={{ flex: '1 1 260px', position: 'relative' }}>
+                        <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)', pointerEvents: 'none' }} />
+                        <input type="text" placeholder={t('customerProfiles.search_ph')} className="input-field"
+                            aria-label={t('customerProfiles.search_ph')}
+                            style={{ paddingLeft: '2rem', paddingRight: '2.2rem', margin: 0, height: '36px', fontSize: '0.85rem' }}
+                            value={search} onChange={e => setSearch(e.target.value)} />
+                        {search && (
+                            <button type="button" className="sr-search-clear" onClick={() => setSearch('')}
+                                title={t('customerProfiles.clear_search')} aria-label={t('customerProfiles.clear_search')}>
+                                <X size={15} />
+                            </button>
+                        )}
+                    </div>
+                    <span aria-live="polite" style={{ color: 'var(--text-tertiary)', fontSize: '0.82rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                        {filtered.length !== customers.length
+                            ? t('customerProfiles.count_of', { count: filtered.length, total: customers.length })
+                            : t('customerProfiles.count', { count: filtered.length })}
+                    </span>
+                    <div className="sr-export-group">
+                        <div ref={exportMenuRef} className="sr-export-anchor">
+                            <button type="button" className="sr-export-btn sr-export-btn--outline"
+                                onClick={() => setExportMenuOpen(open => !open)}
+                                disabled={exporting || loading || filtered.length === 0}
+                                title={filtered.length === 0 ? t('customerProfiles.export_none') : t('customerProfiles.export_hint')}
+                                aria-haspopup="menu" aria-expanded={exportMenuOpen}>
+                                {exporting
+                                    ? <><Loader2 size={16} className="gstreg-spin" /> {t('customerProfiles.exporting')}</>
+                                    : <><Download size={16} /> {t('customerProfiles.export')} <span className="sr-export-sep" aria-hidden="true" /> <ChevronDown size={15} className="sr-export-chevron" /></>}
+                            </button>
+                            {exportMenuOpen && filtered.length > 0 && (
+                                <div role="menu" className="sr-export-menu">
+                                    <div className="sr-export-menu-head">{t('customerProfiles.count', { count: filtered.length })}</div>
+                                    {EXPORT_OPTIONS.map(({ format, labelKey, Icon }) => (
+                                        <button key={format} type="button" role="menuitem" className="sr-export-option" onClick={() => runExport(format)}>
+                                            <span className="sr-export-option-icon" data-format={format}><Icon size={16} /></span>
+                                            <span className="sr-export-option-label">{t(labelKey)}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    </div>
                 </div>
-                {/* Type filter dropdown */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--surface-base)', padding: '0 0.65rem', borderRadius: '8px', border: `1px solid ${typeFilter !== 'all' ? 'var(--primary-light)' : 'var(--surface-border)'}`, height: '36px' }}>
-                    <Users size={13} color={typeFilter !== 'all' ? 'var(--primary-light)' : 'var(--text-tertiary)'} />
-                    <select value={typeFilter} onChange={e => setTypeFilter(e.target.value as 'all' | 'pos' | 'b2b')}
-                        style={{ background: 'transparent', border: 'none', outline: 'none', fontSize: '0.83rem', color: typeFilter !== 'all' ? 'var(--primary-light)' : 'var(--text-secondary)', fontWeight: typeFilter !== 'all' ? 700 : 400, cursor: 'pointer' }}>
-                        <option value="all">All</option>
-                        <option value="b2b">B2B</option>
-                        <option value="pos">B2C</option>
-                    </select>
+
+                <div className="sr-filters">
+                    {/* Shopkeepers only see walk-in customers, so the type filter has nothing to choose. */}
+                    {userRole !== 'shopkeeper' && (
+                        <label className="sr-field" title={t('customerProfiles.filter_type')} style={typeFilter !== 'all' ? ACTIVE_FIELD : undefined}>
+                            <Users size={14} />
+                            <select value={typeFilter} onChange={e => setTypeFilter(e.target.value as CustomerTypeFilter)}
+                                aria-label={t('customerProfiles.filter_type')} style={typeFilter !== 'all' ? ACTIVE_TEXT : undefined}>
+                                <option value="all">{t('customerProfiles.type_all')}</option>
+                                <option value="b2b">{t('customerProfiles.type_b2b')}</option>
+                                <option value="pos">{t('customerProfiles.type_pos')}</option>
+                            </select>
+                        </label>
+                    )}
+                    <label className="sr-field" title={t('customerProfiles.filter_district')} style={districtFilter ? ACTIVE_FIELD : undefined}>
+                        <MapPin size={14} />
+                        <select value={districtFilter} onChange={e => setDistrictFilter(e.target.value)}
+                            aria-label={t('customerProfiles.filter_district')} style={districtFilter ? ACTIVE_TEXT : undefined}>
+                            <option value="">{t('customerProfiles.district_all')}</option>
+                            {districts.map(d => <option key={d} value={d}>{d}</option>)}
+                        </select>
+                    </label>
+                    <label className="sr-field" title={t('customerProfiles.filter_date_hint')} style={datePreset !== 'all' ? ACTIVE_FIELD : undefined}>
+                        <CalendarDays size={14} />
+                        <select value={datePreset} onChange={e => setDatePreset(e.target.value as CustomerDatePreset)}
+                            aria-label={t('customerProfiles.filter_date')} style={datePreset !== 'all' ? ACTIVE_TEXT : undefined}>
+                            {DATE_PRESETS.map(p => (
+                                <option key={p.key} value={p.key}>
+                                    {p.key === 'all' ? `${t('customerProfiles.filter_date')}: ${t(p.labelKey)}` : t(p.labelKey)}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    {datePreset === 'custom' && (
+                        <div className="sr-custom-range">
+                            <label className="sr-field">
+                                <span className="sr-field-label">{t('customerProfiles.date_from')}</span>
+                                <input type="date" value={customFrom} max={customTo || undefined} onChange={e => setCustomFrom(e.target.value)} />
+                            </label>
+                            <span className="sr-range-dash" aria-hidden="true">–</span>
+                            <label className="sr-field">
+                                <span className="sr-field-label">{t('customerProfiles.date_to')}</span>
+                                <input type="date" value={customTo} min={customFrom || undefined} onChange={e => setCustomTo(e.target.value)} />
+                            </label>
+                        </div>
+                    )}
+                    <label className="sr-field" title={t('customerProfiles.sort_by')}>
+                        <ArrowUpDown size={14} />
+                        <select value={sortKey} onChange={e => { const key = e.target.value as SortKey; setSortKey(key); setSortDir(defaultSortDir(key)); }}
+                            aria-label={t('customerProfiles.sort_by')}>
+                            {SORT_OPTIONS.map(o => <option key={o.key} value={o.key}>{t(o.labelKey)}</option>)}
+                        </select>
+                    </label>
+                    <button type="button" className="sr-field" onClick={() => setSortDir(d => d === 'asc' ? 'desc' : 'asc')}
+                        title={t(sortDir === 'asc' ? 'customerProfiles.sort_asc' : 'customerProfiles.sort_desc')}
+                        aria-label={t(sortDir === 'asc' ? 'customerProfiles.sort_asc' : 'customerProfiles.sort_desc')}
+                        style={{ fontFamily: 'inherit', color: 'var(--text-secondary)' }}>
+                        {sortDir === 'asc' ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
+                    </button>
+                    {filtersActive && (
+                        <button type="button" className="sr-reset" onClick={resetFilters}>
+                            <X size={14} /> {t('customerProfiles.reset_filters')}
+                        </button>
+                    )}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--surface-base)', padding: '0 0.65rem', borderRadius: '8px', border: `1px solid ${districtFilter ? 'var(--primary-light)' : 'var(--surface-border)'}`, height: '36px' }}>
-                    <MapPin size={13} color={districtFilter ? 'var(--primary-light)' : 'var(--text-tertiary)'} />
-                    <select value={districtFilter} onChange={e => setDistrictFilter(e.target.value)}
-                        style={{ background: 'transparent', border: 'none', outline: 'none', fontSize: '0.83rem', color: districtFilter ? 'var(--primary-light)' : 'var(--text-secondary)', fontWeight: districtFilter ? 700 : 400, cursor: 'pointer' }}>
-                        <option value="">All Districts</option>
-                        {districts.map(d => <option key={d} value={d}>{d}</option>)}
-                    </select>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', background: 'var(--surface-base)', padding: '0 0.65rem', borderRadius: '8px', border: '1px solid var(--surface-border)', height: '36px' }}>
-                    <ArrowUpDown size={13} color="var(--text-tertiary)" />
-                    <select value={sortKey} onChange={e => { setSortKey(e.target.value as SortKey); setSortDir('desc'); }}
-                        style={{ background: 'transparent', border: 'none', outline: 'none', fontSize: '0.83rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                        <option value="lastOrder">Last Purchase</option>
-                        <option value="name">Name A–Z</option>
-                        <option value="totalSales">Total Sales</option>
-                        <option value="outstanding">Outstanding</option>
-                        <option value="district">District</option>
-                    </select>
-                </div>
-                <span style={{ marginLeft: 'auto', color: 'var(--text-tertiary)', fontSize: '0.82rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                    {filtered.length}{filtered.length !== customers.length ? ` of ${customers.length}` : ''} customers
-                </span>
             </div>
 
             {/* Table */}
             {loading ? (
-                <div style={{ textAlign: 'center', padding: '4rem', color: 'var(--text-tertiary)' }}>Loading customers…</div>
+                <div style={{ textAlign: 'center', padding: '4rem', color: 'var(--text-tertiary)' }}>{t('customerProfiles.loading')}</div>
             ) : filtered.length === 0 ? (
                 <div className="glass-panel" style={{ textAlign: 'center', padding: '4rem 2rem' }}>
                     <Users size={48} color="var(--surface-border)" style={{ margin: '0 auto 1rem', display: 'block' }} />
-                    <h3 style={{ color: 'var(--text-secondary)' }}>{customers.length === 0 ? 'No customers yet' : 'No results'}</h3>
+                    <h3 style={{ color: 'var(--text-secondary)' }}>{customers.length === 0 ? t('customerProfiles.empty') : t('customerProfiles.empty_filtered')}</h3>
                     <p style={{ color: 'var(--text-tertiary)' }}>
-                        {customers.length === 0
-                            ? 'Customer records are created automatically when a POS bill is saved with a phone number.'
-                            : 'No customers match the current filters.'}
+                        {customers.length === 0 ? t('customerProfiles.empty_desc') : t('customerProfiles.empty_filtered_desc')}
                     </p>
+                    {customers.length > 0 && filtersActive && (
+                        <button type="button" className="btn btn-secondary" onClick={resetFilters} style={{ marginTop: '0.75rem' }}>
+                            {t('customerProfiles.reset_filters')}
+                        </button>
+                    )}
                 </div>
             ) : (
                 <div className="glass-panel" style={{ overflow: 'hidden' }}>
@@ -271,7 +433,7 @@ export default function CustomersPage({ fullWidth = false }: { fullWidth?: boole
                                         <td style={{ padding: '0.75rem', textAlign: 'right', fontWeight: 700, color: (fin?.outstanding ?? 0) > 0 ? '#ef4444' : 'var(--text-tertiary)' }}>
                                             {(fin?.outstanding ?? 0) > 0 ? fmtINR(fin!.outstanding) : '—'}
                                         </td>
-                                        <td style={{ padding: '0.75rem', textAlign: 'right', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{fmtDate(fin?.lastOrder)}</td>
+                                        <td style={{ padding: '0.75rem', textAlign: 'right', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{formatDayKey(fin?.lastOrder ?? '')}</td>
                                         <td style={{ padding: '0.75rem', textAlign: 'right', fontWeight: 600, color: 'var(--text-primary)' }}>{fmtINR(fin?.totalSales ?? 0)}</td>
                                     </tr>
                                     );

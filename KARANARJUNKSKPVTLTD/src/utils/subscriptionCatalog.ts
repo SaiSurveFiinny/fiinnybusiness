@@ -1,6 +1,6 @@
 import type { AppScreen } from '../contexts/AuthContext';
 import type { PlanEntitlements } from './subscriptionPlans';
-import { ADMIN_COROLLARY_SCREENS } from './subscriptionPlans';
+import { ADMIN_COROLLARY_SCREENS, injectModuleCorollaries } from './subscriptionPlans';
 import { PERMISSION_MODULES, type PermissionSection } from './featurePermissions';
 
 /**
@@ -67,9 +67,18 @@ const sec = (id: string): SubSection => ({ id, label: SECTION_LABELS[id] ?? id }
  * a tenant is never fully locked out.
  */
 export const SUBSCRIPTION_MODULES: SubscriptionModule[] = [
-    { key: 'dashboard',     label: 'B2B Dashboard',    screen: 'dashboard',     sections: [] },
-    { key: 'b2cDashboard',  label: 'B2C Dashboard',    screen: 'b2c_dashboard', sections: [] },
-    { key: 'analytics',     label: 'Analytics',        screen: 'analytics',     sections: [] },
+    { key: 'dashboard',    label: 'B2B Dashboard',    screen: 'dashboard',     sections: [] },
+    { key: 'b2cDashboard', label: 'B2C Dashboard',    screen: 'b2c_dashboard', sections: [] },
+    { key: 'analytics',    label: 'Analytics',        screen: 'analytics',     sections: [] },
+    {
+        key: 'reports', label: 'Reports', screen: 'analytics', featureModuleId: 'reports',
+        sharesScreen: true,
+        sections: [
+            sec('reports.stock'),
+            sec('reports.financial'),
+            sec('reports.gst'),
+        ],
+    },
     {
         key: 'worklist', label: 'Worklist', screen: 'worklist', featureModuleId: 'worklist',
         sections: [
@@ -106,14 +115,12 @@ export const SUBSCRIPTION_MODULES: SubscriptionModule[] = [
             sec('inventory.transfer'),
         ],
     },
+    // Barcode Labels shares the inventory screen but is independently toggleable.
+    // When disabled while inventory is on, `barcodeLabels.__excluded__` is written to
+    // plan.features and NAV_FEATURE_GROUP hides the /barcode nav entry.
     {
-        key: 'reports', label: 'Reports', screen: 'analytics', featureModuleId: 'reports',
-        sharesScreen: true,
-        sections: [
-            sec('reports.stock'),
-            sec('reports.financial'),
-            sec('reports.gst'),
-        ],
+        key: 'barcode', label: 'Barcode Labels', screen: 'inventory',
+        featureModuleId: 'barcodeLabels', sharesScreen: true, sections: [],
     },
     {
         key: 'teamPerformance', label: 'Team Performance', featureModuleId: 'teamPerformance',
@@ -146,6 +153,7 @@ export const NAV_FEATURE_GROUP: Record<string, string> = {
     '/team-performance': 'teamPerformance',
     '/field-sales':      'fieldSales',
     '/sales-team':       'fieldSales',
+    '/barcode':          'barcodeLabels',
 };
 
 /** Resolve the feature group gating a route path (exact match or nested child). */
@@ -197,6 +205,10 @@ export function buildPlanEntitlement(state: PlanEditorState): { screens: AppScre
     if (screens.has('admin')) {
         for (const s of ADMIN_COROLLARY_SCREENS) screens.add(s);
     }
+
+    // Inject module corollary screens — individual nav items that belong to a parent
+    // module (e.g. Khata, Dispatch) and are never toggled separately in the editor.
+    injectModuleCorollaries(screens);
 
     const features: string[] = [];
     for (const mod of SUBSCRIPTION_MODULES) {

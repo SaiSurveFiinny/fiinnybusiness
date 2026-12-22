@@ -1,29 +1,39 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     FileText, Search, Loader2, ExternalLink, Printer,
     Receipt, IndianRupee, AlertCircle, Clock,
-    CheckSquare, X, Trash2, BadgeCheck, CalendarDays, Lock, Download, AlertTriangle, SlidersHorizontal, RotateCcw, FileMinus,
+    CheckSquare, X, Trash2, BadgeCheck, CalendarDays, Lock, Download, AlertTriangle, SlidersHorizontal, RotateCcw,
+    ChevronDown, FileSpreadsheet, FileType,
 } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
-import { query, onSnapshot, orderBy, updateDoc, writeBatch, serverTimestamp, getDocs, where } from 'firebase/firestore';
+import { onSnapshot, updateDoc, writeBatch, serverTimestamp, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
 import { logAudit } from '../utils/auditLog';
 import { useSalesFilter, fetchSalesOrdersByRetailerIds } from '../hooks/useSalesFilter';
 import { printB2BInvoice } from '../utils/printB2BInvoice';
-import BillExportFilters, { type PartyOption } from '../components/BillExportFilters';
-import B2BReturnModal from '../components/B2BReturnModal';
-import B2BCreditNoteModal from '../components/B2BCreditNoteModal';
+import BillExportFilters, { FilterLabel, Seg, type PartyOption } from '../components/BillExportFilters';
 import {
     type BillFilterState, defaultBillFilters, hasActiveBillFilters, inPeriod, matchesGst, matchesParty,
     partyKey, normalizeGstin, gstinStatus, formatIsoDate, toIsoDate, periodLabel, periodSlug,
 } from '../utils/billFilters';
 import { salesFigures, salesInvoiceIso } from '../utils/billFigures';
-import { isLiveSalesOrder, resolveAmountPaid, resolveBillAmount, resolveBillOutstanding, salesAmountAfterReturns } from '../utils/salesReport';
+import { isLiveSalesOrder, resolveBillAmount } from '../utils/salesReport';
+import {
+    b2bInvoiceFigures, compareB2BInvoices, isPaidInvoice, isPendingInvoice, matchesB2BInvoiceSearch, matchesReturnFilter,
+    RETURN_STATE_LABEL, type ReturnFilter,
+} from '../utils/b2bInvoiceList';
+import { downloadB2BInvoices, type B2BInvoiceExportFormat, type B2BInvoiceExportRow } from '../utils/b2bInvoicesExport';
 import { exportBillsZip } from '../utils/caExport';
 import { fetchInvoiceBranding } from '../services/invoiceTemplateService';
+
+const LIST_EXPORT_OPTIONS: { format: B2BInvoiceExportFormat; label: string; Icon: typeof FileText }[] = [
+    { format: 'pdf', label: 'PDF', Icon: FileText },
+    { format: 'excel', label: 'Excel (.xlsx)', Icon: FileSpreadsheet },
+    { format: 'csv', label: 'CSV', Icon: FileType },
+];
+const RETURN_FILTER_LABEL: Record<ReturnFilter, string> = { all: 'All', none: 'No return', partial: 'Partial', full: 'Fully returned' };
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -66,13 +76,14 @@ interface B2BInvoice {
     buyerGstin?: string;
     deleted?: boolean;
     returnTotal?: number;
+    returnIds?: string[];
     createdAt?: { toDate?: () => Date };
 }
 
 // Amounts can live under a few legacy field names — read whichever is present.
+// (Used by the Mark Paid / Pending actions, which record the billed total as before.)
 const amountOf = resolveBillAmount;
-const paidOf = (o: B2BInvoice) => resolveAmountPaid(o, amountOf(o));
-const outstandingOf = (o: B2BInvoice) => isLiveSalesOrder(o) ? resolveBillOutstanding(salesAmountAfterReturns(o), paidOf(o)) : 0;
+const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
 
 const ORDER_STATUSES = ['confirmed', 'dispatched', 'delivered'];
 
@@ -104,12 +115,15 @@ export default function B2BInvoiceWorklistPage() {
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [working, setWorking] = useState(false);
     const [showBulkDelete, setShowBulkDelete] = useState(false);
-    // Credit notes from the invoice list: goods coming back (the existing B2B Sales Return) or a credit with no goods.
-    // Same roles as the Return button in Order History, which not every plan includes.
-    const { t } = useTranslation();
-    const canCreditNote = userRole === 'admin' || userRole === 'analyst';
-    const [returnInvoiceId, setReturnInvoiceId] = useState<string | null>(null);
-    const [creditNoteInvoiceId, setCreditNoteInvoiceId] = useState<string | null>(null);
+    // Returns and credit notes are raised from POS Billing → Order History (and listed in
+    // Sales Returns); this list shows their effect on each invoice and filters by it.
+    const [returnFilter, setReturnFilter] = useState<ReturnFilter>('all');
+
+    // List export (PDF / Excel / CSV) — always the rows on screen, in table order.
+    const [listMenuOpen, setListMenuOpen] = useState(false);
+    const [listExporting, setListExporting] = useState(false);
+    const listExportingRef = useRef(false); // blocks a second click before React re-renders
+    const listMenuRef = useRef<HTMLDivElement>(null);
 
     const toggleSelect = (id: string) => setSelectedIds(prev => {
         const next = new Set(prev);
@@ -127,7 +141,7 @@ export default function B2BInvoiceWorklistPage() {
             const q = getTenantCollection(db, tenantId, 'salesOrders');
             const unsub = onSnapshot(q, snap => {
                 setInvoices(snap.docs.map(d => ({ id: d.id, ...d.data() }) as B2BInvoice).filter(o => o.invoiceType === 'B2B_GST' && isLiveSalesOrder(o))
-                    .sort((a, b) => (salesInvoiceIso(b) ?? '').localeCompare(salesInvoiceIso(a) ?? '')));
+                    .sort(compareB2BInvoices));
                 setLoading(false);
             }, () => setLoading(false));
             return () => unsub();
@@ -139,7 +153,7 @@ export default function B2BInvoiceWorklistPage() {
                 const list = docs
                     .map(d => ({ id: d.id, ...d.data() }) as B2BInvoice)
                     .filter(o => o.invoiceType === 'B2B_GST' && isLiveSalesOrder(o)) // deleted = in Recently Deleted
-                    .sort((a, b) => (b.createdAt?.toDate?.()?.getTime() ?? 0) - (a.createdAt?.toDate?.()?.getTime() ?? 0));
+                    .sort(compareB2BInvoices); // same order as the admin view (was entry time)
                 setInvoices(list);
             })
             .catch(() => setInvoices([]))
@@ -182,13 +196,25 @@ export default function B2BInvoiceWorklistPage() {
         inPeriod(salesInvoiceIso(o), billFilters) && matchesParty(o.retailerName || 'Walk-in', billFilters),
     ), [invoices, billFilters]);
 
+    // One set of return-adjusted figures per invoice: table, cards, filters and exports all read it.
+    const figures = useMemo(() => new Map(invoices.map(o => [o.id, b2bInvoiceFigures(o)])), [invoices]);
+    const fig = (o: B2BInvoice) => figures.get(o.id) ?? b2bInvoiceFigures(o);
+
     // "Fully paid" = nothing outstanding, the same rule as the Paid pill and Outstanding column.
+    // Counts follow period, shop owner and GSTIN (as before); returns are counted on the same base.
     const paymentCounts = useMemo(() => {
         const base = inScope.filter(o => matchesGst(gstinOf(o).gstin, billFilters.gst));
-        const paid = base.filter(o => salesAmountAfterReturns(o) > 0 && outstandingOf(o) <= 0).length;
-        return { paid, pending: base.filter(o => outstandingOf(o) > 0).length };
+        const paid = base.filter(o => isPaidInvoice(fig(o))).length;
+        return {
+            paid, pending: base.filter(o => isPendingInvoice(fig(o))).length,
+            returns: {
+                none: base.filter(o => fig(o).returnState === 'none').length,
+                partial: base.filter(o => fig(o).returnState === 'partial').length,
+                full: base.filter(o => fig(o).returnState === 'full').length,
+            },
+        };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [inScope, billFilters.gst, retailerGstin]);
+    }, [inScope, billFilters.gst, retailerGstin, figures]);
 
     const gstCounts = useMemo(() => {
         const withG = inScope.filter(o => gstinStatus(gstinOf(o).gstin) === 'valid').length;
@@ -196,29 +222,90 @@ export default function B2BInvoiceWorklistPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [inScope, retailerGstin]);
 
-    const filtered = useMemo(() => {
-        let r = inScope.filter(o => matchesGst(gstinOf(o).gstin, billFilters.gst));
-        if (payFilter !== 'all') {
-            r = r.filter(o => (payFilter === 'paid' ? salesAmountAfterReturns(o) > 0 && outstandingOf(o) <= 0 : outstandingOf(o) > 0));
-        }
-        const s = search.trim().toLowerCase();
-        if (s) {
-            r = r.filter(o =>
-                (o.orderNumber || '').toLowerCase().includes(s) ||
-                (o.retailerName || '').toLowerCase().includes(s));
-        }
-        return r;
+    // The table's rows, in table order — and exactly what the list export writes.
+    const filtered = useMemo(() => inScope.filter(o => {
+        if (!matchesGst(gstinOf(o).gstin, billFilters.gst)) return false;
+        const f = fig(o);
+        if (payFilter === 'paid' && !isPaidInvoice(f)) return false;
+        if (payFilter === 'pending' && !isPendingInvoice(f)) return false;
+        if (!matchesReturnFilter(f, returnFilter)) return false;
+        return matchesB2BInvoiceSearch(search, o);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [inScope, search, payFilter, billFilters.gst, retailerGstin]);
+    }), [inScope, search, payFilter, returnFilter, billFilters.gst, retailerGstin, figures]);
 
     // Totals of what's on screen — what the CA will receive.
     const filteredTotals = useMemo(() => filtered.reduce((t, o) => {
         const f = salesFigures({ ...o, buyerGstin: gstinOf(o).gstin });
         if (!isLiveSalesOrder(o)) return t;
-        t.taxable += f.taxable; t.tax += f.totalTax; t.total += salesAmountAfterReturns(o);
+        t.taxable += f.taxable; t.tax += f.totalTax; t.total += fig(o).net; t.returned += fig(o).returned;
         return t;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, { taxable: 0, tax: 0, total: 0 }), [filtered, retailerGstin]);
+    }, { taxable: 0, tax: 0, total: 0, returned: 0 }), [filtered, retailerGstin, figures]);
+
+    const advancedActive = hasActiveBillFilters(billFilters) || returnFilter !== 'all';
+    const anyFilterActive = advancedActive || payFilter !== 'all' || search.trim() !== '';
+    const clearAllFilters = () => {
+        setSearch('');
+        setPayFilter('all');
+        setReturnFilter('all');
+        setBillFilters(prev => ({ ...defaultBillFilters(), month: prev.month }));
+    };
+
+    // ── List export (PDF / Excel / CSV): the rows shown, in table order ──────
+    useEffect(() => {
+        if (!listMenuOpen) return;
+        const onPointerDown = (e: MouseEvent) => {
+            if (!listMenuRef.current?.contains(e.target as Node)) setListMenuOpen(false);
+        };
+        const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setListMenuOpen(false); };
+        document.addEventListener('mousedown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [listMenuOpen]);
+
+    /** Active filters, worded for the PDF heading (describes state only). */
+    const filterSummary = () => [
+        billFilters.periodMode !== 'all' ? `Period: ${periodLabel(billFilters)}` : '',
+        billFilters.parties.length ? `Shop owner: ${partyOptions.filter(p => billFilters.parties.includes(p.key)).map(p => p.label).join(', ')}` : '',
+        billFilters.gst === 'with' ? 'With GSTIN' : billFilters.gst === 'without' ? 'No GSTIN' : '',
+        payFilter === 'paid' ? 'Payment: Paid' : payFilter === 'pending' ? 'Payment: Pending' : '',
+        returnFilter !== 'all' ? `Returns: ${RETURN_FILTER_LABEL[returnFilter]}` : '',
+        search.trim() ? `Search: "${search.trim()}"` : '',
+    ].filter(Boolean).join(' · ');
+
+    const exportList = async (format: B2BInvoiceExportFormat) => {
+        setListMenuOpen(false);
+        if (listExportingRef.current) return;
+        if (filtered.length === 0) { alert('No invoices to export with the current filters.'); return; }
+        listExportingRef.current = true;
+        setListExporting(true);
+        try {
+            await new Promise(resolve => setTimeout(resolve, 0)); // let the spinner paint
+            const rows: B2BInvoiceExportRow[] = filtered.map(o => {
+                const f = fig(o);
+                return {
+                    invoiceDate: salesInvoiceIso(o) ?? '',
+                    invoiceNo: o.orderNumber || o.id.slice(-8).toUpperCase(),
+                    customer: o.retailerName || 'Walk-in',
+                    gstin: gstinOf(o).gstin,
+                    billed: f.billed, returned: f.returned, net: f.net, applied: f.applied,
+                    excessPaid: f.excessPaid, outstanding: f.outstanding,
+                    payment: f.payment, returnStatus: RETURN_STATE_LABEL[f.returnState],
+                };
+            });
+            await downloadB2BInvoices(format, rows, filterSummary());
+            logAudit({ db, tenantId: tenantId!, userId: currentUser?.uid || '', userName: userName || currentUser?.email || 'Unknown', userRole: userRole || 'unknown', module: 'B2B Invoice', action: 'Export', entityName: `${rows.length} B2B invoice(s)`, description: `Exported the B2B invoice list (${format.toUpperCase()}) · ${rows.length} row(s)${filterSummary() ? ` · ${filterSummary()}` : ''}` });
+        } catch (e) {
+            console.error('B2B invoice list export failed', e);
+            alert('Export failed. Please try again.');
+        } finally {
+            listExportingRef.current = false;
+            setListExporting(false);
+        }
+    };
 
     // Export the ticked invoices, or everything the filters show. Cancelled ones never go to the CA.
     const exportPdfs = async () => {
@@ -255,10 +342,13 @@ export default function B2BInvoiceWorklistPage() {
 
     const kpi = useMemo(() => ({
         count: filtered.length,
-        totalInvoiced: filtered.reduce((s, o) => s + salesAmountAfterReturns(o), 0),
-        totalOutstanding: filtered.reduce((s, o) => s + outstandingOf(o), 0),
-        overdue: filtered.filter(o => outstandingOf(o) > 0 && o.dueDate && new Date(o.dueDate) < new Date()).length,
-    }), [filtered]);
+        totalInvoiced: filtered.reduce((s, o) => s + fig(o).net, 0),
+        totalBilled: filtered.reduce((s, o) => s + fig(o).billed, 0),
+        totalReturned: filtered.reduce((s, o) => s + fig(o).returned, 0),
+        totalOutstanding: filtered.reduce((s, o) => s + fig(o).outstanding, 0),
+        overdue: filtered.filter(o => fig(o).outstanding > 0 && o.dueDate && new Date(o.dueDate) < new Date()).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }), [filtered, figures]);
 
     const markPayment = async (o: B2BInvoice, status: 'Paid' | 'Pending') => {
         if (!tenantId) return;
@@ -334,7 +424,7 @@ export default function B2BInvoiceWorklistPage() {
     };
 
     const isOverdue = (o: B2BInvoice) =>
-        outstandingOf(o) > 0 && !!o.dueDate && new Date(o.dueDate) < new Date();
+        fig(o).outstanding > 0 && !!o.dueDate && new Date(o.dueDate) < new Date();
 
     // Bulk-bar control styles (white controls on the primary background).
     const pillBtn: React.CSSProperties = { padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.5)', background: 'transparent', color: '#fff', fontSize: '0.78rem', cursor: 'pointer', fontFamily: 'inherit', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' };
@@ -365,7 +455,8 @@ export default function B2BInvoiceWorklistPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
                     {[
                         { label: 'Total Invoices', value: kpi.count.toString(), icon: Receipt, border: '#38bdf8', bg: 'rgba(56,189,248,0.07)' },
-                        { label: 'Net Invoiced', value: `₹${kpi.totalInvoiced.toLocaleString('en-IN')}`, icon: IndianRupee, border: '#0ea5e9', bg: 'rgba(14,165,233,0.07)' },
+                        { label: 'Net Invoiced', value: `₹${kpi.totalInvoiced.toLocaleString('en-IN')}`, icon: IndianRupee, border: '#0ea5e9', bg: 'rgba(14,165,233,0.07)',
+                            note: kpi.totalReturned > 0 ? `${inr(kpi.totalBilled)} billed − ${inr(kpi.totalReturned)} returned` : '' },
                         { label: 'Unpaid on invoices', value: `₹${kpi.totalOutstanding.toLocaleString('en-IN')}`, icon: AlertCircle, border: '#f59e0b', bg: 'rgba(245,158,11,0.07)' },
                         { label: 'Overdue', value: kpi.overdue.toString(), icon: Clock, border: '#ef4444', bg: 'rgba(239,68,68,0.07)' },
                     ].map(c => (
@@ -374,6 +465,7 @@ export default function B2BInvoiceWorklistPage() {
                                 <div>
                                     <p style={{ color: 'var(--text-secondary)', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.2rem' }}>{c.label}</p>
                                     <h2 style={{ margin: 0, fontWeight: 800, fontSize: '1.5rem', color: c.border }}>{c.value}</h2>
+                                    {'note' in c && c.note && <p style={{ margin: '0.2rem 0 0', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>{c.note}</p>}
                                 </div>
                                 <div style={{ background: `${c.border}22`, borderRadius: '10px', padding: '0.55rem', flexShrink: 0 }}>
                                     <c.icon size={18} color={c.border} />
@@ -385,25 +477,62 @@ export default function B2BInvoiceWorklistPage() {
             )}
 
             {/* Filter bar */}
-            <div className="glass-panel" style={{ padding: '1rem 1.25rem', marginBottom: '1.5rem', display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <div className="glass-panel sr-toolbar" style={{ padding: '1rem 1.25rem', marginBottom: '1.5rem', display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
                 <div style={{ flex: '1 1 240px', position: 'relative' }}>
                     <Search size={16} style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)' }} />
-                    <input type="text" placeholder="Search by invoice no. or customer…" className="input-field"
-                        style={{ paddingLeft: '2.2rem', margin: 0, height: '38px' }} value={search} onChange={e => setSearch(e.target.value)} />
+                    <input type="text" placeholder="Search by invoice no. or customer…" className="input-field" aria-label="Search by invoice no. or customer"
+                        style={{ paddingLeft: '2.2rem', paddingRight: '2.2rem', margin: 0, height: '38px' }} value={search} onChange={e => setSearch(e.target.value)} />
+                    {search && (
+                        <button type="button" className="sr-search-clear" onClick={() => setSearch('')} title="Clear search" aria-label="Clear search">
+                            <X size={15} />
+                        </button>
+                    )}
                 </div>
-                <div style={{ display: 'flex', gap: '0.35rem' }}>
-                    {([['all', 'All'], ['pending', 'Pending'], ['paid', 'Paid']] as const).map(([val, label]) => (
-                        <button key={val} onClick={() => setPayFilter(val)}
+                <div style={{ display: 'flex', gap: '0.35rem' }} role="group" aria-label="Payment">
+                    {([['all', 'All', undefined], ['pending', 'Pending', paymentCounts.pending], ['paid', 'Paid', paymentCounts.paid]] as const).map(([val, label, count]) => (
+                        <button key={val} onClick={() => setPayFilter(val)} aria-pressed={payFilter === val}
+                            title={val === 'paid' ? 'Nothing left to collect after returns (fully returned invoices are under Returns)' : val === 'pending' ? 'Something still to collect after returns' : undefined}
                             style={{ padding: '0.4rem 1rem', borderRadius: '20px', border: `1px solid ${payFilter === val ? 'var(--primary-light)' : 'var(--surface-border)'}`, background: payFilter === val ? 'var(--primary-light)' : 'transparent', color: payFilter === val ? '#fff' : 'var(--text-secondary)', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer', fontFamily: 'inherit' }}>
-                            {label}
+                            {label}{count !== undefined ? ` (${count})` : ''}
                         </button>
                     ))}
                 </div>
-                <button type="button" onClick={() => setShowCaFilters(v => !v)}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.9rem', borderRadius: '20px', border: `1px solid ${showCaFilters || hasActiveBillFilters(billFilters) ? 'var(--primary-light)' : 'var(--surface-border)'}`, background: hasActiveBillFilters(billFilters) ? 'rgba(16,185,129,0.12)' : 'transparent', color: showCaFilters || hasActiveBillFilters(billFilters) ? 'var(--primary-light)' : 'var(--text-secondary)', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer', fontFamily: 'inherit' }}>
-                    <SlidersHorizontal size={14} /> Filters{hasActiveBillFilters(billFilters) ? ' •' : ''}
+                <button type="button" onClick={() => setShowCaFilters(v => !v)} aria-expanded={showCaFilters || advancedActive}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.9rem', borderRadius: '20px', border: `1px solid ${showCaFilters || advancedActive ? 'var(--primary-light)' : 'var(--surface-border)'}`, background: advancedActive ? 'rgba(16,185,129,0.12)' : 'transparent', color: showCaFilters || advancedActive ? 'var(--primary-light)' : 'var(--text-secondary)', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer', fontFamily: 'inherit' }}>
+                    <SlidersHorizontal size={14} /> Filters{advancedActive ? ' •' : ''}
                 </button>
-                <span style={{ color: 'var(--text-tertiary)', fontSize: '0.82rem', marginLeft: 'auto' }}>{filtered.length} invoices</span>
+                {anyFilterActive && (
+                    <button type="button" className="sr-reset" onClick={clearAllFilters} style={{ marginLeft: 0 }} title="Clear search and every filter">
+                        <X size={14} /> Clear all
+                    </button>
+                )}
+                <span aria-live="polite" style={{ color: 'var(--text-tertiary)', fontSize: '0.82rem', marginLeft: 'auto' }}>
+                    {filtered.length !== invoices.length ? `${filtered.length} of ${invoices.length} invoices` : `${filtered.length} invoice${filtered.length === 1 ? '' : 's'}`}
+                </span>
+                {canExport && (
+                    <div ref={listMenuRef} className="sr-export-anchor">
+                        <button type="button" className="sr-export-btn sr-export-btn--outline" style={{ height: '36px' }}
+                            onClick={() => setListMenuOpen(open => !open)}
+                            disabled={listExporting || loading || filtered.length === 0}
+                            title={filtered.length === 0 ? 'No invoices to export with the current filters' : 'Download the invoices shown, in this order, as PDF, Excel or CSV'}
+                            aria-haspopup="menu" aria-expanded={listMenuOpen}>
+                            {listExporting
+                                ? <><Loader2 size={15} className="animate-spin" /> Exporting…</>
+                                : <><Download size={15} /> Export <span className="sr-export-sep" aria-hidden="true" /> <ChevronDown size={15} className="sr-export-chevron" /></>}
+                        </button>
+                        {listMenuOpen && filtered.length > 0 && (
+                            <div role="menu" className="sr-export-menu">
+                                <div className="sr-export-menu-head">{filtered.length} invoice{filtered.length === 1 ? '' : 's'}</div>
+                                {LIST_EXPORT_OPTIONS.map(({ format, label, Icon }) => (
+                                    <button key={format} type="button" role="menuitem" className="sr-export-option" onClick={() => exportList(format)}>
+                                        <span className="sr-export-option-icon" data-format={format}><Icon size={16} /></span>
+                                        <span className="sr-export-option-label">{label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
                 {canExport && (
                     <button type="button" className="btn btn-primary" onClick={exportPdfs} disabled={!!exportProgress || filtered.length === 0}
                         title={selectedIds.size > 0 ? 'Download the ticked invoices as PDFs in one ZIP' : 'Download every invoice shown as PDFs in one ZIP'}
@@ -413,15 +542,21 @@ export default function B2BInvoiceWorklistPage() {
                             : <><Download size={15} /> Export PDFs (ZIP){selectedIds.size > 0 ? ` · ${selectedIds.size}` : ''}</>}
                     </button>
                 )}
-                {(showCaFilters || hasActiveBillFilters(billFilters)) && (
+                {(showCaFilters || advancedActive) && (
                     <div style={{ flexBasis: '100%', borderTop: '1px solid var(--surface-border)', paddingTop: '0.85rem' }}>
                         <BillExportFilters value={billFilters} onChange={setBillFilters} partyOptions={partyOptions} partyNoun="Shop owner" gstCounts={gstCounts}
-                            payment={payFilter} onPaymentChange={setPayFilter} paymentCounts={paymentCounts} />
-                        {(hasActiveBillFilters(billFilters) || payFilter !== 'all') && (
+                            payment={payFilter} onPaymentChange={setPayFilter} paymentCounts={paymentCounts}>
+                            <FilterLabel inline><RotateCcw size={13} /> Returns</FilterLabel>
+                            <Seg
+                                options={(['all', 'none', 'partial', 'full'] as const).map(v => [v, v === 'all' ? RETURN_FILTER_LABEL[v] : `${RETURN_FILTER_LABEL[v]} (${paymentCounts.returns[v]})`] as [ReturnFilter, string])}
+                                value={returnFilter} onPick={setReturnFilter} />
+                        </BillExportFilters>
+                        {(advancedActive || payFilter !== 'all') && (
                             <div style={{ marginTop: '0.75rem', display: 'flex', gap: '1.25rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                 <span><strong style={{ color: 'var(--text-primary)' }}>{filtered.length}</strong> invoice{filtered.length !== 1 ? 's' : ''} · {periodLabel(billFilters)}</span>
                                 <span>Invoice taxable <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.taxable.toLocaleString('en-IN')}</strong></span>
                                 <span>Invoice GST <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.tax.toLocaleString('en-IN')}</strong></span>
+                                {filteredTotals.returned > 0 && <span>Returns <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.returned.toLocaleString('en-IN')}</strong></span>}
                                 <span>Net sales <strong style={{ color: 'var(--text-primary)' }}>₹{filteredTotals.total.toLocaleString('en-IN')}</strong></span>
                             </div>
                         )}
@@ -481,7 +616,10 @@ export default function B2BInvoiceWorklistPage() {
                 <div className="glass-panel" style={{ textAlign: 'center', padding: '4rem 2rem', color: 'var(--text-secondary)' }}>
                     <FileText size={48} color="var(--surface-border)" style={{ margin: '0 auto 1rem', display: 'block' }} />
                     <h3>No B2B invoices found</h3>
-                    <p>{search || payFilter !== 'all' || hasActiveBillFilters(billFilters) ? 'Try clearing the filters.' : 'Create a B2B GST invoice to see it here.'}</p>
+                    <p>{anyFilterActive ? 'Try clearing the filters.' : 'Create a B2B GST invoice to see it here.'}</p>
+                    {anyFilterActive && invoices.length > 0 && (
+                        <button type="button" className="btn btn-secondary" onClick={clearAllFilters} style={{ marginTop: '0.5rem' }}>Clear all filters</button>
+                    )}
                 </div>
             ) : (
                 <div className="glass-panel" style={{ overflowX: 'auto' }}>
@@ -510,7 +648,8 @@ export default function B2BInvoiceWorklistPage() {
                         </thead>
                         <tbody>
                             {filtered.map(o => {
-                                const out = outstandingOf(o);
+                                const f = fig(o);
+                                const out = f.outstanding;
                                 const sel = selectedIds.has(o.id);
                                 const restBg = sel ? 'rgba(99,179,237,0.10)' : 'transparent';
                                 return (
@@ -526,7 +665,15 @@ export default function B2BInvoiceWorklistPage() {
                                             </td>
                                         )}
                                         <td style={{ padding: '0.85rem 1rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }} title={enteredStr(o)}>{dateStr(o)}</td>
-                                        <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: 'var(--primary-light)' }}>{o.orderNumber || o.id.slice(-8).toUpperCase()}</td>
+                                        <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: 'var(--primary-light)' }}>
+                                            {o.orderNumber || o.id.slice(-8).toUpperCase()}
+                                            {f.returnState !== 'none' && (
+                                                <span title={`Returned ₹${f.returned.toLocaleString('en-IN')}${f.creditNotes ? ` · ${f.creditNotes} credit note${f.creditNotes === 1 ? '' : 's'}` : ''}`}
+                                                    style={{ display: 'block', width: 'fit-content', marginTop: '0.25rem', fontSize: '0.68rem', padding: '1px 8px', borderRadius: '99px', background: 'rgba(245,158,11,0.15)', color: '#f59e0b', fontWeight: 700 }}>
+                                                    {RETURN_STATE_LABEL[f.returnState]}{f.creditNotes > 1 ? ` · ${f.creditNotes}` : ''}
+                                                </span>
+                                            )}
+                                        </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
                                             {o.retailerId ? (
                                                 <button
@@ -553,8 +700,23 @@ export default function B2BInvoiceWorklistPage() {
                                                 );
                                             })()}
                                         </td>
-                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: 'var(--text-primary)' }}>₹{salesAmountAfterReturns(o).toLocaleString('en-IN')}</td>
-                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', color: '#10b981' }}>₹{Math.min(salesAmountAfterReturns(o), paidOf(o)).toLocaleString('en-IN')}</td>
+                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                            {inr(f.net)}
+                                            {f.returnState !== 'none' && (
+                                                <small title="Invoice amount − returned (credit notes)" style={{ display: 'block', fontWeight: 500, color: 'var(--text-secondary)' }}>
+                                                    {inr(f.billed)} − {inr(f.returned)}
+                                                </small>
+                                            )}
+                                        </td>
+                                        <td style={{ padding: '0.85rem 1rem', textAlign: 'right', color: '#10b981' }}>
+                                            {inr(f.applied)}
+                                            {f.excessPaid > 0 && (
+                                                <small title="Paid beyond this invoice's net value after returns. It stays a credit on the retailer's account; it is not a refund."
+                                                    style={{ display: 'block', color: '#38bdf8', fontWeight: 600 }}>
+                                                    +{inr(f.excessPaid)} credit
+                                                </small>
+                                            )}
+                                        </td>
                                         <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                                             <span style={{ fontWeight: 700, color: out > 0 ? '#ef4444' : 'var(--text-tertiary)' }}>₹{out.toLocaleString('en-IN')}</span>
                                             {isOverdue(o) && (
@@ -563,7 +725,7 @@ export default function B2BInvoiceWorklistPage() {
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
                                             <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.6rem', borderRadius: '8px', background: out <= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.08)', color: out <= 0 ? '#10b981' : '#ef4444', border: `1px solid ${out <= 0 ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.25)'}` }}>
-                                                {salesAmountAfterReturns(o) === 0 && amountOf(o) > 0 ? 'Returned' : out <= 0 ? 'Paid' : paidOf(o) > 0 ? 'Partial' : 'Pending'}
+                                                {f.payment}
                                             </span>
                                         </td>
                                         <td style={{ padding: '0.85rem 1rem' }}>
@@ -585,16 +747,7 @@ export default function B2BInvoiceWorklistPage() {
                                                         {isOrderLocked(o) ? <><Lock size={13} /> View</> : <><FileText size={13} /> Edit</>}
                                                     </button>
                                                 )}
-                                                {canCreditNote && o.invoiceType === 'B2B_GST' && !o.deleted && o.status !== 'cancelled' && !!o.retailerId && (
-                                                    <>
-                                                        <button type="button" className="docm-row-btn" data-tone="amber" onClick={() => setReturnInvoiceId(o.id)} title={t('creditNote.return_title')}>
-                                                            <RotateCcw size={13} /> {t('creditNote.return_button')}
-                                                        </button>
-                                                        <button type="button" className="docm-row-btn" onClick={() => setCreditNoteInvoiceId(o.id)} title={t('creditNote.button_title')}>
-                                                            <FileMinus size={13} /> {t('creditNote.button')}
-                                                        </button>
-                                                    </>
-                                                )}
+                                                {/* Return and Credit Note are raised from POS Billing → Order History. */}
                                             </div>
                                         </td>
                                     </tr>
@@ -626,8 +779,6 @@ export default function B2BInvoiceWorklistPage() {
                     </div>
                 </div>
             )}
-            {returnInvoiceId && <B2BReturnModal invoiceId={returnInvoiceId} onClose={() => setReturnInvoiceId(null)} />}
-            {creditNoteInvoiceId && <B2BCreditNoteModal invoiceId={creditNoteInvoiceId} onClose={() => setCreditNoteInvoiceId(null)} />}
         </div>
     );
 }

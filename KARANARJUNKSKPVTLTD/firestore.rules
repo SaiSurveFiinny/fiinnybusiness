@@ -559,6 +559,12 @@ service cloud.firestore {
     // Debit notes to suppliers (purchase returns / value-only debits) — same access as supplier bills.
     match /supplierDebitNotes/{sdnId}       { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
     match /supplierPaymentReminders/{sprId} { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
+    match /paymentReminders/{remId} {
+      allow read:   if request.auth != null && isMasterTenant() && (isAdminOrAnalyst() || isSales());
+      allow create: if request.auth != null && isMasterTenant() && (isAdminOrAnalyst() || isSales())
+        && request.resource.data.initiatedByUid == request.auth.uid;
+      allow update, delete: if false;
+    }
     match /supplierComments/{scId}          { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
     match /supplierTasks/{stId}             { allow read, write: if request.auth != null && isMasterTenant() && isAdminOrAnalyst(); }
 
@@ -969,6 +975,18 @@ service cloud.firestore {
       match /supplierPaymentReminders/{sprId} {
         allow read, write: if request.auth != null &&
           isTenantMember(tenantId) && isAdminOrAnalyst();
+      }
+
+      // B2B payment reminder history — append-only audit trail of WA reminders.
+      // Admin, analyst, and sales users may read and create; no updates or deletes
+      // so the history remains tamper-proof once written.
+      match /paymentReminders/{remId} {
+        allow read:   if request.auth != null && isTenantMember(tenantId) &&
+          (isAdminOrAnalyst() || isSales());
+        allow create: if request.auth != null && isTenantMember(tenantId) &&
+          (isAdminOrAnalyst() || isSales())
+          && request.resource.data.initiatedByUid == request.auth.uid;
+        allow update, delete: if false;
       }
       match /supplierComments/{scId} {
         allow read, write: if request.auth != null &&

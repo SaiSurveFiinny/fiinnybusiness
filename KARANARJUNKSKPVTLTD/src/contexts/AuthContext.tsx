@@ -223,7 +223,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // admin (tenantSubscriptions/{id} → plans/{planId}), so the Super Admin sees the
     // business scoped precisely to its subscription. Fail-closed to RESTRICTED.
     const [impersonatedEntitlements, setImpersonatedEntitlements] = useState<PlanEntitlements>(RESTRICTED_ENTITLEMENTS);
-    const [impersonatedSubscriptionLoading, setImpersonatedSubscriptionLoading] = useState(false);
+    // Start loading=true when a tenant is already saved in sessionStorage (page refresh
+    // while impersonating). Without this, there is a one-render window after auth
+    // resolves where loading=false AND subscriptionLoading=false AND
+    // planEntitlements=RESTRICTED_ENTITLEMENTS simultaneously, causing ProtectedRoute to
+    // redirect to /settings before the impersonated subscription has been fetched.
+    const [impersonatedSubscriptionLoading, setImpersonatedSubscriptionLoading] = useState(
+        () => !!sessionStorage.getItem(VIEW_TENANT_KEY),
+    );
 
     useEffect(() => {
         let unsubscribeModules: (() => void) | null = null;
@@ -468,6 +475,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sessionStorage.setItem(VIEW_TENANT_KEY, viewTenantId);
         if (businessName) sessionStorage.setItem(VIEW_TENANT_NAME_KEY, businessName);
         else sessionStorage.removeItem(VIEW_TENANT_NAME_KEY);
+        // Reset entitlements and mark subscription as loading BEFORE the navigation
+        // occurs so that every setter here is batched into the same React render as
+        // the navigate() call that follows in the caller. Without this, ProtectedRoute
+        // sees subscriptionLoading=false + RESTRICTED_ENTITLEMENTS on the first render
+        // and prematurely redirects to /settings instead of waiting for the subscription.
+        setImpersonatedEntitlements(RESTRICTED_ENTITLEMENTS);
+        setImpersonatedSubscriptionLoading(true);
         setImpersonatedTenantId(viewTenantId);
         setImpersonatedTenantData(businessName ? { businessName } : null);
     };

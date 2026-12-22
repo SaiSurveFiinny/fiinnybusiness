@@ -99,7 +99,7 @@ export default function B2CDashboardPage() {
                     <h1 className="primary-gradient-text" style={{ fontSize: '2rem' }}>B2C Dashboard</h1>
                     <p style={{ color: 'var(--text-secondary)' }}>Counter sales after returns · grouped by original bill date.</p>
                 </div>
-                <Link to="/pos" className="btn btn-primary animate-pulse" style={{ textDecoration: 'none' }}>
+                <Link to="/pos#billing" className="btn btn-primary animate-pulse" style={{ textDecoration: 'none' }}>
                     <ShoppingCart size={20} /> New POS Bill
                 </Link>
             </div>

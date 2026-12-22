@@ -138,7 +138,7 @@ export default function ManageRetailersPage() {
         if (resetPwd !== resetPwdConfirm) { setResetPwdError(t('admin.password_mismatch')); return; }
         setResetPwdLoading(true);
         try {
-            const idToken = await currentUser.getIdToken();
+            const idToken = await currentUser.getIdToken(true);
             const endpoint = import.meta.env.VITE_USE_EMULATOR === 'true'
                 ? functionUrl('resetTenantUserPassword')
                 : '/api/users/reset-password';

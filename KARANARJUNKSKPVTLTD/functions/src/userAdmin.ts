@@ -7,11 +7,13 @@ import type { Request, Response } from 'express';
  * resetTenantUserPassword — Business Admin password reset, tenant-scoped.
  *
  * Exposed as an `onRequest` HTTP function invoked through a Firebase Hosting
- * rewrite (`/api/users/reset-password`), NOT as a public callable. Hosting
- * invokes same-project functions via its own service identity, so the function
- * never needs an `allUsers` invoker binding — this is required because the org
- * policy (Domain Restricted Sharing) forbids `allUsers`. This mirrors the
- * payments.ts endpoints.
+ * rewrite (`/api/users/reset-password`). The browser never calls
+ * cloudfunctions.net directly — requests go to the Firebase Hosting CDN, which
+ * forwards them server-to-server using Firebase Hosting's own service account.
+ * That SA already has the Cloud Functions Invoker role at the platform level,
+ * so the org-level Domain Restricted Sharing policy (which blocks `allUsers`
+ * invoker bindings) is irrelevant. This is the only browser-safe pattern for
+ * Cloud Functions under Domain Restricted Sharing.
  *
  * Security model (all enforced server-side; nothing from the client is trusted):
  *  1. Caller must present a valid Firebase ID token (Authorization: Bearer …).
@@ -30,6 +32,7 @@ const ALLOWED_ORIGINS = [
   'https://finny-erp-uat.web.app',
   'https://karanarjun-pvt-ltd.web.app',
   'https://fiinny.com',
+  'https://karanarjunerp.com',
 ];
 
 const cors = corsLib({ origin: ALLOWED_ORIGINS, methods: ['POST', 'OPTIONS'] });
@@ -92,22 +95,12 @@ export const resetTenantUserPassword = functions
         const target = targetSnap.data();
         if (!target) throw new HttpError(404, 'Target user not found');
         if (target.tenantId !== callerTenantId) {
-          // Do not leak whether the user exists in another tenant.
           throw new HttpError(403, 'You can only reset passwords for users in your own business');
         }
 
         // ── Resolve the canonical Firebase Auth account for this user ───────────
-        // The users/{doc} id is normally the Auth UID (staff are created via
-        // setDoc(doc(db,'users', credential.user.uid))), but we deliberately do
-        // NOT trust that. If a record's id ever diverges from the real Auth UID,
-        // updating by the doc id would silently target the wrong account — or a
-        // non-existent one — while still returning success, which is exactly the
-        // "HTTP 200 but the old password still works" failure this endpoint had.
-        // We resolve the account by the doc's email (the reliable bridge to Auth)
-        // and update THAT uid, so the change always lands on the account the user
-        // actually signs in with — in the same Firebase project this function runs
-        // in (admin.initializeApp() binds to the function's own project, which is
-        // the application's project).
+        // We resolve by email (not doc id) so the change always lands on the
+        // account the user actually signs in with, even if doc id ever diverged.
         const targetEmail = typeof target.email === 'string' ? target.email.trim() : '';
         if (!targetEmail) {
           throw new HttpError(422, 'Target user has no email on record; cannot reset password');
@@ -120,9 +113,8 @@ export const resetTenantUserPassword = functions
           throw new HttpError(404, 'No Firebase Auth account exists for this user');
         }
 
-        // Defense-in-depth: if the resolved Auth UID differs from the doc id, the
-        // resolved account must still belong to the caller's tenant per its own
-        // Firestore record (guards against an email reassigned to another tenant).
+        // Defense-in-depth: if the resolved Auth UID differs from the doc id,
+        // the resolved account must still belong to the caller's tenant.
         if (authUser.uid !== targetUid) {
           const resolvedSnap = await db.doc(`users/${authUser.uid}`).get();
           const resolved = resolvedSnap.data();
@@ -132,7 +124,6 @@ export const resetTenantUserPassword = functions
         }
 
         // ── Apply the new password via the Admin SDK. Never stored/logged. ─────
-        // Success is returned ONLY after updateUser resolves; any failure throws.
         try {
           await admin.auth().updateUser(authUser.uid, { password: newPassword });
         } catch (err: any) {

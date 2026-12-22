@@ -15,6 +15,7 @@ import ModuleGate from './components/ModuleGate';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import type { AppScreen } from './contexts/AuthContext';
 import { navFeatureGroupForPath, isFeatureGroupAllowed } from './utils/subscriptionCatalog';
+import { AI_ADVISOR_ENABLED } from './config/featureFlags';
 import { SchemaProvider } from './contexts/SchemaContext';
 import { ToastProvider } from './contexts/ToastContext';
 import ToastContainer from './components/ToastContainer';
@@ -321,8 +322,16 @@ function Layout({ children, currentTheme, toggleTheme }: { children: React.React
   // those two screenKeys would let this list go away.
   const BASIC_PLAN_HIDDEN_PATHS = ['/ai-advisor', '/quotations', '/delivery-challans', '/warehouses', '/manage-transport'];
 
+  // TEMPORARILY HIDDEN (2026-12-19): routes and pages preserved; remove paths from
+  // this list to restore a module in the nav without any other changes.
+  const TEMP_HIDDEN_NAV_PATHS = ['/barcode', '/modules', '/payment-links', '/ai-advisor', '/returns'];
+
   const navItems = mainNavItems.filter(item => {
+    if (!AI_ADVISOR_ENABLED && item.path === '/ai-advisor') return false; // see config/featureFlags.ts
+    // Sales users get their own workspace nav (salesWorkspace / salesField), so the
+    // main-nav filter below already excludes them via the owner/shopkeeper check.
     if (!isOwner && !isShopkeeper) return false;
+    if (TEMP_HIDDEN_NAV_PATHS.includes(item.path)) return false;
     if (isShopkeeper && BASIC_PLAN_HIDDEN_PATHS.includes(item.path)) return false;
     // The Sales Team page is for the business's admins/analysts only.
     if (item.path === '/sales-team' && !isSalesManager) return false;

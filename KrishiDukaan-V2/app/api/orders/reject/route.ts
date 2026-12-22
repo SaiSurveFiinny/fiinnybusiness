@@ -45,21 +45,31 @@ async function authenticate(req: NextRequest): Promise<AuthResult> {
   const db = getAdminDb();
   let isAdmin = false;
   let phone: string | null = null;
-  try {
-    const [byUid, idx] = await Promise.all([
-      db.collection("users").doc(uid).get(),
-      db.collection("uidIndex").doc(uid).get(),
-    ]);
-    isAdmin = byUid.exists && byUid.data()?.role === "admin";
-    phone = idx.exists ? String(idx.data()?.phone ?? "") || null : null;
-    if (!isAdmin && phone) {
-      const byPhone = await db.collection("users").doc(phone).get();
-      isAdmin = byPhone.exists && byPhone.data()?.role === "admin";
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const [byUid, idx] = await Promise.all([
+        db.collection("users").doc(uid).get(),
+        db.collection("uidIndex").doc(uid).get(),
+      ]);
+      isAdmin = byUid.exists && byUid.data()?.role === "admin";
+      phone = idx.exists ? String(idx.data()?.phone ?? "") || null : null;
+      if (!isAdmin && phone) {
+        const byPhone = await db.collection("users").doc(phone).get();
+        isAdmin = byPhone.exists && byPhone.data()?.role === "admin";
+      }
+      lastErr = null;
+      break;
+    } catch (e) {
+      lastErr = e;
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
     }
-  } catch (e) {
+  }
+  if (lastErr) {
+    console.error("[orders/reject] authenticate Firestore read failed:", lastErr);
     return {
       ok: false,
-      response: NextResponse.json({ error: "Could not verify identity. Try again." }, { status: 503 }),
+      response: NextResponse.json({ error: "Could not verify identity. Try again." }, { status: 500 }),
     };
   }
   return { ok: true, uid, isAdmin };

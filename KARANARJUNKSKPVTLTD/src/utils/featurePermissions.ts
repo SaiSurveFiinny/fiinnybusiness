@@ -277,6 +277,14 @@ export const PERMISSION_MODULES: PermissionModule[] = [
                 ],
             },
             {
+                id: 'inventory.barcode',
+                label: 'Barcode Labels',
+                actions: [
+                    { id: 'inventory.barcode.view',  label: 'View' },
+                    { id: 'inventory.barcode.print', label: 'Print Labels' },
+                ],
+            },
+            {
                 id: 'inventory.transfer',
                 label: 'Transport',
                 actions: [
