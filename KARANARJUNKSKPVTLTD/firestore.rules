@@ -622,6 +622,8 @@ service cloud.firestore {
       match /versions/{versionId} {
         allow read:   if request.auth != null && isMasterTenant() &&
           (isAdminOrAnalyst() || isShopkeeper() || isSales());
+        // The retailer portal prints its own bills in the design they were saved with.
+        allow get: if request.auth != null && isMasterTenant() && hasRole('retailer');
         allow create: if request.auth != null && isMasterTenant() && isAdminOrAnalyst();
         allow update, delete: if false;
       }
@@ -1066,6 +1068,8 @@ service cloud.firestore {
         match /versions/{versionId} {
           allow read: if request.auth != null && isTenantMember(tenantId) &&
             (isAdminOrAnalyst() || isShopkeeper() || isSales());
+          // The retailer portal prints its own bills in the design they were saved with.
+          allow get: if request.auth != null && isTenantMember(tenantId) && hasRole('retailer');
           allow create: if request.auth != null && isTenantMember(tenantId) && isAdminOrAnalyst();
           allow update, delete: if false;
         }
