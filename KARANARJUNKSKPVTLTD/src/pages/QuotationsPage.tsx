@@ -4,6 +4,7 @@ import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
 import { fmtINR } from '../utils/gstCalculator';
+import { whatsappNumber } from '../utils/paymentReminder';
 import { FileText, Plus, CheckCircle2, Clock, XCircle, Send, ArrowRight, Trash2, Loader2 } from 'lucide-react';
 
 
@@ -122,8 +123,9 @@ export default function QuotationsPage() {
 
   const sendWhatsApp = (q: Quotation) => {
     const msg = encodeURIComponent(`Dear ${q.buyerName},\n\nPlease find your quotation ${q.quoteNumber} for ₹${fmtINR(q.totalAmount)}.\nValid until: ${q.validUntil}\n\nItems:\n${q.lines.map(l=>`• ${l.description} × ${l.quantity} @ ₹${l.rate} = ₹${fmtINR(l.amount)}`).join('\n')}\n\nTotal: ₹${fmtINR(q.totalAmount)}\n\nPlease confirm acceptance. Thank you!`);
-    const num = q.buyerContact.replace(/\D/g,'');
-    window.open(`https://wa.me/91${num}?text=${msg}`, '_blank');
+    const num = whatsappNumber(q.buyerContact);
+    if (!num) { alert('No valid contact number for this customer.'); return; }
+    window.open(`https://wa.me/${num}?text=${msg}`, '_blank');
   };
 
   const card = { background:'var(--surface-raised)', border:'1px solid var(--surface-border)', borderRadius:'14px', padding:'1.5rem' };

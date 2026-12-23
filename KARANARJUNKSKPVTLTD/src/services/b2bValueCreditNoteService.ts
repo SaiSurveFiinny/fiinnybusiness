@@ -11,6 +11,7 @@
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
+import { erpDateKey } from '../utils/dateRanges';
 import { b2bInvoiceBalance, paymentStatusAfterReturn, type B2BInvoiceBalance } from '../utils/b2bSalesReturn';
 import {
     VALUE_CREDIT_NOTE_KIND, computeValueCredit, valueCreditBlocker,
@@ -85,7 +86,7 @@ export async function submitB2BValueCreditNote(input: SubmitValueCreditInput): P
 
         const seq = (counterSnap.exists() ? num(counterSnap.data().lastReturnNumber) : 0) + 1;
         const returnNumber = formatB2BReturnNumber(seq);
-        const returnDate = new Date().toISOString().split('T')[0];
+        const returnDate = erpDateKey(); // India day: the UTC day is yesterday until 05:30
 
         // ---- WRITES ----
         // 1) The credit note: same shape as a B2B Sales Return credit note, so

@@ -42,6 +42,7 @@ import B2BInvoiceWorklistPage from './B2BInvoiceWorklistPage';
 import { billBalance } from '../utils/customerLedger';
 import { salesReportDate } from '../utils/salesReport';
 import { isLiveSalesOrder, salesOrderTotal } from '../utils/retailerFinancials';
+import { whatsappNumber } from '../utils/paymentReminder';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1573,9 +1574,9 @@ function ReminderModal({ entries, onClose }: { entries: ReminderEntry[]; onClose
                                 >
                                     <Copy size={12} /> Copy
                                 </button>
-                                {e.number && (
+                                {whatsappNumber(e.number) && (
                                     <a
-                                        href={`https://wa.me/91${e.number.replace(/\D/g, '')}?text=${encodeURIComponent(generateText(e))}`}
+                                        href={`https://wa.me/${whatsappNumber(e.number)}?text=${encodeURIComponent(generateText(e))}`}
                                         target="_blank"
                                         rel="noreferrer"
                                         style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.75rem', borderRadius: '6px', border: '1px solid #25d36644', background: 'rgba(37,211,102,0.08)', color: '#25d366', fontSize: '0.78rem', textDecoration: 'none', fontWeight: 600 }}

@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:krishidukan_erp/app/navigation.dart';
 import 'package:krishidukan_erp/core/access.dart';
@@ -83,6 +84,34 @@ void main() {
       const a = PathPoint(19.9975, 73.7898, 0);
       const b = PathPoint(19.9976, 73.7898, 1);
       expect(pathDistanceKm([a, b, a]), 0);
+    });
+    test('counts each leg once even when the phone clock is slow', () {
+      final start = DateTime.utc(2026, 12, 22, 4);
+      const lats = [19.9, 19.8, 19.7];
+      Timestamp at(int i) =>
+          Timestamp.fromDate(start.add(Duration(minutes: 30 * i)));
+      final session = DaySession.fromDoc('s', {
+        'status': 'open',
+        'startedAt': at(0),
+        'startLocation': {'lat': 20.0, 'lng': 73.7},
+        'trackPoints': [
+          for (var i = 0; i < 3; i++)
+            {
+              'lat': lats[i],
+              'lng': 73.7,
+              'at': at(i).millisecondsSinceEpoch - 3600000
+            },
+        ],
+      });
+      final visits = [
+        for (var i = 0; i < 3; i++)
+          SalesVisit.fromDoc('v$i', {
+            'sessionId': 's',
+            'location': {'lat': lats[i], 'lng': 73.7},
+            'visitedAt': at(i),
+          }),
+      ];
+      expect(session.path(visits).map((p) => p.lat), [20.0, ...lats]);
     });
     test('Maps link only with points', () {
       expect(mapsRouteUri([]), isNull);

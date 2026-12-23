@@ -64,15 +64,17 @@ export async function syncSupplierTotals(db: Firestore, tenantId: string, suppli
 }
 
 /**
- * Total of the supplier's debit notes. Read on its own and never fatal: where
- * the debit notes cannot be read (a role or ruleset without access), the
- * ledger totals are still refreshed, exactly as they were before debit notes.
+ * Total of the supplier's debit notes. Where the role or ruleset has no access
+ * to them, the ledger totals are still refreshed, exactly as they were before
+ * debit notes. Any other failure (e.g. a dropped connection) is thrown: counting
+ * it as zero would save an overstated outstanding balance.
  */
 export async function supplierDebitNoteTotal(db: Firestore, tenantId: string, supplierId: string): Promise<number> {
     try {
         const snap = await getDocs(query(getTenantCollection(db, tenantId, 'supplierDebitNotes'), where('supplierId', '==', supplierId)));
         return snap.docs.reduce((s, d) => s + dnAmount(d.data()), 0);
     } catch (err) {
+        if ((err as { code?: string })?.code !== 'permission-denied') throw err;
         console.warn('Supplier debit notes not readable; outstanding left without them:', err);
         return 0;
     }

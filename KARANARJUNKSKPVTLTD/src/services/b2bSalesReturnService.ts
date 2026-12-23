@@ -6,6 +6,7 @@
 import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
+import { erpDateKey } from '../utils/dateRanges';
 import { prepareStockReturn, recordStockMovements } from '../utils/stockDeduction';
 import {
     b2bInvoiceBalance, b2bLineName, b2bReturnBlocker, computeB2BReturn, paymentStatusAfterReturn,
@@ -111,7 +112,7 @@ export async function submitB2BSalesReturn(input: SubmitB2BReturnInput): Promise
 
         const seq = (counterSnap.exists() ? num(counterSnap.data().lastReturnNumber) : 0) + 1;
         const returnNumber = formatB2BReturnNumber(seq);
-        const returnDate = new Date().toISOString().split('T')[0];
+        const returnDate = erpDateKey(); // India day: the UTC day is yesterday until 05:30
 
         // ---- WRITES ----
         // 1) The credit note: a separate, traceable record of the return.
@@ -222,7 +223,7 @@ export async function submitB2BSalesReturn(input: SubmitB2BReturnInput): Promise
             sourceType: 'B2B Sales Return',
             sourceId: done.returnId,
             sourceNumber: done.returnNumber,
-            date: new Date().toISOString().slice(0, 10),
+            date: erpDateKey(),
         }).catch(console.error);
     }
     return done;

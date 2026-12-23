@@ -147,6 +147,7 @@
     "credit_limit_soft_help": "Soft Limit: a warning is shown, but the invoice can still be saved."
   },
   "manage_retailers": {
+    "not_found": "Retailer not found.",
     "title": "Manage Retailers",
     "add_retailer": "Add New Retailer",
     "manage_retailers_desc": "View, edit and manage your partner retailer database.",
@@ -170,6 +171,7 @@
     "delete_retailer": "Delete Retailer"
   },
   "worklist": {
+    "delete_confirm": "Delete this item? This cannot be undone.",
     "title": "Worklist",
     "description": "Track interactions and manage follow-ups",
     "worklist_title": "Partner Worklist",
@@ -195,6 +197,7 @@
     "no_retailers_found_desc": "Try adjusting your search or filters to find what you're looking for."
   },
   "worklist_details": {
+    "delete_confirm": "Delete this item? This cannot be undone.",
     "back_to_worklist": "Back to Worklist",
     "credit_limit": "Credit Limit",
     "credit_limit_not_set": "Not set",
@@ -1210,6 +1213,9 @@
       "start": "Start day",
       "end": "End day",
       "started": "Day started. Location recorded.",
+      "forgotten": "Your day on {{date}} was not ended.",
+      "closeForgotten": "Close that day",
+      "forgottenClosed": "{{date}} closed.",
       "startedNoGps": "Day started, but location was not available. Allow location for route tracking.",
       "confirmEnd": "End your working day now?",
       "ended": "Day ended · {{km}} km travelled",

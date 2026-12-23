@@ -134,7 +134,7 @@ double pathDistanceKm(List<PathPoint> pts) {
   return (total * 10).round() / 10;
 }
 
-/// Google Maps directions through the day's points (max 10 waypoints).
+/// Google Maps directions through the day's points (Maps accepts at most 9 waypoints).
 Uri? mapsRouteUri(List<PathPoint> pts) {
   if (pts.isEmpty) return null;
   String f(PathPoint p) =>
@@ -144,9 +144,9 @@ Uri? mapsRouteUri(List<PathPoint> pts) {
         'www.google.com', '/maps/search/', {'api': '1', 'query': f(pts.first)});
   }
   final middle = pts.sublist(1, pts.length - 1);
-  final step = math.max(1, (middle.length / 10).ceil());
+  final step = math.max(1, (middle.length / 9).ceil());
   final waypoints =
-      [for (var i = 0; i < middle.length; i += step) middle[i]].take(10);
+      [for (var i = 0; i < middle.length; i += step) middle[i]].take(9);
   return Uri.https('www.google.com', '/maps/dir/', {
     'api': '1',
     'origin': f(pts.first),
@@ -195,25 +195,32 @@ class DaySession {
   final double? distanceKm;
   final int visitCount;
 
-  /// Start, tracked points, visits and end, in time order (sessionPath on web).
+  /// Start, tracked points and visits, then end (sessionPath on web).
+  ///
+  /// logVisit stores a visit's fix twice: on the visit (server clock) and as a
+  /// route point (phone clock). Only the route point is used, so a wrong phone
+  /// clock cannot make the same leg count twice. Start and end stay outermost.
   List<PathPoint> path(List<SalesVisit> visits, {GeoFix? endFix}) {
-    final pts = <PathPoint>[
+    final tracked = {for (final p in trackPoints) (p.lat, p.lng)};
+    final route = <PathPoint>[
+      ...trackPoints,
+      for (final v in visits)
+        if (v.location != null &&
+            v.sessionId == id &&
+            !tracked.contains((v.location!.lat, v.location!.lng)))
+          PathPoint(v.location!.lat, v.location!.lng,
+              v.visitedAt?.millisecondsSinceEpoch ?? 0),
+    ]..sort((a, b) => a.at.compareTo(b.at));
+    final end = endFix ?? endLocation;
+    return [
       if (startLocation != null)
         PathPoint(startLocation!.lat, startLocation!.lng,
             startedAt?.millisecondsSinceEpoch ?? 0),
-      ...trackPoints,
-      for (final v in visits)
-        if (v.location != null && v.sessionId == id)
-          PathPoint(v.location!.lat, v.location!.lng,
-              v.visitedAt?.millisecondsSinceEpoch ?? 0),
+      ...route,
+      if (end != null)
+        PathPoint(
+            end.lat, end.lng, endedAt?.millisecondsSinceEpoch ?? 1 << 52),
     ];
-    final end = endFix ?? endLocation;
-    if (end != null) {
-      pts.add(PathPoint(
-          end.lat, end.lng, endedAt?.millisecondsSinceEpoch ?? 1 << 52));
-    }
-    pts.sort((a, b) => a.at.compareTo(b.at));
-    return pts;
   }
 }
 

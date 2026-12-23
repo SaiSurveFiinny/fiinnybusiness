@@ -210,6 +210,40 @@ describe('tenant-scoped data and portal links', () => {
         await assertSucceeds(getDoc(doc(as('alicePortal'), 'tenants', 'tenant_alice', 'retailers', 'ra1')));
     });
 
+    it('a portal user opens a published invoice design of their own business, but cannot list or change it', async () => {
+        await env.withSecurityRulesDisabled(async (ctx) => {
+            const db = ctx.firestore();
+            for (const path of ['invoiceDesigns/b2b_a4/versions/1', 'tenants/tenant_alice/invoiceDesigns/b2b_a4/versions/1',
+                'tenants/tenant_bob/invoiceDesigns/b2b_a4/versions/1']) await setDoc(doc(db, path), { version: 1 });
+        });
+        const version = (uid: string, root: string) => doc(as(uid), `${root}invoiceDesigns/b2b_a4/versions/1`);
+        await assertSucceeds(getDoc(version('masterPortal', '')));
+        await assertSucceeds(getDoc(version('alicePortal', 'tenants/tenant_alice/')));
+        await assertFails(getDoc(version('alicePortal', 'tenants/tenant_bob/')));
+        await assertFails(getDoc(version('alicePortal', '')));
+        await assertFails(getDocs(collection(as('alicePortal'), 'tenants/tenant_alice/invoiceDesigns/b2b_a4/versions')));
+        await assertFails(updateDoc(version('alicePortal', 'tenants/tenant_alice/'), { version: 2 }));
+    });
+
+    it('payment reminder history is append-only, signed by its sender and kept inside the business', async () => {
+        for (const [uid, other, root] of [['alice', 'masterAdmin', 'tenants/tenant_alice/'], ['masterAdmin', 'alice', '']]) {
+            const at = (who: string, id: string) => doc(as(who), `${root}paymentReminders/${id}`);
+            await assertSucceeds(setDoc(at(uid, 'n1'), { orderId: 'o', initiatedByUid: uid }));
+            await assertFails(setDoc(at(uid, 'n2'), { orderId: 'o', initiatedByUid: 'someone-else' }));
+            await assertFails(updateDoc(at(uid, 'n1'), { orderId: 'x' }));
+            await assertFails(deleteDoc(at(uid, 'n1')));
+            await assertFails(getDoc(at(other, 'n1')));
+        }
+        await assertFails(setDoc(doc(as('aliceShop'), 'tenants/tenant_alice/paymentReminders/n3'), { initiatedByUid: 'aliceShop' }));
+    });
+
+    it('supplier debit notes are for that business\'s admins only', async () => {
+        const at = (who: string) => doc(as(who), 'tenants/tenant_alice/supplierDebitNotes/dn1');
+        await assertSucceeds(setDoc(at('alice'), { supplierId: 's1', totalAmount: 100 }));
+        await assertSucceeds(getDoc(at('alice')));
+        for (const who of ['aliceShop', 'alicePortal', 'masterAdmin']) await assertFails(getDoc(at(who)));
+    });
+
     it('tenant admins read their own tenant and not others', async () => {
         await assertSucceeds(getDoc(doc(as('alice'), 'tenants', 'tenant_alice', 'retailers', 'ra1')));
         await assertFails(getDoc(doc(as('alice'), 'tenants', 'tenant_bob', 'retailers', 'rb1')));

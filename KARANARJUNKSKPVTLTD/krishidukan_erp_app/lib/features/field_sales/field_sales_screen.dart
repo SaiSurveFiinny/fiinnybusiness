@@ -86,6 +86,9 @@ class _FieldSalesScreenState extends ConsumerState<FieldSalesScreen> {
       ..sort((a, b) => startMs(b).compareTo(startMs(a)));
     final open = todaySessions.where((s) => s.isOpen).firstOrNull;
     final closed = todaySessions.where((s) => !s.isOpen).firstOrNull;
+    final forgotten = (sessions.valueOrNull ?? const <DaySession>[])
+        .where((s) => s.isOpen && s.dateKey.compareTo(today) < 0)
+        .toList();
     final allVisits = visits.valueOrNull ?? const <SalesVisit>[];
     final todayVisits = allVisits.where((v) => v.dateKey == today).toList();
     _syncTracker(open);
@@ -132,6 +135,16 @@ class _FieldSalesScreenState extends ConsumerState<FieldSalesScreen> {
                 _TodayTab(
                   open: open,
                   closed: closed,
+                  forgotten: forgotten,
+                  onCloseForgotten: repo == null || !visits.hasValue
+                      ? null
+                      : (s) => _run(() async {
+                            await repo.closeForgottenDay(s, allVisits);
+                            if (context.mounted) {
+                              showInfo(
+                                  context, '${fmtDateKey(s.dateKey)} closed.');
+                            }
+                          }),
                   todayVisits: todayVisits,
                   activeLeads: (leads.valueOrNull ?? const [])
                       .where((l) => l.isOpen)
@@ -219,6 +232,8 @@ class _TodayTab extends StatelessWidget {
   const _TodayTab({
     required this.open,
     required this.closed,
+    required this.forgotten,
+    required this.onCloseForgotten,
     required this.todayVisits,
     required this.activeLeads,
     required this.busy,
@@ -229,6 +244,8 @@ class _TodayTab extends StatelessWidget {
 
   final DaySession? open;
   final DaySession? closed;
+  final List<DaySession> forgotten;
+  final void Function(DaySession)? onCloseForgotten;
   final List<SalesVisit> todayVisits;
   final int activeLeads;
   final bool busy;
@@ -246,6 +263,23 @@ class _TodayTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 110),
       children: [
+        for (final s in forgotten) ...[
+          AppCard(
+            child: Row(children: [
+              Expanded(
+                child: Text('Your day on ${fmtDateKey(s.dateKey)} was not ended.',
+                    style: AppText.body),
+              ),
+              TextButton(
+                onPressed: busy || onCloseForgotten == null
+                    ? null
+                    : () => onCloseForgotten!(s),
+                child: const Text('Close that day'),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 12),
+        ],
         AppCard(
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

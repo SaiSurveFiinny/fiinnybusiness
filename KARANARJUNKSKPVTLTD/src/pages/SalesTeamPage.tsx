@@ -77,13 +77,13 @@ export default function SalesTeamPage() {
     // records in range who has since left the sales role.
     const shownReps = useMemo(() => {
         const known = new Map(reps.map(r => [r.uid, r.name]));
-        for (const row of [...sessions.rows, ...visits.rows]) {
+        for (const row of [...sessions.rows, ...visits.rows, ...expenses.rows, ...attendance.rows]) {
             if (!known.has(row.salesExecutiveId)) known.set(row.salesExecutiveId, row.salesExecutiveName || row.salesExecutiveId);
         }
         return [...known.entries()].map(([uid, name]) => ({ uid, name }))
             .filter(r => !rep || r.uid === rep)
             .sort((a, b) => a.name.localeCompare(b.name));
-    }, [reps, sessions.rows, visits.rows, rep]);
+    }, [reps, sessions.rows, visits.rows, expenses.rows, attendance.rows, rep]);
 
     const summary = useMemo(() => shownReps.map(r => {
         const s = sessions.rows.filter(x => x.salesExecutiveId === r.uid);
@@ -160,11 +160,11 @@ export default function SalesTeamPage() {
                     <>
                         <label className="fs-field">
                             <span>{t('fieldSales.team.from')}</span>
-                            <input className="fs-input" type="date" max={today} value={customFrom} onChange={e => setCustomFrom(e.target.value)} />
+                            <input className="fs-input" type="date" max={today} value={customFrom} onChange={e => e.target.value && setCustomFrom(e.target.value)} />
                         </label>
                         <label className="fs-field">
                             <span>{t('fieldSales.team.to')}</span>
-                            <input className="fs-input" type="date" max={today} value={customTo} onChange={e => setCustomTo(e.target.value)} />
+                            <input className="fs-input" type="date" max={today} value={customTo} onChange={e => e.target.value && setCustomTo(e.target.value)} />
                         </label>
                     </>
                 )}

@@ -393,6 +393,7 @@ export default function SupplierLedgerDetailPage() {
       // ruleset without access) the ledger still loads, exactly as before them.
       let dnList: SupplierDebitNote[] = [];
       let dnFailed = false;
+      let dnUnknown = false; // read failed (e.g. dropped connection), so the true balance is not known
       try {
         const dnSnap = await getDocs(query(getTenantCollection(db, tenantId, 'supplierDebitNotes'), where('supplierId', '==', id)));
         dnList = dnSnap.docs
@@ -401,12 +402,13 @@ export default function SupplierLedgerDetailPage() {
           .sort((a, b) => sortVal(dnDateVal(b)) - sortVal(dnDateVal(a)) || String(b.noteNumber ?? '').localeCompare(String(a.noteNumber ?? '')));
       } catch (err) {
         dnFailed = true;
+        dnUnknown = (err as { code?: string })?.code !== 'permission-denied';
         console.warn('Supplier debit notes not readable; outstanding shown without them:', err);
       }
       const derivedDebitNotes = dnList.reduce((s, n) => s + dnAmount(n), 0);
       const derivedOutstanding = derivedInvoiced - derivedPaid - derivedDebitNotes;
 
-      if (persist) {
+      if (persist && !dnUnknown) {
         await updateDoc(getTenantDoc(db, tenantId, 'suppliers', id), {
           totalInvoiced: derivedInvoiced,
           totalPaid: derivedPaid,

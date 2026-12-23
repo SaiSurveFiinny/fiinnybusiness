@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { resolveSalesBill } from '../utils/salesReport';
-import { getDocs, addDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { billAgeDays, billAgeText, whatsappNumber } from '../utils/paymentReminder';
+import { getDocs, addDoc, updateDoc, increment, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { getTenantCollection, getTenantDoc } from '../utils/tenantPath';
@@ -80,11 +82,8 @@ const AGING_LABELS: Record<AgingFilter, string> = {
 // ── Pure helpers ──────────────────────────────────────────────────────────────
 
 function getAgingDays(inv: Invoice): number {
-  // Prefer dueDate (overdue days); fall back to invoiceDate (invoice age)
-  const refDate = inv.dueDate || inv.invoiceDate;
-  const d = new Date(refDate);
-  const now = new Date(); now.setHours(0, 0, 0, 0);
-  return Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
+  // Overdue days when there is a due date, otherwise the invoice's age.
+  return billAgeDays(inv) ?? 0;
 }
 
 function matchesAging(inv: Invoice, f: AgingFilter): boolean {
@@ -100,9 +99,7 @@ function matchesAging(inv: Invoice, f: AgingFilter): boolean {
 
 function dueBadge(inv: Invoice): { label: string; color: string } | null {
   if (inv.dueDate) {
-    const due = new Date(inv.dueDate);
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const diff = Math.round((due.getTime() - today.getTime()) / 86400000);
+    const diff = -getAgingDays(inv);
     if (diff < 0)  return { label: `Overdue ${Math.abs(diff)}d`, color: '#ef4444' };
     if (diff === 0) return { label: 'Due Today', color: '#f59e0b' };
     if (diff <= 7)  return { label: `Due in ${diff}d`, color: '#f59e0b' };
@@ -119,10 +116,7 @@ function fmtDate(d: Date | null): string {
 }
 
 function buildInvoiceMsg(inv: Invoice, bizName: string): string {
-  const days = getAgingDays(inv);
-  const ageLabel = inv.dueDate
-    ? (days > 0 ? `Overdue by ${days} day${days !== 1 ? 's' : ''}.` : 'Due today.')
-    : `Invoice age: ${days} day${days !== 1 ? 's' : ''}.`;
+  const ageLabel = billAgeText(inv);
   return encodeURIComponent(
     `Dear ${inv.retailerName},\n\n` +
     `Payment reminder from ${bizName}.\n\n` +
@@ -158,6 +152,7 @@ function buildRetailerMsg(row: RetailerRow, bizName: string): string {
 
 export default function PaymentRemindersPage() {
   const { tenantId, tenantData, userRole, currentUser, userName } = useAuth();
+  const navigate = useNavigate();
   const isViewOnly = userRole === 'sales' || userRole === 'retailer';
   const { allowedRetailerIds, filterLoading } = useSalesFilter();
 
@@ -311,8 +306,8 @@ export default function PaymentRemindersPage() {
   // ── Send reminder actions ─────────────────────────────────────────────────
 
   async function sendReminder(inv: Invoice, forceSkipCooldown = false) {
-    const num = (inv.buyerContact || '').replace(/\D/g, '');
-    if (!num || num.length < 10) { alert('No valid contact number for this customer.'); return; }
+    const num = whatsappNumber(inv.buyerContact);
+    if (!num) { alert('No valid contact number for this customer.'); return; }
 
     if (!forceSkipCooldown) {
       const info = orderReminderInfo(inv.id);
@@ -326,7 +321,7 @@ export default function PaymentRemindersPage() {
 
     setWriting(prev => new Set([...prev, inv.id]));
     try {
-      const win = window.open(`https://wa.me/91${num}?text=${buildInvoiceMsg(inv, bizName)}`, '_blank');
+      const win = window.open(`https://wa.me/${num}?text=${buildInvoiceMsg(inv, bizName)}`, '_blank');
       await writeReminder(inv, win !== null ? 'opened' : 'initiated');
     } finally {
       setWriting(prev => { const s = new Set(prev); s.delete(inv.id); return s; });
@@ -334,8 +329,8 @@ export default function PaymentRemindersPage() {
   }
 
   async function sendRetailerReminder(row: RetailerRow, forceSkipCooldown = false) {
-    const num = (row.buyerContact || '').replace(/\D/g, '');
-    if (!num || num.length < 10) { alert('No valid contact number for this retailer.'); return; }
+    const num = whatsappNumber(row.buyerContact);
+    if (!num) { alert('No valid contact number for this retailer.'); return; }
 
     if (!forceSkipCooldown) {
       const info = retailerReminderInfo(row.retailerId);
@@ -350,7 +345,7 @@ export default function PaymentRemindersPage() {
     const key = `r_${row.retailerId}`;
     setWriting(prev => new Set([...prev, key]));
     try {
-      const win = window.open(`https://wa.me/91${num}?text=${buildRetailerMsg(row, bizName)}`, '_blank');
+      const win = window.open(`https://wa.me/${num}?text=${buildRetailerMsg(row, bizName)}`, '_blank');
       const status: 'initiated' | 'opened' = win !== null ? 'opened' : 'initiated';
       for (const inv of row.invoices) {
         await writeReminder(inv, status);
@@ -362,8 +357,20 @@ export default function PaymentRemindersPage() {
 
   const markPaid = async (inv: Invoice) => {
     if (!tenantId) return;
-    await updateDoc(getTenantDoc(db, tenantId, 'salesOrders', inv.id) as any, { status: 'paid' });
-    fetchInvoices();
+    // A retailer's payment needs a payment entry and updated balances, which the
+    // retailer page records. Marking only the bill would leave it outstanding.
+    if (inv.retailerId) { navigate(`/worklist/${inv.retailerId}`); return; }
+    if (!window.confirm(`Mark Rs. ${fmtINR(inv.netAmount)} as received for ${inv.orderNumber}?`)) return;
+    try {
+      // netAmount is what is still outstanding, so this settles the bill exactly.
+      await updateDoc(getTenantDoc(db, tenantId, 'salesOrders', inv.id), {
+        status: 'paid', paymentStatus: 'Paid', amountPaid: increment(inv.netAmount), updatedAt: serverTimestamp(),
+      });
+      fetchInvoices();
+    } catch (e) {
+      console.error(e);
+      alert('Could not mark this bill as paid. Please try again.');
+    }
   };
 
   // ── Bulk queue ────────────────────────────────────────────────────────────
@@ -378,12 +385,12 @@ export default function PaymentRemindersPage() {
   function bulkOpenWA() {
     const item = bulkQueue[bulkStep];
     if (!item) return;
-    const num = (item.inv.buyerContact || '').replace(/\D/g, '');
-    if (num && num.length >= 10) {
-      const win = window.open(`https://wa.me/91${num}?text=${buildInvoiceMsg(item.inv, bizName)}`, '_blank');
+    const num = whatsappNumber(item.inv.buyerContact);
+    if (num) {
+      const win = window.open(`https://wa.me/${num}?text=${buildInvoiceMsg(item.inv, bizName)}`, '_blank');
       writeReminder(item.inv, win !== null ? 'opened' : 'initiated');
     }
-    setBulkQueue(prev => { const u = [...prev]; u[bulkStep] = { ...u[bulkStep], status: 'done' }; return u; });
+    setBulkQueue(prev => { const u = [...prev]; u[bulkStep] = { ...u[bulkStep], status: num ? 'done' : 'skipped' }; return u; });
     if (bulkStep < bulkQueue.length - 1) setBulkStep(s => s + 1);
   }
 
@@ -679,7 +686,7 @@ export default function PaymentRemindersPage() {
                           <button onClick={() => markPaid(inv)}
                             style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.65rem', background: '#10b981', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, font: 'inherit', fontSize: '0.76rem' }}
                           >
-                            <CheckCircle2 size={12} /> Paid
+                            <CheckCircle2 size={12} /> {inv.retailerId ? 'Record payment' : 'Paid'}
                           </button>
                         </div>
                       </td>

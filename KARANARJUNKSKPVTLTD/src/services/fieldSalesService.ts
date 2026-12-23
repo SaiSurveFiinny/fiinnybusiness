@@ -206,7 +206,10 @@ export function pathDistanceKm(points: { lat: number; lng: number }[]): number {
     return Math.round(total * 10) / 10;
 }
 
-/** A Google Maps directions link through the day's points (max 10 waypoints). */
+/** Google Maps URLs accept at most 9 waypoints between origin and destination. */
+const MAX_WAYPOINTS = 9;
+
+/** A Google Maps directions link through the day's points. */
 export function mapsRouteUrl(points: { lat: number; lng: number }[]): string | null {
     if (points.length === 0) return null;
     const fmt = (p: { lat: number; lng: number }) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`;
@@ -215,22 +218,38 @@ export function mapsRouteUrl(points: { lat: number; lng: number }[]): string | n
     const destination = points[points.length - 1];
     const middle = points.slice(1, -1);
     // Keep evenly spaced waypoints when there are more than Maps accepts.
-    const step = Math.max(1, Math.ceil(middle.length / 10));
-    const waypoints = middle.filter((_, i) => i % step === 0).slice(0, 10);
+    const step = Math.max(1, Math.ceil(middle.length / MAX_WAYPOINTS));
+    const waypoints = middle.filter((_, i) => i % step === 0).slice(0, MAX_WAYPOINTS);
     const params = new URLSearchParams({ api: '1', origin: fmt(origin), destination: fmt(destination), travelmode: 'driving' });
     if (waypoints.length) params.set('waypoints', waypoints.map(fmt).join('|'));
     return `https://www.google.com/maps/dir/?${params.toString()}`;
 }
 
-/** Points of a day in time order: start, tracked points, visits, end. */
+/**
+ * Points of a day in time order: start, tracked points and visits, end.
+ *
+ * logVisit stores a visit's fix twice: on the visit (server clock) and as a
+ * route point (phone clock). Only the route point is used here, because with a
+ * wrong phone clock the two copies would sort apart and the same leg would be
+ * counted again. Start and end stay first and last for the same reason.
+ */
 export function sessionPath(session: DaySession, visits: SalesVisit[]): { lat: number; lng: number; at: number }[] {
-    const pts: { lat: number; lng: number; at: number }[] = [];
+    type Point = { lat: number; lng: number; at: number };
     const ms = (t: Timestamp | null | undefined) => (t ? t.toMillis() : 0);
-    if (session.startLocation) pts.push({ ...session.startLocation, at: ms(session.startedAt) });
-    for (const p of session.trackPoints ?? []) pts.push(p);
-    for (const v of visits) if (v.location && v.sessionId === session.id) pts.push({ ...v.location, at: ms(v.visitedAt) });
-    if (session.endLocation) pts.push({ ...session.endLocation, at: ms(session.endedAt) || Number.MAX_SAFE_INTEGER });
-    return pts.sort((a, b) => a.at - b.at);
+    const spot = (p: { lat: number; lng: number }) => `${p.lat},${p.lng}`;
+    const route: Point[] = [...(session.trackPoints ?? [])];
+    const tracked = new Set(route.map(spot));
+    for (const v of visits) {
+        if (v.location && v.sessionId === session.id && !tracked.has(spot(v.location))) {
+            route.push({ ...v.location, at: ms(v.visitedAt) });
+        }
+    }
+    route.sort((a, b) => a.at - b.at);
+    return [
+        ...(session.startLocation ? [{ ...session.startLocation, at: ms(session.startedAt) }] : []),
+        ...route,
+        ...(session.endLocation ? [{ ...session.endLocation, at: ms(session.endedAt) || Number.MAX_SAFE_INTEGER }] : []),
+    ];
 }
 
 // ── Subscriptions ────────────────────────────────────────────────────────────
@@ -369,6 +388,26 @@ export async function addTrackPoint(db: Firestore, tenantId: string, sessionId: 
     const point: TrackPoint = { lat: fix.lat, lng: fix.lng, at: Date.now() };
     await updateDoc(getTenantDoc(db, tenantId, FS_COLLECTIONS.sessions, sessionId), {
         trackPoints: arrayUnion(point),
+    });
+}
+
+/** Days before `today` the rep never ended, newest first. */
+export function unendedSessions(sessions: DaySession[], today: string): DaySession[] {
+    return sessions.filter(s => s.status === 'open' && s.dateKey < today);
+}
+
+/**
+ * Close an earlier day that was never ended. The real end time and place are
+ * unknown, so both stay empty rather than recording today's.
+ */
+export async function closeForgottenDay(
+    db: Firestore, tenantId: string, session: DaySession, visits: SalesVisit[],
+): Promise<void> {
+    await updateDoc(getTenantDoc(db, tenantId, FS_COLLECTIONS.sessions, session.id), {
+        status: 'closed',
+        endedAt: null,
+        endLocation: null,
+        distanceKm: pathDistanceKm(sessionPath({ ...session, endLocation: null, endedAt: null }, visits)),
     });
 }
 

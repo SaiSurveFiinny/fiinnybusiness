@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-    dateKeysBetween, haversineKm, istDateKey, mapsRouteUrl, monthKeysBetween, pathDistanceKm,
+    dateKeysBetween, haversineKm, istDateKey, mapsRouteUrl, monthKeysBetween, pathDistanceKm, sessionPath,
+    unendedSessions, type DaySession, type SalesVisit,
 } from './fieldSalesService';
 import { buildPlanEntitlement, derivePlanEditorState, isFeatureGroupAllowed, navFeatureGroupForPath } from '../utils/subscriptionCatalog';
 import type { PlanEntitlements } from '../utils/subscriptionPlans';
@@ -61,5 +62,31 @@ describe('route distance', () => {
     it('builds a Maps link only when there are points', () => {
         expect(mapsRouteUrl([])).toBeNull();
         expect(mapsRouteUrl([nashik, pune])).toContain('google.com/maps/dir/');
+    });
+    it('sends Maps no more than the 9 waypoints it accepts', () => {
+        for (const n of [11, 12, 21, 60]) {
+            const url = mapsRouteUrl(Array.from({ length: n }, (_, i) => ({ lat: 19 + i / 100, lng: 73 })))!;
+            expect(new URL(url).searchParams.get('waypoints')!.split('|').length).toBeLessThanOrEqual(9);
+        }
+    });
+    it('counts each leg once even when the phone clock is an hour slow', () => {
+        const at = (ms: number) => ({ toMillis: () => ms }) as never;
+        const HOUR = 3_600_000, T = 1_800_000_000_000;
+        const a = { lat: 19.9, lng: 73.7 }, b = { lat: 19.8, lng: 73.7 }, c = { lat: 19.7, lng: 73.7 };
+        const session = {
+            id: 's', startLocation: { ...nashik, accuracy: 5 }, startedAt: at(T), endLocation: null,
+            trackPoints: [a, b, c].map((p, i) => ({ ...p, at: T + i * HOUR / 2 - HOUR })),
+        } as unknown as DaySession;
+        const visits = [a, b, c].map((p, i) => ({
+            sessionId: 's', location: { ...p, accuracy: 5 }, visitedAt: at(T + i * HOUR / 2),
+        })) as unknown as SalesVisit[];
+        const path = sessionPath(session, visits);
+        expect(path.map(p => p.lat)).toEqual([nashik.lat, a.lat, b.lat, c.lat]);
+        expect(pathDistanceKm(path)).toBe(pathDistanceKm([nashik, a, b, c]));
+    });
+    it('finds earlier days that were never ended, but not today', () => {
+        const day = (id: string, dateKey: string, status: string) => ({ id, dateKey, status }) as DaySession;
+        expect(unendedSessions([day('t', '2026-12-22', 'open'), day('y', '2026-12-21', 'open'), day('c', '2026-12-20', 'closed')], '2026-12-22')
+            .map(s => s.id)).toEqual(['y']);
     });
 });

@@ -18,9 +18,9 @@ import { fmtINR } from '../utils/gstCalculator';
 import { deleteDoc } from 'firebase/firestore';
 import {
     ATTENDANCE_STATUSES, EXPENSE_CATEGORIES, FS_COLLECTIONS, LEAD_STATUSES, VISIT_PURPOSES,
-    addTrackPoint, createLead, dateKeysBetween, endDay, fileExpense, fmtDateKey, fmtTime, getCurrentFix,
+    addTrackPoint, closeForgottenDay, createLead, dateKeysBetween, endDay, fileExpense, fmtDateKey, fmtTime, getCurrentFix,
     istDateKey, istDaysAgo, istMonthStart, logVisit, mapsRouteUrl, markAttendance, sessionPath,
-    startDay, subscribeOwn, subscribeOwnLeads, updateLead,
+    startDay, subscribeOwn, subscribeOwnLeads, unendedSessions, updateLead,
     type Actor, type AttendanceStatus, type DaySession, type ExpenseCategory, type LeadInput,
     type LeadStatus, type PartyType, type SalesAttendance, type SalesExpense, type SalesLead,
     type SalesVisit, type VisitPurpose,
@@ -94,6 +94,7 @@ export default function FieldSalesPage() {
         .sort((a, b) => (b.startedAt?.toMillis() ?? Number.MAX_SAFE_INTEGER) - (a.startedAt?.toMillis() ?? Number.MAX_SAFE_INTEGER));
     const openSession = todaySessions.find(s => s.status === 'open') ?? null;
     const closedToday = todaySessions.find(s => s.status === 'closed') ?? null;
+    const forgottenDays = unendedSessions(sessions.rows, today);
     const todayVisits = visits.rows.filter(v => v.dateKey === today);
 
     // Best-effort route points every 15 minutes while the day is open and this page is open.
@@ -138,6 +139,15 @@ export default function FieldSalesPage() {
         } catch (e) { fail(e); } finally { setBusy(false); }
     };
 
+    const onCloseForgotten = async (session: DaySession) => {
+        if (!tenantId) return;
+        setBusy(true);
+        try {
+            await closeForgottenDay(db, tenantId, session, visits.rows);
+            showToast(t('fieldSales.today.forgottenClosed', { date: fmtDateKey(session.dateKey) }), 'success');
+        } catch (e) { fail(e); } finally { setBusy(false); }
+    };
+
     const loadError = sessions.error || visits.error || leads.error || attendance.error || expenses.error;
 
     return (
@@ -166,6 +176,14 @@ export default function FieldSalesPage() {
 
             {tab === 'today' && (
                 <section className="fs-stack">
+                    {forgottenDays.map(s => (
+                        <div key={s.id} className="fs-card fs-day" role="status">
+                            <div className="fs-day-status">{t('fieldSales.today.forgotten', { date: fmtDateKey(s.dateKey) })}</div>
+                            <button type="button" className="btn btn-secondary" disabled={busy || visits.loading} onClick={() => onCloseForgotten(s)}>
+                                <Square size={16} /> {t('fieldSales.today.closeForgotten')}
+                            </button>
+                        </div>
+                    ))}
                     <div className="fs-card fs-day">
                         <div>
                             <div className="fs-label">{fmtDateKey(today)}</div>

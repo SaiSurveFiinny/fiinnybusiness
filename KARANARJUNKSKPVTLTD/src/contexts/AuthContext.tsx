@@ -573,6 +573,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useEffect(() => {
         if (!uid || isSuperAdmin || !tenantId) return;
         return onSnapshot(doc(db, 'users', uid), snap => {
+            // Offline, an uncached profile arrives as "missing": wait for the server
+            // instead of signing the user out over a dropped connection.
+            if (!snap.exists() && snap.metadata.fromCache) return;
             const profile = snap.data();
             if (!profile || profile.tenantId !== tenantId || !profile.role) {
                 void signOut(auth);

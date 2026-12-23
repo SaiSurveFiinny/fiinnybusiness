@@ -144,6 +144,15 @@ describe('day sessions', () => {
         await assertSucceeds(updateDoc(tdoc(as('rep1'), A, 'salesDaySessions', 's1'), { status: 'closed', distanceKm: 12 }));
         await assertFails(updateDoc(tdoc(as('rep1'), A, 'salesDaySessions', 's1closed'), { distanceKm: 99 }));
     });
+    it('a rep closes an earlier day they forgot to end, once', async () => {
+        await env.withSecurityRulesDisabled(async (ctx) => {
+            await setDoc(tdoc(ctx.firestore(), A, 'salesDaySessions', 'old'), { salesExecutiveId: 'rep1', status: 'open', dateKey: '2026-12-20' });
+        });
+        const close = { status: 'closed', endedAt: null, endLocation: null, distanceKm: 4 };
+        await assertFails(updateDoc(tdoc(as('rep2'), A, 'salesDaySessions', 'old'), close));
+        await assertSucceeds(updateDoc(tdoc(as('rep1'), A, 'salesDaySessions', 'old'), close));
+        await assertFails(updateDoc(tdoc(as('rep1'), A, 'salesDaySessions', 'old'), { distanceKm: 99 }));
+    });
     it('a rep cannot delete a day; a manager can fix or close it', async () => {
         await assertFails(deleteDoc(tdoc(as('rep1'), A, 'salesDaySessions', 's1')));
         await assertSucceeds(updateDoc(tdoc(as('agriAdmin'), A, 'salesDaySessions', 's1closed'), { distanceKm: 15 }));

@@ -133,6 +133,16 @@ class FieldSalesRepository {
         ]),
       });
 
+  /// Close an earlier day that was never ended. The real end time and place are
+  /// unknown, so both stay empty (closeForgottenDay on web).
+  Future<void> closeForgottenDay(DaySession s, List<SalesVisit> visits) =>
+      _col(fsSessions).doc(s.id).update({
+        'status': 'closed',
+        'endedAt': null,
+        'endLocation': null,
+        'distanceKm': pathDistanceKm(s.path(visits)),
+      });
+
   Future<double> endDay(
       DaySession s, List<SalesVisit> visits, GeoFix? fix) async {
     final km = pathDistanceKm(s.path(visits, endFix: fix));
