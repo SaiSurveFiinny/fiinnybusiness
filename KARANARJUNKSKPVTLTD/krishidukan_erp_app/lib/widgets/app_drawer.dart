@@ -7,8 +7,7 @@ import '../app/theme.dart';
 import '../core/access.dart';
 import '../core/erp_links.dart';
 import '../features/auth/auth_repository.dart';
-import '../features/billing/b2b_invoice_screen.dart';
-import '../features/billing/pos_screen.dart';
+import '../features/billing/order_history_screen.dart';
 import '../features/business/expenses_screen.dart';
 import '../features/business/online_orders_screen.dart';
 import '../features/business/stock_movements_screen.dart';
@@ -16,6 +15,8 @@ import '../features/business/suppliers_screen.dart';
 import '../features/khata/khata_screen.dart';
 import '../features/portal_access/portal_access_repository.dart';
 import '../features/portal_access/portal_access_screen.dart';
+import '../features/quick_actions/edit_quick_actions_screen.dart';
+import '../features/quick_actions/quick_actions_provider.dart';
 import '../features/settings/theme_provider.dart';
 import 'all_features_sheet.dart';
 import 'ui.dart';
@@ -30,6 +31,7 @@ class AppDrawer extends ConsumerWidget {
     final variant = ref.watch(themeVariantProvider);
     final access = ref.watch(accessProvider);
     final canInviteRetailers = ref.watch(canInviteRetailersProvider) == true;
+    final quick = ref.watch(quickActionsProvider);
     final stack = access == null ? const <AppTab>[] : stackTabsFor(access);
 
     void go(AppTab t) {
@@ -102,14 +104,39 @@ class AppDrawer extends ConsumerWidget {
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 children: [
-                  if (access != null && (access.pos || access.b2b)) ...[
-                    const _DrawerLabel('Quick actions'),
-                    if (access.pos)
-                      _DrawerItem(Icons.add_shopping_cart_rounded, 'New POS bill',
-                          onTap: () => push(const PosScreen())),
-                    if (access.b2b)
-                      _DrawerItem(Icons.note_add_outlined, 'New B2B invoice',
-                          onTap: () => push(const B2bInvoiceScreen())),
+                  if (access != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: Row(
+                        children: [
+                          const Expanded(child: _DrawerLabel('Quick actions')),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact),
+                            onPressed: () =>
+                                push(const EditQuickActionsScreen()),
+                            child: const Text('Edit'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: TileGrid(
+                        children: [
+                          for (final a in quick)
+                            FeatureTile(
+                              icon: a.icon,
+                              label: a.label,
+                              external: a.external,
+                              onTap: () {
+                                final nav = Navigator.of(context)..pop();
+                                a.open(nav.context, ref);
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
                     const _DrawerLabel('Screens'),
                   ],
                   // Role + plan decide what's listed; the same lists drive the
@@ -122,12 +149,16 @@ class AppDrawer extends ConsumerWidget {
                       onTap: () => stack.contains(t) ? go(t) : push(TabPage(t)),
                     ),
                   if (access != null &&
-                      (access.khata ||
+                      (access.bills ||
+                          access.khata ||
                           access.suppliers ||
                           access.stockMovements ||
                           access.expenses ||
                           access.onlineOrders)) ...[
                     const _DrawerLabel('Ledgers & records'),
+                    if (access.bills)
+                      _DrawerItem(Icons.history_rounded, 'Order history',
+                          onTap: () => push(const OrderHistoryScreen())),
                     if (access.khata)
                       _DrawerItem(Icons.menu_book_outlined, 'Khata (Udhari)',
                           onTap: () => push(const KhataScreen())),

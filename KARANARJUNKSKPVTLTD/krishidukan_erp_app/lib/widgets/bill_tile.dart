@@ -5,6 +5,7 @@ import '../core/erp_links.dart';
 import '../core/format.dart';
 import '../features/analytics/models.dart';
 import '../features/billing/bill_detail_screen.dart';
+import '../features/customers/customer_detail_screen.dart';
 import 'customer_actions.dart';
 import 'ui.dart';
 
@@ -31,9 +32,12 @@ IconData channelIcon(Channel c) => switch (c) {
 /// a ⋮ menu with Call / Add note / Details — so the common follow-ups are one
 /// tap from the list, never a separate screen.
 class BillTile extends StatelessWidget {
-  const BillTile({super.key, required this.bill});
+  const BillTile({super.key, required this.bill, this.showYear = false});
 
   final Bill bill;
+
+  /// For lists that go back further than this year.
+  final bool showYear;
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +65,7 @@ class BillTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '${bill.number} · ${fmtDayMonth(bill.date)} · ${bill.channel.label}',
+                  '${bill.number} · ${showYear ? fmtFullDate(bill.date) : fmtDayMonth(bill.date)} · ${bill.channel.label}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.small,
@@ -85,7 +89,7 @@ class BillTile extends StatelessWidget {
   }
 }
 
-enum _BillAction { call, note, details }
+enum _BillAction { call, note, customer, details }
 
 class _BillMenu extends StatelessWidget {
   const _BillMenu({required this.bill});
@@ -105,6 +109,8 @@ class _BillMenu extends StatelessWidget {
             customerName: bill.customerName,
             retailerId: bill.retailerId!,
           ),
+        _BillAction.customer => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => CustomerDetailScreen(customerId: bill.retailerId!))),
         _BillAction.details => showBillDetails(context, bill),
       },
       itemBuilder: (_) => [
@@ -114,6 +120,9 @@ class _BillMenu extends StatelessWidget {
         if (bill.canNote)
           _item(_BillAction.note, Icons.edit_note_rounded, 'Add note',
               AppColors.primary),
+        if (bill.canNote)
+          _item(_BillAction.customer, Icons.person_outline_rounded,
+              'View customer', AppColors.inkDim),
         _item(_BillAction.details, Icons.receipt_long_outlined, 'View details',
             AppColors.inkDim),
       ],

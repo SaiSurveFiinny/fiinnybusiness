@@ -67,8 +67,11 @@ class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
     final isB2b = str(o['invoiceType']) == 'B2B_GST';
     final phone = phoneKey(isB2b ? o['buyerContact'] : o['phoneNumber']);
     final user = ref.read(appUserProvider).valueOrNull;
-    final total = dbl(o['grandTotal'] ?? o['netAmount']);
-    final due = (total - dbl(o['amountPaid'])).clamp(0, double.infinity);
+    // The same figures the screen shows: returns taken off, and every way an
+    // older bill can record its payment understood.
+    final bill = Bill.fromSalesOrder(widget.orderId, o);
+    final total = bill.netSales;
+    final due = bill.outstanding;
     final msg = StringBuffer()
       ..writeln('Namaste ${str(o['retailerName'])},')
       ..writeln('Bill ${str(o['orderNumber'])} dated ${str(o['invoiceDate'])}')
