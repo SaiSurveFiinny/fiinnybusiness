@@ -88,7 +88,10 @@ export default function FieldSalesPage() {
         return () => { cancelled = true; };
     }, [tenantId, assignedDistricts, assignedRetailers]);
 
-    const todaySessions = sessions.rows.filter(s => s.dateKey === today);
+    // Latest first: a rep may start and end more than one day session on the same date.
+    const todaySessions = sessions.rows
+        .filter(s => s.dateKey === today)
+        .sort((a, b) => (b.startedAt?.toMillis() ?? Number.MAX_SAFE_INTEGER) - (a.startedAt?.toMillis() ?? Number.MAX_SAFE_INTEGER));
     const openSession = todaySessions.find(s => s.status === 'open') ?? null;
     const closedToday = todaySessions.find(s => s.status === 'closed') ?? null;
     const todayVisits = visits.rows.filter(v => v.dateKey === today);

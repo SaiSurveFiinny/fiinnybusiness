@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, CornerDownRight, FileText, Search, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFeaturePermissions } from '../hooks/useFeaturePermissions';
-import { PRIORITY_NAV, usePriorityNavFilter } from '../hooks/usePriorityNav';
+import { PRIORITY_NAV, usePriorityNavFilter, navLabel } from '../hooks/usePriorityNav';
 import { buildNavEntries, highlightRanges, searchNav, type NavEntry, type NavPage } from '../utils/navSearch';
 
 /**
@@ -79,7 +79,7 @@ export default function GlobalNavSearch({ pages }: { pages: NavPage[] }) {
     // drawer's names for the same page stay searchable as aliases.
     const results = query.trim()
         ? searchNav(query, buildNavEntries(
-            [...PRIORITY_NAV.filter(isNavVisible).map(i => ({ path: i.path, label: i.label })), ...pages],
+            [...PRIORITY_NAV.filter(isNavVisible).map(i => ({ path: i.path, label: navLabel(i) })), ...pages],
             { can, userRole, hasPlanScreen, permissions },
         ))
         : [];

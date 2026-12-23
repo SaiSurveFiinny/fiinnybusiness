@@ -632,7 +632,7 @@ function App() {
 }
 
 function AppRoutes() {
-  const { currentUser, tenantId, tenantData, userRole, linkedId, loading, roleLandingPages, planEntitlements, isSuperAdmin, isImpersonating } = useAuth();
+  const { currentUser, tenantId, tenantData, userRole, linkedId, loading, roleLandingPages, planEntitlements, subscriptionLoading, isSuperAdmin, isImpersonating } = useAuth();
   const locationHook = useLocation();
 
   if (loading) return null;
@@ -674,7 +674,8 @@ function AppRoutes() {
   };
   const landingFor = (role: string | null, allowed?: string[]): string => {
     const configured = (role && roleLandingPages?.[role]) || '';
-    const fallback = (role && DEFAULT_LANDING[role]) || '/dashboard';
+    // With the Field Sales add-on, a salesperson's day starts on Field Sales.
+    const fallback = role === 'sales' && isFeatureGroupAllowed('fieldSales', planEntitlements) ? '/field-sales' : ((role && DEFAULT_LANDING[role]) || '/dashboard');
     if (configured) {
       // For confined roles, ignore a configured landing outside their allowed paths.
       if (allowed && !allowed.some(p => configured.startsWith(p))) return fallback;
@@ -707,6 +708,9 @@ function AppRoutes() {
     }
     // Sales users are confined to /sales-targets, /worklist and /help.
     if (userRole === 'sales' && !SALES_ALLOWED_PATHS.some(p => locationHook.pathname.startsWith(p))) {
+      // The landing depends on the plan (Field Sales add-on), so wait for it rather
+      // than redirecting on the restricted placeholder seen while it loads.
+      if (subscriptionLoading) return null;
       return <Navigate to={landingFor('sales', SALES_ALLOWED_PATHS)} replace />;
     }
     // Every other logged-in tenant user (admin / analyst / shopkeeper / custom roles)

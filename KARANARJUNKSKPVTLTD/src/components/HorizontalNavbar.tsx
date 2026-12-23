@@ -2,7 +2,7 @@ import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { PRIORITY_NAV, usePriorityNavFilter, type NavItem } from '../hooks/usePriorityNav';
+import { PRIORITY_NAV, usePriorityNavFilter, navLabel, type NavItem } from '../hooks/usePriorityNav';
 
 const SCROLL_STEP = 220;
 
@@ -218,7 +218,7 @@ export default function HorizontalNavbar() {
               onMouseLeave={e => { if (!active) (e.currentTarget as HTMLAnchorElement).style.color = 'var(--text-tertiary)'; }}
             >
               <span style={{ opacity: active ? 1 : 0.7, display: 'flex' }}>{item.icon}</span>
-              {item.label}
+              {navLabel(item)}
             </Link>
           );
         })}

@@ -87,6 +87,8 @@ export const PROTECTED_ROUTES: RoutePermission[] = [
     { path: '/sales-order/new',      appScreen: 'worklist',         requireRole: ['admin', 'analyst'] },
     { path: '/sales-order/:id',      appScreen: 'worklist',         requireRole: ['admin', 'analyst'] },
     { path: '/sales-targets',        appScreen: 'worklist',         requireRole: ['admin', 'sales'] },
+    { path: '/field-sales',                                         requireRole: ['sales'],            notes: 'Field Sales add-on (feature group fieldSales, opt-in via fieldSales.__on__)' },
+    { path: '/sales-team',                                          requireRole: ['admin', 'analyst'], notes: 'Field Sales add-on manager view (feature group fieldSales)' },
     { path: '/supplier-ledger',      appScreen: 'worklist',         requireRole: ['admin', 'analyst', 'shopkeeper'] },
     { path: '/supplier-ledger/:id',  appScreen: 'worklist',         requireRole: ['admin', 'analyst', 'shopkeeper'] },
     { path: '/supplier-invoice',     appScreen: 'worklist',         requireRole: ['admin', 'analyst', 'shopkeeper'] },

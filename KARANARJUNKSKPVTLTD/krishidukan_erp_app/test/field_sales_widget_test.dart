@@ -106,7 +106,7 @@ final _expenses = [
   }),
 ];
 
-Widget _app(Widget home, AppUser user) => ProviderScope(
+Widget _app(Widget home, AppUser user, {List<DaySession>? sessions}) => ProviderScope(
       overrides: [
         authStateProvider.overrideWith((ref) => Stream.value(null)),
         appUserProvider.overrideWith((ref) => Stream.value(user)),
@@ -114,7 +114,7 @@ Widget _app(Widget home, AppUser user) => ProviderScope(
         customersProvider.overrideWith((ref) => Stream.value(const [
               Customer(id: 'r1', name: 'Shree Krishi Seva Kendra', phone: '9800000001', district: 'Nashik'),
             ])),
-        fsSessionsProvider.overrideWith((ref, _) => Stream.value(_sessions)),
+        fsSessionsProvider.overrideWith((ref, _) => Stream.value(sessions ?? _sessions)),
         fsVisitsProvider.overrideWith((ref, _) => Stream.value(_visits)),
         fsLeadsProvider.overrideWith((ref, _) => Stream.value(_leads)),
         fsExpensesProvider.overrideWith((ref, _) => Stream.value(_expenses)),
@@ -190,5 +190,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Shop / business name *'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('two closed sessions on one day: Today shows the latest', (tester) async {
+    DaySession closed(String id, int hour, double km) => DaySession.fromDoc(id, {
+          'salesExecutiveId': 'rep1',
+          'salesExecutiveName': 'Suresh Patil',
+          'dateKey': _today,
+          'status': 'closed',
+          'startedAt': Timestamp.fromDate(DateTime.now().subtract(Duration(hours: hour))),
+          'endedAt': Timestamp.fromDate(DateTime.now().subtract(Duration(hours: hour - 1))),
+          'distanceKm': km,
+        });
+    // Store order is arbitrary; the older session comes first here on purpose.
+    await tester.pumpWidget(_app(const FieldSalesScreen(), _rep,
+        sessions: [closed('old', 6, 3.0), closed('new', 2, 39.7)]));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('39.7 km'), findsOneWidget);
+    expect(find.textContaining('· 3.0 km'), findsNothing);
   });
 }

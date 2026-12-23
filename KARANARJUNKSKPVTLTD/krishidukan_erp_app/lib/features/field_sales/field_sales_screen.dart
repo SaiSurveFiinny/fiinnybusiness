@@ -77,8 +77,13 @@ class _FieldSalesScreenState extends ConsumerState<FieldSalesScreen> {
     final visits = ref.watch(fsVisitsProvider(range));
     final leads = ref.watch(fsLeadsProvider(uid));
 
+    // Latest first: a rep may start and end more than one session on the same date.
+    // A just-started session has no server time yet, so it counts as newest.
+    int startMs(DaySession s) => s.startedAt?.millisecondsSinceEpoch ?? 1 << 62;
     final todaySessions = (sessions.valueOrNull ?? const <DaySession>[])
-        .where((s) => s.dateKey == today);
+        .where((s) => s.dateKey == today)
+        .toList()
+      ..sort((a, b) => startMs(b).compareTo(startMs(a)));
     final open = todaySessions.where((s) => s.isOpen).firstOrNull;
     final closed = todaySessions.where((s) => !s.isOpen).firstOrNull;
     final allVisits = visits.valueOrNull ?? const <SalesVisit>[];
