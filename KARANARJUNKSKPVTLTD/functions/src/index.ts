@@ -8,3 +8,4 @@ export { getModuleCatalog, createModuleOrder, verifyModulePayment, cancelModule 
 export { importRetailersCSV } from './retailerImport.js';
 export { resetTenantUserPassword, createBusinessUser } from './userAdmin.js';
 export { importNandgaonLedger } from './nandgaonLedgerImport.js';
+export { verifyAndLinkKrishiDukanAccount, getKrishiDukanOrders, unlinkKrishiDukanAccount } from './krishidukan.js';

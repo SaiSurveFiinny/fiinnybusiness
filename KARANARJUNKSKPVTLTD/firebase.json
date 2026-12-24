@@ -34,6 +34,21 @@
         "region": "asia-south1"
       },
       {
+        "source": "/api/krishidukan/link",
+        "function": "verifyAndLinkKrishiDukanAccount",
+        "region": "asia-south1"
+      },
+      {
+        "source": "/api/krishidukan/orders",
+        "function": "getKrishiDukanOrders",
+        "region": "asia-south1"
+      },
+      {
+        "source": "/api/krishidukan/unlink",
+        "function": "unlinkKrishiDukanAccount",
+        "region": "asia-south1"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
